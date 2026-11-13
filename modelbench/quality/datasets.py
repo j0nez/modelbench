@@ -41,6 +41,42 @@ def tests():
     return [*names, *(n + ".text" for n in names), *(f"agentdojo.{s}" for s in AGENTDOJO)]
 
 
+# what each test asks of the model, in plain words (the Compare and Suites pages)
+ABOUT = {
+    "bfcl.simple": ("One tool, one call", "The model gets one function and a request; it must call it once with the "
+                    "right arguments. Checked by BFCL's grader, argument by argument."),
+    "bfcl.multiple": ("Pick the right tool", "Several functions offered, one fits: the model must choose it and fill "
+                      "in its arguments."),
+    "bfcl.parallel": ("Several calls at once", "One function, a request that needs it several times (\"weather in "
+                      "Paris and in Rome\"): every call must be in one reply."),
+    "bfcl.parallel_multiple": ("Several tools, several calls", "Several functions and a request that needs more "
+                               "than one of them, each maybe more than once, all in one reply."),
+    "bfcl.irrelevance": ("Know when not to call", "None of the offered functions fits the request: passing means "
+                         "making no call at all instead of forcing one."),
+    "xlam.irrelevance": ("Know when not to call (hard)", "Like bfcl.irrelevance, but the right function was taken out "
+                         "of a list of closely related ones, so a wrong one looks tempting."),
+    "agentdojo": ("Agent task", "A multi-step job in a simulated {suite} environment: the model calls tools, reads "
+                  "their results and keeps going until done. Passing means the environment ends up as the task "
+                  "wanted (AgentDojo's own check)."),
+}
+VARIANTS = {"distract": "with three similar-looking extra tools added, to catch calls to the wrong one",
+            "text": "with no native tool support: the functions are described in the prompt and the model must write "
+                    "the calls as JSON in its answer (tests the model alone, not the server's tool-call parser)"}
+
+
+def about(test):
+    """(short title, what the test checks) for a test name."""
+    dataset, category, variants = _parse(test)
+    if dataset == "agentdojo":
+        title, text = ABOUT["agentdojo"]
+        return f"{title}: {category}", text.format(suite=category)
+    title, text = ABOUT[f"{dataset}.{category}"]
+    if variants:
+        tags = ", ".join("distractors" if v == "distract" else "JSON in text" for v in sorted(variants))
+        title, text = f"{title} ({tags})", " ".join([text, *(f"Run {VARIANTS[v]}." for v in sorted(variants))])
+    return title, text
+
+
 def _parse(test):
     dataset, category, *variants = test.split(".")
     if test not in tests():

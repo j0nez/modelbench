@@ -101,6 +101,11 @@ def quality_deltas(base_predictions, other_predictions):
     return out
 
 
+def _pooled(predictions):
+    """Every test's predictions as one test, "all tests": the overall score's pairs."""
+    return [{**p, "test": "all tests", "sample_id": f"{p['test']}/{p['sample_id']}"} for p in predictions]
+
+
 def _run_value(run, metric):
     if metric == "load_s":
         return run.get("ready_s")
@@ -173,7 +178,8 @@ def compare(store, base_id, other_ids):
             notes.append(f"#{i} ran with context {run['ctx']}, the baseline with {base['ctx']}")
         others.append({"run": run, "label": label(run), "deltas": paired_deltas(base_samples, store.samples(i)),
                        "run_deltas": run_deltas(base, run),
-                       "quality": quality_deltas(base_predictions, store.predictions(i))})
+                       "quality": quality_deltas(base_predictions, other_predictions := store.predictions(i)),
+                       "quality_overall": quality_deltas(_pooled(base_predictions), _pooled(other_predictions))})
     shown = [base, *(o["run"] for o in others)]
     rows = [{"field": f, "values": [provenance(r)[f] for r in shown]} for f in PROVENANCE]
     return {"base": {"run": base, "label": label(base)}, "others": others, "apart": apart, "notes": notes,
@@ -181,9 +187,76 @@ def compare(store, base_id, other_ids):
             "charts": charts(store, shown)}
 
 
+# the short answer: each compared run against the baseline in a few plain sentences
+
+# metric -> (topic, word when the value went up, word when it went down)
+SUMMARY_SPEED = {"decode_tps": ("Writing speed", "faster", "slower"),
+                 "prefill_tps": ("Reading speed", "faster", "slower"),
+                 "ttft_ms": ("Wait for the first word", "longer", "shorter")}
+# run metric -> (topic, unit scale, unit); lower is better for each
+SUMMARY_RUN = {"gpu_used_mib": ("VRAM peak (graphics card)", 1 / 1024, "GiB"),
+               "ram_used_mib_net": ("RAM the run added", 1 / 1024, "GiB"),
+               "load_s": ("Load time", 1, "s")}
+VERDICT_WORDS = {"better": "a real difference", "worse": "a real difference",
+                 "no difference": "inside the noise: no real difference",
+                 "too few pairs": "too few repetitions to tell",
+                 "mixed": "better at some prompt sizes, worse at others",
+                 "partly better": "a real gain at some prompt sizes, no difference at the others",
+                 "partly worse": "a real loss at some prompt sizes, no difference at the others"}
+
+
+def combined_verdict(verdicts):
+    """One verdict from several prompt sizes': better or worse only when every size that tells says so."""
+    told = [v for v in verdicts if v in ("better", "worse", "no difference")]
+    if not told:
+        return "too few pairs"
+    if len(set(told)) == 1:
+        return told[0]
+    if "better" in told and "worse" in told:
+        return "mixed"
+    return "partly " + ("better" if "better" in told else "worse")
+
+
+def summary(comparison):
+    """Per compared run: [{topic, text, verdict}], the speed metrics over every prompt size, the memory peaks and load
+    time, and the overall quality score."""
+    out = []
+    for other in comparison["others"]:
+        lines = []
+        for metric, (topic, up, down) in SUMMARY_SPEED.items():
+            deltas = [d for d in other["deltas"] if d["metric"] == metric]
+            if not deltas:
+                continue
+            verdict = combined_verdict([d["verdict"] for d in deltas])
+            pcts = [d["pct"] for d in deltas if d["pct"] is not None]
+            pct = statistics.fmean(pcts) if pcts else 0.0
+            size = "1 prompt size" if len(deltas) == 1 else f"{len(deltas)} prompt sizes"
+            change = f"{abs(pct):.0f} % {up if pct > 0 else down}" if round(abs(pct)) else "about the same"
+            lines.append({"topic": topic, "verdict": verdict,
+                          "text": f"{change} on average over {size}: {VERDICT_WORDS[verdict]}"})
+        for d in other["run_deltas"]:
+            if d["metric"] not in SUMMARY_RUN:
+                continue
+            topic, scale, unit = SUMMARY_RUN[d["metric"]]
+            b, o = d["base"] * scale, d["other"] * scale
+            verdict = "worse" if o > b * 1.05 else "better" if o < b * 0.95 else "same"
+            lines.append({"topic": topic, "verdict": verdict,
+                          "text": f"{b:.1f} → {o:.1f} {unit} ({o - b:+.1f} {unit}; lower is better; one measurement "
+                                  "per run, so no noise check)"})
+        for d in other.get("quality_overall") or []:
+            if d["metric"] != "score":
+                continue
+            lines.append({"topic": "Quality score (all tests)", "verdict": d["verdict"],
+                          "text": f"{100 * d['base']:.0f} % → {100 * d['other']:.0f} % over {d['pairs']} paired "
+                                  f"samples: {VERDICT_WORDS.get(d['verdict'], d['verdict'])}"})
+        out.append({"label": other["label"], "lines": lines})
+    return out
+
+
 def charts(store, runs):
     """What the charts draw, per run: tok/s by prompt tokens (p50), memory over time (seconds from the first tick
-    after the baseline), TTFT percentiles by prompt size, and the quality score per test."""
+    after the baseline), TTFT percentiles by prompt size, and per test the quality score, its samples and how many
+    passed."""
     by_context, memory, ttft, quality = [], [], [], []
     for run in runs:
         name = label(run)
@@ -199,8 +272,8 @@ def charts(store, runs):
         ttft.append({"label": name, "rungs": [
             {"prompt": r["prompt_tokens"], **{k: (r.get("ttft_ms") or {}).get(k) for k in PERCENTILE_KEYS}}
             for r in rungs]})
-        quality.append({"label": name, "tests": {t["test"]: t["score"] for t in (run.get("result") or {}).get(
-            "tests") or []}})
+        quality.append({"label": name, "tests": {t["test"]: {k: t.get(k) for k in ("score", "n", "passed")}
+                                                 for t in (run.get("result") or {}).get("tests") or []}})
     return {"by_context": by_context, "memory": memory, "ttft": ttft, "quality": quality}
 
 

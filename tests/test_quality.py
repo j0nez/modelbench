@@ -74,3 +74,13 @@ def test_a_quality_config_names_real_tests():
         suite.check_config({"tests": ["bfcl.nonsense"]})
     with pytest.raises(ValueError, match="limit"):
         suite.check_config({"tests": ["bfcl.simple"], "limit": 0})
+
+
+def test_every_quality_test_says_what_it_checks():
+    from modelbench.quality import datasets
+
+    for test in datasets.tests():
+        title, about = datasets.about(test)
+        assert title and about
+    assert datasets.about("bfcl.simple.distract.text")[0] == "One tool, one call (distractors, JSON in text)"
+    assert "banking" in datasets.about("agentdojo.banking")[1]

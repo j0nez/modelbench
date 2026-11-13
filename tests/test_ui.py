@@ -65,7 +65,7 @@ async def test_a_suite_edit_is_checked_and_saved(seeded):
     assert store.suite("speed")["config"]["repetitions"] == 2
 
 
-async def test_the_compare_page_shows_deltas_and_tabs(seeded):
+async def test_the_compare_page_says_the_short_answer_in_words(seeded):
     store, base = seeded
     other = store.new_run("suite", status="done", suite="speed", model_id=store.model("qwen-moe")["id"],
                           server_id=store.server("fake")["id"], ctx=16384, backend="CUDA",
@@ -76,14 +76,25 @@ async def test_the_compare_page_shows_deltas_and_tabs(seeded):
             store.add_sample(run_id, {"rung": 512, "rep": rep, "warmup": 0, "t": 1.0, "decode_tps": d})
     async with user_simulation(root=ui.root) as user:
         await user.open(f"/compare/{base},{other}")
-        await user.should_see("Overview")
-        await user.should_see("Quality")
+        await user.should_see("The short answer")
+        await user.should_see("Writing speed")
+        await user.should_see("42 % faster on average over 1 prompt size: a real difference")
+        await user.should_see("What the benchmarks do, and what the words mean")
         await user.should_see("[spill]")
         rows = [row for table in user.find(nicegui_ui.table).elements for row in table.rows]
         decode = next(row for row in rows if row["metric"] == "decode_tps")
         assert (decode["baseline"], decode["this run"], decode["verdict"]) == (21.5, 30.5, "better")
         await user.open("/compare")
         await user.should_see("baseline")
+        await user.should_see("One tool, one call")  # the test descriptions, open when no runs are chosen
+
+
+async def test_dark_mode_is_remembered(seeded):
+    store, _ = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/")
+        user.find(marker="dark-mode").click()
+    assert store.setting("dark_mode") is True
 
 
 async def test_a_failed_start_from_the_servers_page_is_shown(seeded, no_other_servers, free_port, monkeypatch):

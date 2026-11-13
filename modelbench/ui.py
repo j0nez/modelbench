@@ -84,17 +84,51 @@ def _notify_error(exc):
     ui.notify(str(exc), type="negative", multi_line=True, close_button=True, timeout=0)
 
 
-def _nav():
+def _dark():
+    """Whether the owner chose dark mode (the settings table's `dark_mode`)."""
+    with app.store() as s:
+        return bool(s.setting("dark_mode", False))
+
+
+def _set_dark(on):
+    with app.store() as s:
+        s.set_setting("dark_mode", on)
+    ui.navigate.reload()  # charts take their theme when built
+
+
+# ECharts' colours for dark mode: light ink on the page's dark background
+_AXIS_DARK = {"axisLine": {"lineStyle": {"color": "#5f6368"}}, "axisTick": {"lineStyle": {"color": "#5f6368"}},
+              "axisLabel": {"color": "#a8adb3"}, "splitLine": {"lineStyle": {"color": "#33363b"}},
+              "nameTextStyle": {"color": "#a8adb3"}}
+DARK_CHARTS = {"backgroundColor": "transparent", "textStyle": {"color": "#c8ccd2"},
+               "title": {"textStyle": {"color": "#e8eaed"}},
+               "legend": {"textStyle": {"color": "#c8ccd2"}, "pageTextStyle": {"color": "#c8ccd2"}},
+               "tooltip": {"backgroundColor": "#2b2e33", "borderColor": "#45494f", "textStyle": {"color": "#e8eaed"}},
+               "toolbox": {"iconStyle": {"borderColor": "#a8adb3"}},
+               **{f"{kind}Axis": _AXIS_DARK for kind in ("value", "category", "time", "log")}}
+
+
+def _echart(options):
+    """An ECharts chart in the page's colour mode."""
+    return ui.echart(options, theme=DARK_CHARTS if _dark() else None)
+
+
+def _nav(dark):
     with ui.header().classes("items-center gap-4 py-2"):
         ui.label("modelbench").classes("text-lg font-bold")
         for label, path in (("Results", "/"), ("Compare", "/compare"), ("Queue", "/queue"), ("System", "/system"),
                             ("Models", "/models"), ("Servers", "/servers"), ("Suites", "/suites"),
                             ("Settings", "/settings")):
             ui.link(label, path).classes("text-white no-underline")
+        ui.space()
+        ui.button(icon="light_mode" if dark else "dark_mode", on_click=lambda: _set_dark(not dark)).props(
+            "flat round dense color=white").tooltip("light mode" if dark else "dark mode").mark("dark-mode")
 
 
 def root():
-    _nav()
+    dark = _dark()
+    ui.dark_mode(dark)
+    _nav(dark)
     ui.sub_pages({"/": results_page, "/run/{run_id}": run_page, "/compare": compare_page,
                   "/compare/{ids}": compare_page, "/queue": queue_page, "/system": system_page, "/models": models_page,
                   "/servers": servers_page, "/suites": suites_page, "/settings": settings_page}).classes("w-full")
@@ -295,9 +329,9 @@ class LiveChart:
             if limits:
                 options["series"][0]["markLine"] = {
                     "symbol": "none", "lineStyle": {"type": "dashed", "color": LIMIT_COLOUR},
-                    "label": {"formatter": "{b}", "position": "insideEndTop", "color": "#444"},
+                    "label": {"formatter": "{b}", "position": "insideEndTop", "color": LIMIT_COLOUR},
                     "data": [{"yAxis": v, "name": label} for label, v in limits]}
-            self.chart = ui.echart(options).classes(f"w-full {height}")
+            self.chart = _echart(options).classes(f"w-full {height}")
 
     def extend(self, i, points, keep=None):
         if not points:
@@ -650,16 +684,29 @@ def _delta_table(rows, columns=DELTA_COLUMNS):
     return table
 
 
-def _overlay(title, x_name, y_name, series, x_type="value", categories=None):
-    """An ECharts chart of several runs' series on one set of axes, with its own PNG save."""
-    return ui.echart({
+def _overlay(title, x_name, y_name, series):
+    """Several runs' lines over time on one set of axes, with its own PNG save."""
+    return _echart({
         "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False, "tooltip": {"trigger": "axis"},
-        "legend": {"type": "scroll", "bottom": 0}, "toolbox": SAVE_PNG,
-        "grid": {"left": 60, "right": 60, "top": 45, "bottom": 60},
-        "xAxis": {"type": x_type, "name": x_name, **({"data": categories} if categories else {})},
-        "yAxis": y_name if isinstance(y_name, list) else {"type": "value", "name": y_name, "scale": True},
+        "legend": {"type": "scroll", "bottom": 0}, "toolbox": SAVE_PNG, "color": list(SERIES),
+        "grid": {"left": 60, "right": 30, "top": 45, "bottom": 60},
+        "xAxis": {"type": "value", "name": x_name}, "yAxis": {"type": "value", "name": y_name, "scale": True},
         "series": series,
-    }).classes("w-full h-80")
+    }).classes("w-full h-72")
+
+
+def _bars(title, categories, names, values, y_name, digits=0):
+    """Grouped bars from 0, a group per category and a bar per run in the run's colour, each bar's value on top:
+    `values[i]` is run i's value per category (None where it has none)."""
+    return _echart({
+        "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False,
+        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "legend": {"type": "scroll", "bottom": 0},
+        "toolbox": SAVE_PNG, "color": list(SERIES), "grid": {"left": 60, "right": 20, "top": 45, "bottom": 60},
+        "xAxis": {"type": "category", "data": categories}, "yAxis": {"type": "value", "name": y_name, "min": 0},
+        "series": [{"name": n, "type": "bar", "data": [None if v is None else round(v, digits) for v in vs],
+                    "label": {"show": True, "position": "top", "fontSize": 11}}
+                   for n, vs in zip(names, values, strict=True)],
+    }).classes("w-full h-72")
 
 
 def _line(name, data, axis=0, dashed=False, points=True):
@@ -667,8 +714,84 @@ def _line(name, data, axis=0, dashed=False, points=True):
             **({"lineStyle": {"type": "dashed"}} if dashed else {})}
 
 
+def _section(title, explanation):
+    """A section heading with what it measures in plain words."""
+    ui.label(title).classes("text-xl font-medium mt-8")
+    ui.label(explanation).classes("text-sm text-gray-500 max-w-[60rem]")
+
+
+def _rung_values(run, metric, key="p50"):
+    """{prompt size: the metric's percentile} of a speed run."""
+    return {r["rung"]: (r.get(metric) or {}).get(key) for r in (run.get("result") or {}).get("rungs") or []}
+
+
+# a summary verdict -> (Quasar colour, what the badge says)
+SUMMARY_BADGES = {"better": ("positive", "better"), "worse": ("negative", "worse"),
+                  "no difference": ("grey-6", "no difference"), "same": ("grey-6", "about the same"),
+                  "too few pairs": ("grey-6", "can't tell"), "mixed": ("warning", "mixed"),
+                  "partly better": ("positive", "partly better"), "partly worse": ("negative", "partly worse")}
+# score -> a cell's tint: red at 0, amber at 0.5, green at 1, translucent so it reads in light and dark mode
+SCORE_TINTS = ((0.0, (214, 64, 69)), (0.5, (237, 161, 0)), (1.0, (27, 175, 122)))
+GLOSSARY = [
+    ("token", "a piece of a word, about 3/4 of an English word on average; models read and write tokens"),
+    ("reading speed (prefill)", "tokens per second the model reads the prompt at, before it answers: what makes a "
+                                "long document or chat history slow to start"),
+    ("writing speed (decode)", "tokens per second the model writes its answer at: what you see as text streaming in; "
+                               "about 10 tok/s is reading pace, 30+ feels fast"),
+    ("time to first token (TTFT)", "how long you wait from sending until the first word appears (mostly the reading "
+                                   "of the prompt)"),
+    ("p50 / p90 / p99", "the median / the value 90 % / 99 % of requests stayed under: p50 is the typical case, p99 "
+                        "the bad one"),
+    ("VRAM", "the graphics card's own memory; a model that fits in it runs fast"),
+    ("spill / shared GPU memory", "what doesn't fit in VRAM goes to normal RAM over the slower bus: a run marked "
+                                  "[spill] is much slower than it would be on a bigger card"),
+    ("RAM / commit", "the PC's memory and the memory Windows has promised to programs (RAM + page file); runs stop "
+                     "when either gets near its limit"),
+    ("baseline", "the run every other run is measured against: its numbers are the 0 of every difference"),
+    ("real difference / no difference", "each test is repeated; a difference counts as real only when the repeats "
+                                        "agree on it (a 95 % interval that doesn't include 0). Otherwise it is noise."),
+]
+
+
+def _tint(score):
+    for (x0, c0), (x1, c1) in zip(SCORE_TINTS, SCORE_TINTS[1:], strict=False):
+        if score <= x1:
+            f = max(0.0, (score - x0) / (x1 - x0))
+            r, g, b = (round(a + (z - a) * f) for a, z in zip(c0, c1, strict=True))
+            return f"rgba({r},{g},{b},0.28)"
+    return "rgba(27,175,122,0.28)"
+
+
+def _run_card(letter, i, name, note):
+    with ui.card().classes("p-3 gap-1 min-w-[16rem]").props("flat bordered"):
+        with ui.row().classes("items-center gap-2 no-wrap"):
+            ui.element("span").style(f"display:inline-block;width:14px;height:14px;border-radius:3px;"
+                                     f"background:{SERIES[i]}")
+            ui.label(letter).classes("font-bold")
+            ui.badge(note).props("outline")
+        ui.label(name).classes("text-sm")
+
+
+def _speed_about(run):
+    cfg = run.get("config") or {}
+    ladder = ", ".join(f"{n:,}" for n in cfg.get("ladder") or []) or "several sizes of"
+    return (f"The speed suite sends prompts of {ladder} tokens, each {cfg.get('repetitions', 'a few')} times "
+            f"(after one warm-up request that doesn't count), and has the model write "
+            f"{cfg.get('output_tokens', 256)} tokens each time, with the same fixed sampler on every server. "
+            "It measures how fast the model reads the prompt, how long until the first word, and how fast it "
+            "writes. Bigger prompts show how a model slows down with a long context.")
+
+
+QUALITY_ABOUT = ("The quality suite checks tool use: given a request and a list of functions (tools), does the model "
+                 "call the right one with the right arguments, call several when asked, and call none when nothing "
+                 "fits? Each test is a set of samples from public benchmarks (BFCL, xLAM, AgentDojo), the same first "
+                 "N on every run, each passed or failed by a strict checker. The score is the share passed. It also "
+                 "watches for loops: a model repeating the same call or text over and over.")
+
+
 def compare_page(ids: str = ""):
-    """A baseline and 1-3 runs: Overview (provenance and deltas), Speed, Memory and Quality."""
+    """A baseline and 1-3 runs on one page: the short answer, then speed, memory and quality, each with what it
+    measures; what the tests do, a glossary, and the full numbers at the end."""
     chosen = list(dict.fromkeys(int(i) for i in ids.split(",") if i.strip().isdigit()))  # the baseline once
     dropped = chosen[MAX_OTHERS + 1:]
     chosen = chosen[:MAX_OTHERS + 1]
@@ -676,7 +799,9 @@ def compare_page(ids: str = ""):
         candidates = {r["id"]: compare.label(r) for r in s.runs(limit=1000)
                       if (r["result"] or {}).get("rungs") or (r["result"] or {}).get("tests")}
         known = {r["id"] for r in s.runs(ids=chosen)} if chosen else set()
-    ui.label("Compare").classes("text-xl")
+    ui.label("Compare").classes("text-2xl")
+    ui.label("Pick one run as the baseline (the reference) and up to three runs to measure against it.").classes(
+        "text-sm text-gray-500")
     with ui.row().classes("items-end gap-4"):
         base = ui.select(candidates, label="baseline", value=chosen[0] if chosen[:1] and chosen[0] in candidates
                          else None).classes("w-96")
@@ -694,6 +819,7 @@ def compare_page(ids: str = ""):
     if len(chosen) < 2:
         ui.label("Choose a baseline and the runs to set against it, or tick runs on the Results page.").classes(
             "text-sm text-gray-500")
+        _about_tests(None)
         return
     if missing := [i for i in chosen if i not in known]:
         ui.label(f"No run {', '.join(map(str, missing))}.")
@@ -702,8 +828,74 @@ def compare_page(ids: str = ""):
         result = compare.compare(s, chosen[0], chosen[1:])
     if dropped:
         result["notes"].append(f"only {MAX_OTHERS} runs against one baseline: left out {', '.join(map(str, dropped))}")
-    names = [result["base"]["label"], *(o["label"] for o in result["others"])]
+    runs = [result["base"]["run"], *(o["run"] for o in result["others"])]
+    labels = [result["base"]["label"], *(o["label"] for o in result["others"])]
+    names = [f"{'ABCD'[i]}: {label}" for i, label in enumerate(labels)]
 
+    with ui.row().classes("gap-3 mt-4"):
+        for i, (run_, label) in enumerate(zip(runs, labels, strict=True)):
+            kind = "quality run" if (run_.get("result") or {}).get("tests") else "speed run"
+            _run_card("ABCD"[i], i, label, ("baseline, " if i == 0 else "") + kind)
+    for note in result["notes"]:
+        ui.label(f"Note: {note}").classes("text-warning")
+    for apart in result["apart"]:
+        ui.label(f"#{apart['run_id']} is left out of the comparison: {apart['reason']}").classes("text-warning")
+
+    _section("The short answer", "Each run against the baseline A. \"A real difference\" means the repeats agree "
+             "on it; \"no real difference\" means the gap is smaller than the run-to-run noise, so don't read "
+             "anything into it.")
+    for i, summary in enumerate(compare.summary(result), start=1):
+        with ui.card().classes("w-full p-3 gap-1").props("flat bordered"):
+            ui.label(f"{names[i]}   against   A").classes("font-bold")
+            if not summary["lines"]:
+                ui.label("Nothing to set side by side: these runs share no measurements (a speed run against a "
+                         "quality run?).").classes("text-sm text-gray-500")
+            with ui.grid(columns="auto auto 1fr").classes("gap-x-4 gap-y-1 items-center"):
+                for line in summary["lines"]:
+                    colour, word = SUMMARY_BADGES.get(line["verdict"], ("grey-6", line["verdict"]))
+                    ui.label(line["topic"]).classes("text-sm font-medium")
+                    ui.badge(word, color=colour)
+                    ui.label(line["text"]).classes("text-sm")
+
+    rungs = sorted({k for r in runs for k in _rung_values(r, "decode_tps")})
+    if rungs:
+        _section("Speed", "How fast each run reads a prompt and writes an answer, at each prompt size the suite "
+                 "tried (the median of the repeats). Bars start at 0, so bars that look equal are equal.")
+        categories = [f"{n:,} token prompt" for n in rungs]
+        with ui.grid(columns=2).classes("w-full gap-4"):
+            for metric, title, unit, digits in (
+                    ("decode_tps", "Writing speed (decode): higher is better", "tok/s", 1),
+                    ("prefill_tps", "Reading speed (prefill): higher is better", "tok/s", 0),
+                    ("ttft_ms", "Wait for the first token (TTFT): lower is better", "ms", 0),
+                    ("e2e_ms", "Whole answer, start to end: lower is better", "ms", 0)):
+                values = [[_rung_values(r, metric).get(n) for n in rungs] for r in runs]
+                if any(v is not None for vs in values for v in vs):
+                    _bars(title, categories, names, values, unit, digits)
+
+    memory_fields = (("gpu_used_mib", "VRAM peak"), ("proc_shared_mib", "spilled to RAM"),
+                     ("ram_used_mib_net", "RAM added"), ("commit_mib_net", "commit added"))
+    memory = [[(((r.get("result") or {}).get("memory") or {}).get(f) or 0) / 1024 for f, _ in memory_fields]
+              for r in runs]
+    if any(any(values) for values in memory):
+        _section("Memory", "The most memory each run used. VRAM is the graphics card's; a model that needs more than "
+                 "the card has spills into normal RAM and slows down a lot (\"spilled to RAM\" should be 0). "
+                 "\"Added\" is how much more the PC used than just before the run. Lower is better everywhere.")
+        _bars("Memory peaks (GiB): lower is better", [t for _, t in memory_fields], names, memory, "GiB", 1)
+        with ui.expansion("Memory over time").classes("w-full"):
+            with ui.grid(columns=2).classes("w-full"):
+                for field, title in compare.MEMORY_SERIES.items():
+                    _overlay(f"{title} (GiB)", "s", "GiB", [
+                        _line(n, [[t, round(v / 1024, 2)] for t, v in m[field]], points=False)
+                        for n, m in zip(names, result["charts"]["memory"], strict=True)])
+
+    scores = result["charts"]["quality"]
+    tests = list(dict.fromkeys(t for q in scores for t in q["tests"]))
+    if tests:
+        _quality_section(tests, scores, names, result)
+
+    _about_tests(result["base"]["run"])
+
+    ui.label("The full numbers").classes("text-xl font-medium mt-8")
     with ui.row().classes("items-center gap-2"):
         ui.label("Export").classes("text-sm")
         stem = f"modelbench-compare-{'-'.join(map(str, chosen))}"
@@ -711,61 +903,92 @@ def compare_page(ids: str = ""):
             "dense")
         ui.button("CSV", on_click=lambda: ui.download.content(compare.to_csv(result), stem + ".csv")).props("dense")
         ui.label("PNG: each chart's save button").classes("text-sm text-gray-500")
-    for note in result["notes"]:
-        ui.label(note).classes("text-warning")
-    for apart in result["apart"]:
-        ui.label(f"#{apart['run_id']} shown apart, not compared: {apart['reason']}").classes("text-warning")
+    with ui.expansion("Setup of each run (≠ marks a row that differs between the runs)").classes("w-full"):
+        with ui.grid(columns=len(names) + 1).classes("gap-x-6 gap-y-0 text-sm"):
+            ui.label("")
+            for name in names:
+                ui.label(name).classes("font-bold")
+            for row in result["provenance"]["rows"]:
+                differs = row["field"] in result["provenance"]["differs"]
+                style = "text-warning font-bold" if differs else ""
+                ui.label(("≠ " if differs else "") + row["field"]).classes(style)
+                for value in row["values"]:
+                    ui.label("-" if value in (None, "") else str(value)).classes(style + " break-all")
+    with ui.expansion("Every speed and memory difference, per prompt size").classes("w-full"):
+        ui.label("Repeats paired by (prompt size, repetition); the 95 % interval is where the true difference "
+                 "likely lies: when it includes 0, the verdict is no difference.").classes("text-sm text-gray-500")
+        _delta_table([_delta_row(o["label"], d) for o in result["others"] for d in (*o["deltas"], *o["run_deltas"])])
+    if tests:
+        with ui.expansion("Every quality difference, per test").classes("w-full"):
+            ui.label("Samples paired by (test, sample, epoch).").classes("text-sm text-gray-500")
+            _delta_table([_quality_delta_row(o["label"], d) for o in result["others"] for d in o["quality"]],
+                         QUALITY_DELTA_COLUMNS)
 
-    with ui.tabs() as tabs:
-        overview, speed_tab, memory_tab, quality = (ui.tab(n) for n in ("Overview", "Speed", "Memory", "Quality"))
-    with ui.tab_panels(tabs, value=overview).classes("w-full"):
-        with ui.tab_panel(overview):
-            ui.label("Provenance (a highlighted row differs between the runs)").classes("text-lg")
-            with ui.grid(columns=len(names) + 1).classes("gap-x-6 gap-y-0 text-sm"):
-                ui.label("")
-                for name in names:
-                    ui.label(name).classes("font-bold")
-                for row in result["provenance"]["rows"]:
-                    style = "bg-amber-2 font-bold" if row["field"] in result["provenance"]["differs"] else ""
-                    ui.label(row["field"]).classes(style)
-                    for value in row["values"]:
-                        ui.label("-" if value in (None, "") else str(value)).classes(style + " break-all")
-            ui.label("Deltas against the baseline: aligned by (prompt size, repetition); a delta whose interval "
-                     "holds 0 is no difference").classes("text-lg mt-4")
-            _delta_table([_delta_row(o["label"], d) for o in result["others"] for d in o["deltas"]])
-        with ui.tab_panel(speed_tab):
-            by_context = result["charts"]["by_context"]
-            _overlay("tok/s by prompt size (p50): decode solid, prefill dashed", "prompt tokens",
-                     [{"type": "value", "name": "decode", "scale": True},
-                      {"type": "value", "name": "prefill", "scale": True}],
-                     [*(_line(f"{c['label']} decode", c["decode"]) for c in by_context),
-                      *(_line(f"{c['label']} prefill", c["prefill"], 1, True) for c in by_context)])
-            ttft = result["charts"]["ttft"]
-            _overlay("TTFT percentiles (ms)", "", "ms",
-                     [{"name": f"{t['label']} · {r['prompt']:.0f} tok", "type": "bar",
-                       "data": [r[k] for k in compare.PERCENTILE_KEYS]} for t in ttft for r in t["rungs"]],
-                     x_type="category", categories=list(compare.PERCENTILE_KEYS))
-        with ui.tab_panel(memory_tab):
-            with ui.grid(columns=2).classes("w-full"):
-                for field, title in compare.MEMORY_SERIES.items():
-                    _overlay(f"{title} (GiB) over time", "s", "GiB", [
-                        _line(m["label"], [[t, round(v / 1024, 2)] for t, v in m[field]], points=False)
-                        for m in result["charts"]["memory"]])
-            ui.label("Peaks and load time (one value per run: no interval)").classes("text-lg mt-4")
-            _delta_table([_delta_row(o["label"], d) for o in result["others"] for d in o["run_deltas"]])
-        with ui.tab_panel(quality):
-            scores = result["charts"]["quality"]
-            tests = list(dict.fromkeys(t for q in scores for t in q["tests"]))
-            if not tests:
-                ui.label("None of these runs has quality scores: queue a quality suite run.").classes("text-gray-500")
-            else:
-                _overlay("Score per test", "", "score", [
-                    {"name": q["label"], "type": "bar", "data": [q["tests"].get(t) for t in tests]} for q in scores],
-                    x_type="category", categories=tests)
-                ui.label("Deltas against the baseline: samples paired by (test, sample, epoch); a delta whose "
-                         "interval holds 0 is no difference").classes("text-lg mt-4")
-                _delta_table([_quality_delta_row(o["label"], d) for o in result["others"] for d in o["quality"]],
-                             QUALITY_DELTA_COLUMNS)
+
+def _quality_section(tests, scores, names, result):
+    _section("Quality", "The share of each test's samples each run passed: green is all, red none. ▲ or ▼ marks a "
+             "real difference from the baseline A; no mark means none that the samples can show. Hover a test for "
+             "what it checks.")
+    counts = sorted({c["n"] for q in scores for c in q["tests"].values() if c.get("n")})
+    if counts and counts[0] < 10:
+        ui.label(f"Only {counts[0]} sample{'s' if counts[0] != 1 else ''} per test in at least one run: one sample "
+                 f"moves a score by {100 / counts[0]:.0f} points, so runs land on the same few values and small "
+                 "gaps are luck. For a fair comparison raise \"samples per test\" on the Suites page (25 or more) "
+                 "and run again.").classes("text-warning text-sm max-w-[60rem]")
+    marks = {}
+    for i, other in enumerate(result["others"], start=1):
+        for d in other["quality"]:
+            if d["metric"] == "score" and d["verdict"] in ("better", "worse"):
+                marks[(i, d["test"])] = "▲" if d["verdict"] == "better" else "▼"
+    with ui.grid(columns=f"minmax(16rem, 2fr) repeat({len(names)}, minmax(6rem, 1fr))").classes("w-full gap-1"):
+        ui.label("test").classes("text-sm font-bold")
+        for name in names:
+            ui.label(name).classes("text-sm font-bold break-all")
+        for test in tests:
+            title, about = quality_tests.about(test)
+            with ui.column().classes("gap-0 py-1"):
+                ui.label(title).classes("text-sm font-medium")
+                ui.label(test).classes("text-xs text-gray-500 font-mono")
+                ui.tooltip(about).classes("text-sm max-w-[30rem]")
+            for i, q in enumerate(scores):
+                cell = q["tests"].get(test)
+                if not cell or cell.get("score") is None:
+                    ui.label("not run").classes("text-sm text-gray-500 self-center text-center")
+                    continue
+                with ui.column().classes("gap-0 items-center justify-center rounded").style(
+                        f"background:{_tint(cell['score'])}"):
+                    ui.label(f"{100 * cell['score']:.0f} % {marks.get((i, test), '')}".strip()).classes(
+                        "text-base font-medium")
+                    if cell.get("n"):
+                        ui.label(f"{cell.get('passed') or 0:g} of {cell['n']} passed").classes("text-xs")
+
+
+def _about_tests(run):
+    """What the speed and quality suites do, every quality test in a line, and a glossary; open when no runs are
+    shown."""
+    with ui.expansion("What the benchmarks do, and what the words mean", icon="help_outline",
+                      value=run is None).classes("w-full mt-8"):
+        ui.label("Speed suite").classes("font-bold")
+        ui.label(_speed_about(run or {})).classes("text-sm max-w-[60rem]")
+        ui.label("Quality suite").classes("font-bold mt-3")
+        ui.label(QUALITY_ABOUT).classes("text-sm max-w-[60rem]")
+        _test_list(quality_tests.tests())
+        ui.label("Words").classes("font-bold mt-3")
+        with ui.grid(columns="minmax(14rem, auto) 1fr").classes("gap-x-4 gap-y-1"):
+            for word, meaning in GLOSSARY:
+                ui.label(word).classes("text-sm font-medium")
+                ui.label(meaning).classes("text-sm")
+
+
+def _test_list(tests):
+    """Each quality test's plain title, name and what it checks."""
+    with ui.grid(columns="minmax(14rem, auto) 1fr").classes("gap-x-4 gap-y-1 mt-2"):
+        for test in tests:
+            title, about = quality_tests.about(test)
+            with ui.column().classes("gap-0"):
+                ui.label(title).classes("text-sm font-medium")
+                ui.label(test).classes("text-xs text-gray-500 font-mono")
+            ui.label(about).classes("text-sm")
 
 
 # the queue
@@ -1269,6 +1492,8 @@ def _speed_suite_card(suite):
             "w-40").mark(f"{name}-output")
         warm = ui.checkbox("warmup per prompt size", value=cfg.get("warmup", True))
     knobs = _sampler_inputs(name, cfg.get("sampler") or {})
+    with ui.expansion("What this suite does", icon="help_outline").classes("w-full"):
+        ui.label(_speed_about({"config": cfg})).classes("text-sm max-w-[60rem]")
 
     def save():
         try:
@@ -1298,6 +1523,9 @@ def _quality_suite_card(suite):
             f"{name}-{key}") for key, label in QUALITY_NUMBERS.items()}
         logprobs = ui.checkbox("logprobs (entropy)", value=cfg.get("logprobs", False))
     knobs = _sampler_inputs(name, cfg.get("sampler") or {})
+    with ui.expansion("What each test checks", icon="help_outline").classes("w-full"):
+        ui.label(QUALITY_ABOUT).classes("text-sm max-w-[60rem]")
+        _test_list(quality_tests.tests())
 
     def save():
         try:
