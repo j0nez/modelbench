@@ -1,0 +1,25 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 8191 MiB):
+  Device 0: NVIDIA GeForce RTX 2080, compute capability 7.5, VMM: yes, VRAM: 8191 MiB
+load_backend: loaded CUDA backend from D:\downloads\bmoe-cli-v0.42.0-windows-x86_64\ggml-cuda.dll
+load_backend: loaded Vulkan backend from D:\downloads\bmoe-cli-v0.42.0-windows-x86_64\ggml-vulkan.dll
+load_backend: loaded CPU backend from D:\downloads\bmoe-cli-v0.42.0-windows-x86_64\ggml-cpu-haswell.dll
+bmoe: memory: phase=auto-probe-begin process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6587.055
+bmoe: memory: phase=auto-hardware process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6493.480
+gguf_init_from_file: failed to open GGUF file 'D:/nonexistent.gguf' (No such file or directory)
+bmoe: memory: phase=auto-device-support process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6512.172
+bmoe: memory: phase=auto-bandwidth process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6536.699
+bmoe: memory: phase=auto-device-costs process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6536.824
+bmoe: open D:/nonexistent.gguf failed
+bmoe: memory: phase=auto-storage process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6536.801
+bmoe: memory: phase=auto-headroom process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6536.801
+bmoe: memory: phase=auto-probe-end process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6536.844
+plan: machine 16 cores, 6587 MiB available of 16306 MiB, 23 GiB/s on this model's matmul
+plan: storage: uncached reads unverified; read rate not probed
+plan: device CUDA0: one token 354 GiB/s (same result), 128 tokens wide 15585 GiB/s (same result), probed in a process of its own
+plan: device Vulkan0: one token 340 GiB/s (same result), 128 tokens wide 16571 GiB/s (same result), probed in a process of its own
+plan: device CPU (host): one token 23 GiB/s (same result), 128 tokens wide 74 GiB/s (same result)
+plan: regime unknown
+plan:   moe-stream     off        [unprobed] model profile unavailable
+plan:   declined: the model file could not be read, so nothing about it could be planned
+plan: reproduce with
+  bmoe-cli -m D:/nonexistent.gguf # streaming declined; run without --moe-stream

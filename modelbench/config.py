@@ -1,0 +1,24 @@
+"""Where modelbench keeps its data, and the defaults a new database starts with."""
+
+import os
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULTS = ROOT / "defaults.toml"
+
+
+def home():
+    """MODELBENCH_HOME, or data/ in the repo: the database, and later run artefacts and the export."""
+    return Path(os.environ.get("MODELBENCH_HOME") or ROOT / "data")
+
+
+def db_path():
+    return home() / "modelbench.db"
+
+
+def load_defaults(path=DEFAULTS):
+    """{"servers": {name: {...}}, "settings": {key: value}} from defaults.toml."""
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    return {"servers": data.get("servers", {}), "settings": data.get("settings", {})}

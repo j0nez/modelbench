@@ -1,0 +1,49 @@
+import json
+
+import pytest
+from conftest import FAKE, FIXTURES
+
+from modelbench.cli import main
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODELBENCH_HOME", str(tmp_path))
+    return tmp_path
+
+
+def test_init_import_and_show(home, capsys, tmp_path):
+    main(["init"])
+    models = tmp_path / "models.json"
+    models.write_text(json.dumps({"profiles": [{"name": "9b", "ctx": 24576, "file": "D:/x/Q-9B-Q4_K_M.gguf"}]}),
+                      encoding="utf-8")
+    main(["import-models", str(models)])
+    main(["import-log", str(FIXTURES / "bmoe-cli-run-a.log"), "--family", "bmoe", "--model", "9b"])
+    out = capsys.readouterr().out
+    assert "3 servers" in out and "added 1: 9b" in out
+    assert "backend  undetermined" in out and "flags    imported, backend-unknown" in out
+    assert "ttft_s 15.562" in out
+    main(["log", "1", "--kind", "prefill", "--parsed"])
+    assert '"model_load_s": 8.322' in capsys.readouterr().out
+    main(["runs"])
+    assert "import" in capsys.readouterr().out
+
+
+def test_check_through_the_cli(home, capsys, free_port, no_other_servers):
+    main(["init"])
+    main(["add-model", "9b", "D:/x/Q-9B-Q4_K_M.gguf", "--ctx", "4096"])
+    from modelbench.store import Store
+    with Store(home / "modelbench.db") as store:
+        store.add_server("fake", "llamacpp", FAKE, port=free_port)
+    main(["check", "fake", "9b", "--timeout", "20", "--", "--log", str(FIXTURES / "llama-server-9b-cuda.log")])
+    out = capsys.readouterr().out
+    assert "done" in out and "backend  CUDA" in out and "CUDA0        model" in out
+
+
+def test_refusal_message(home, monkeypatch, capsys):
+    from modelbench import procs
+    monkeypatch.setattr(procs, "running_model_servers", lambda: [("bmoe-server.exe", 16144)])
+    main(["init"])
+    main(["add-model", "m", "D:/m.gguf"])
+    with pytest.raises(SystemExit, match="bmoe-server.exe"):
+        main(["check", "llama-server", "m"])

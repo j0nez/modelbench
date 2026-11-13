@@ -1,0 +1,13 @@
+The text consists of the sentence **"The quick brown fox jumps over the lazy dog"** repeated **50 times**.
+
+This is a well-known pangram (llama_moe_cache: ubatch <= 8: hits = 7372, misses = 3643, hit rate = 66.93%, uploaded = 4469.37 MiB
+
+
+generation: 32 tokens, 0.200 s/token (5.001 tok/s)
+plan: predicted 0.182 s/token, measured 0.200 (-9%); cache hits credited 53%, measured 78.3% in decode (49.6% with the prompt)
+compute: 42.2% CPU occupancy (0.3374 cpu-s/token over 4 threads), major faults not counted here
+prefill: 517 tokens, 61.508 s (8.4 tok/s) | model load 13.914 s | TTFT 75.422 s
+mode: expert streaming, cache 4000 MiB, dense anon
+moe-stream: read 2744.2 MiB (85.75 MiB/token), decode 0.200 s/token (compute 0.095 + cache mgmt 0.014 + flash I/O 0.091 s/token, 937 MiB/s)
+moe-cache: 49.6% hit, resident 3999.0 MiB
+moe-cache: 5277 evictions, 1675 re-reads (52.3/token) — bytes the cache had already paid for once

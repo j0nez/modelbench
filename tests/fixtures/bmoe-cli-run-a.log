@@ -1,0 +1,12 @@
+Mixture of Experts (MoE) routing dynamically directs each input token to a small, specialized subset of neural network "experts" based on learned gating mechanismsllama_moe_cache: ubatch <= 8: hits = 8845, misses = 1403, hit rate = 86.31%, uploaded = 1736.27 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 2714, hit rate = 0.00%, uploaded = 3310.08 MiB
+
+
+generation: 32 tokens, 0.134 s/token (7.469 tok/s)
+plan: predicted 0.180 s/token, measured 0.134 (+34%); cache hits credited 56%, measured 86.0% in decode (67.9% with the prompt)
+compute: 43.1% CPU occupancy (0.2310 cpu-s/token over 4 threads), major faults not counted here
+prefill: 21 tokens, 7.240 s (2.9 tok/s) | model load 8.322 s | TTFT 15.562 s
+mode: expert streaming, cache 4000 MiB, dense anon
+moe-stream: read 1795.9 MiB (56.12 MiB/token), decode 0.134 s/token (compute 0.068 + cache mgmt 0.005 + flash I/O 0.060 s/token, 928 MiB/s)
+moe-cache: 67.9% hit, resident 4000.0 MiB
+moe-cache: 900 evictions, 97 re-reads (3.0/token) — bytes the cache had already paid for once
