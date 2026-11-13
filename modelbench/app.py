@@ -25,6 +25,7 @@ EDGE_PATHS = [Path(os.environ.get(var, "")) / "Microsoft" / "Edge" / "Applicatio
 RESERVED_PORTS = {8080: "the brain's llama-server", 8081: "the brain's embeddings server",
                   8765: "bmoe-server's default and the brain's dashboard", 9931: "this llama.cpp build's default"}
 QUEUE_EVERY = 2.0  # seconds between two looks at the queue while it is idle
+STOP_WAIT = 30  # seconds the app's shutdown waits for a cancelled run to end
 
 log = logging.getLogger("modelbench")
 
@@ -142,14 +143,15 @@ class QueueWorker:
             except Exception:  # a bug in one run: it is stored failed with its reason; keep serving the queue
                 log.exception("the queue worker hit an error")
 
-    def stop(self, timeout=30):
-        """Stop taking runs; a running run is cancelled (the server stopped within a second) and waited for."""
+    def stop(self):
+        """Stop taking runs; a running run is cancelled (the server stopped within a second) and waited for. No
+        parameters: NiceGUI hands a shutdown handler that takes one the App."""
         self._stop.set()
         with store() as s:
             for run in s.runs(limit=10, status=("running",)):
                 if run["kind"] == "suite" and (holder := worker.worker(s)) and holder["pid"] == os.getpid():
                     worker.cancel(s, run["id"])
-        self._thread.join(timeout)
+        self._thread.join(STOP_WAIT)
 
 
 def _open_or_say(url):
@@ -159,7 +161,7 @@ def _open_or_say(url):
         print(f"modelbench: {exc}")
 
 
-def _serve(port):
+def _serve(port, open_window=_open_or_say):
     """Run the API and the UI until stopped (Ctrl+C), the queue worker beside them; Edge opens once it listens."""
     from nicegui import app, ui
 
@@ -171,7 +173,7 @@ def _serve(port):
     app.include_router(API)
     queue = QueueWorker(paused=pages.SESSIONS.any_running)
     app.on_startup(queue.start)
-    app.on_startup(lambda: _open_or_say(f"http://{HOST}:{port}/"))
+    app.on_startup(lambda: open_window(f"http://{HOST}:{port}/"))
     app.on_shutdown(queue.stop)
     app.on_shutdown(pages.SESSIONS.stop_all)
     ui.run(pages.root, host=HOST, port=port, title="modelbench", reload=False, show=False,

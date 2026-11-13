@@ -84,3 +84,39 @@ async def test_the_compare_page_shows_deltas_and_tabs(seeded):
         assert (decode["baseline"], decode["this run"], decode["verdict"]) == (21.5, 30.5, "better")
         await user.open("/compare")
         await user.should_see("baseline")
+
+
+async def test_a_failed_start_from_the_servers_page_is_shown(seeded, no_other_servers, free_port, monkeypatch):
+    # the start refreshes the server list (and with it the Start button) while the server loads
+    from conftest import FakeProbe
+
+    from modelbench import telemetry
+
+    monkeypatch.setattr(telemetry, "Probe", FakeProbe)
+    store, _ = seeded
+    store.add_server("dies", "llamacpp", FAKE, port=free_port)
+    try:
+        async with user_simulation(root=ui.root) as user:
+            await user.open("/servers")
+            user.find(marker="model-dies").elements.pop().value = "qwen-moe"
+            user.find(marker="extra-dies").type("--die-while-loading")
+            user.find(marker="start-dies").click()
+            await user.should_see("did not come up", retries=100)
+    finally:
+        ui.SESSIONS.stop_all()  # never leave a fake server behind
+    assert not ui.SESSIONS.any_running()
+
+
+def test_the_app_shuts_down_cleanly(store, tmp_path):
+    # NiceGUI hands a one-parameter shutdown handler the App: the queue's stop must not take it for a timeout
+    import asyncio
+
+    main = tmp_path / "main.py"
+    main.write_text("from modelbench import app\napp._serve(0, open_window=lambda url: None)\n", encoding="utf-8")
+
+    async def serve_and_stop():
+        async with user_simulation(main_file=main) as user:
+            await user.open("/")
+            await user.should_see("Results")
+
+    asyncio.run(serve_and_stop())

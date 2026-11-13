@@ -713,9 +713,10 @@ def servers_page():
                         ui.link(f"run {session.run_id} (log, telemetry)", f"/run/{session.run_id}")
                         ui.button("Stop", on_click=lambda n=srv["name"]: stop(n)).props("color=negative")
                     else:
-                        model = ui.select(models, label="model", with_input=True).classes("w-64")
+                        model = ui.select(models, label="model", with_input=True).classes("w-64").mark(
+                            f"model-{srv['name']}")
                         ctx = ui.number("ctx", format="%d").classes("w-28")
-                        extra = ui.input("extra flags").classes("w-64")
+                        extra = ui.input("extra flags").classes("w-64").mark(f"extra-{srv['name']}")
                         ui.button("Start", on_click=lambda n=srv["name"], m=model, c=ctx, e=extra:
                                   start(n, m.value, c.value, e.value)).mark(f"start-{srv['name']}")
 
@@ -725,18 +726,20 @@ def servers_page():
             return
         refusal.text = ""
         ui.notify(f"starting {server_name} with {model_name}…")
+        client = ui.context.client  # the refresh below deletes the Start button this handler runs under
         task = asyncio.create_task(run.io_bound(SESSIONS.start, server_name, model_name, _int(ctx),
                                                 views.parse_flags(extra or "")))
         await asyncio.sleep(0.5)  # registered and loading: the page shows it with its Stop button
         listing.refresh()
-        try:
-            await task
-        except Busy as exc:
-            refusal.text = f"Not started: {exc}"
-        except Exception as exc:
-            _notify_error(f"{server_name} did not come up: {exc}")
-        listing.refresh()
-        others.refresh()
+        with client:
+            try:
+                await task
+            except Busy as exc:
+                refusal.text = f"Not started: {exc}"
+            except Exception as exc:
+                _notify_error(f"{server_name} did not come up: {exc}")
+            listing.refresh()
+            others.refresh()
 
     async def stop(server_name):
         await run.io_bound(SESSIONS.stop, server_name)
