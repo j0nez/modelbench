@@ -10,13 +10,16 @@ import threading
 
 from nicegui import run, ui
 
-from . import app, config, speed, views, worker
+from . import app, compare, config, speed, views, worker
 from .procs import Busy, running_model_servers
 from .runs import ADAPTERS, RunError, Session
 
 REFRESH = 1.0  # seconds between two looks at a running run
 LIVE = ("queued", "running")
 LEVEL_COLOURS = {"ok": "positive", "near": "warning", "over": "negative"}
+VERDICT_COLOURS = {"better": "positive", "worse": "negative"}
+SELECTION_COLUMN = "ag-Grid-SelectionColumn"  # AG Grid's own tick-box column
+SAVE_PNG = {"top": 18, "right": 0, "feature": {"saveAsImage": {"title": "PNG", "pixelRatio": 2}}}  # ECharts' own
 SETTINGS = {
     "ram_limit_pct": "abort a run when RAM reaches this % (85 keeps a margin under the 90 % pc.md calls the limit)",
     "commit_limit_pct": "abort a run when commit reaches this % of the commit limit (RAM + page file)",
@@ -79,14 +82,15 @@ def _notify_error(exc):
 def _nav():
     with ui.header().classes("items-center gap-4 py-2"):
         ui.label("modelbench").classes("text-lg font-bold")
-        for label, path in (("Results", "/"), ("Queue", "/queue"), ("Models", "/models"), ("Servers", "/servers"),
-                            ("Suites", "/suites"), ("Settings", "/settings")):
+        for label, path in (("Results", "/"), ("Compare", "/compare"), ("Queue", "/queue"), ("Models", "/models"),
+                            ("Servers", "/servers"), ("Suites", "/suites"), ("Settings", "/settings")):
             ui.link(label, path).classes("text-white no-underline")
 
 
 def root():
     _nav()
-    ui.sub_pages({"/": results_page, "/run/{run_id}": run_page, "/queue": queue_page, "/models": models_page,
+    ui.sub_pages({"/": results_page, "/run/{run_id}": run_page, "/compare": compare_page,
+                  "/compare/{ids}": compare_page, "/queue": queue_page, "/models": models_page,
                   "/servers": servers_page, "/suites": suites_page, "/settings": settings_page})
 
 
@@ -112,10 +116,20 @@ def results_page():
     grid = ui.aggrid({
         "columnDefs": [{"field": f, "headerName": h, "width": w, "sortable": True, "filter": True, "resizable": True}
                        for f, h, w in RESULT_COLUMNS],
-        "rowData": rows, "rowSelection": {"mode": "singleRow"},
+        "rowData": rows, "rowSelection": {"mode": "multiRow", "enableClickSelection": False},
     }).classes("w-full").style("height: 75vh")
     search.on_value_change(lambda e: grid.run_grid_method("setGridOption", "quickFilterText", e.value or ""))
-    grid.on("cellClicked", lambda e: ui.navigate.to(f"/run/{e.args['data']['id']}"))
+    grid.on("cellClicked", lambda e: e.args.get("colId") == SELECTION_COLUMN
+            or ui.navigate.to(f"/run/{e.args['data']['id']}"))
+
+    async def compare_selected():
+        ids = sorted(row["id"] for row in await grid.get_selected_rows())
+        if not 2 <= len(ids) <= 4:
+            ui.notify("tick 2 to 4 runs: the oldest is the baseline (the Compare page can change it)")
+            return
+        ui.navigate.to(f"/compare/{','.join(map(str, ids))}")
+
+    ui.button("Compare ticked runs", on_click=compare_selected).props("dense")
 
     def refresh():  # runs finish and new ones start while the page is open
         with app.store() as s:
@@ -133,7 +147,7 @@ def _chart(title, series, y_name, limits=()):
     options = {
         "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False,
         "tooltip": {"trigger": "axis"}, "legend": {"top": 0, "right": 0},
-        "grid": {"left": 55, "right": 20, "top": 40, "bottom": 30},
+        "grid": {"left": 55, "right": 20, "top": 40, "bottom": 30}, "toolbox": SAVE_PNG,
         "xAxis": {"type": "value", "name": "s"}, "yAxis": {"type": "value", "name": y_name, "scale": True},
         "series": [{"name": name, "type": "line", "showSymbol": False, "data": []} for name in series],
     }
@@ -191,6 +205,11 @@ def run_page(run_id: str):
                 "text-sm")
 
     header()
+    with ui.row().classes("items-center gap-2"):
+        ui.label("Export").classes("text-sm")
+        ui.button("JSON", on_click=lambda: _export_run(compare.run_json, run_id, f"modelbench-run-{run_id}.json"))
+        ui.button("CSV", on_click=lambda: _export_run(compare.run_csv, run_id, f"modelbench-run-{run_id}.csv"))
+        ui.label("PNG: each chart's save button").classes("text-sm text-gray-500")
 
     ui.label("Memory against the abort limits").classes("text-lg mt-2")
     with ui.row().classes("w-full gap-8"):
@@ -281,6 +300,146 @@ def _log_row(line):
 def _p(rung, metric, key="p50", digits=1):
     value = (rung.get(metric) or {}).get(key)
     return None if value is None else round(value, digits)
+
+
+def _export_run(export, run_id, filename):
+    """Hand the viewer a run's export (compare.run_json or run_csv) as a file to save."""
+    with app.store() as s:
+        ui.download.content(export(s, run_id), filename)
+
+
+# comparing runs
+
+MAX_OTHERS = 3
+DELTA_COLUMNS = ("run", "prompt", "metric", "baseline", "this run", "delta", "%", "95 % interval", "pairs", "verdict")
+
+
+def _num(value, digits=1):
+    return None if value is None else round(value, digits)
+
+
+def _delta_row(name, d):
+    digits = 0 if d["metric"].endswith("_mib") else 2 if d["metric"].startswith("itl") else 1
+    return {"run": name, "prompt": d["rung"] or "-", "metric": d["metric"], "baseline": _num(d["base"], digits),
+            "this run": _num(d["other"], digits), "delta": _num(d["delta"], digits),
+            "%": None if d["pct"] is None else f"{d['pct']:+.1f}",
+            "95 % interval": f"{d['ci'][0]:+.{digits}f} .. {d['ci'][1]:+.{digits}f}" if d["ci"] else "-",
+            "pairs": d["pairs"], "verdict": d["verdict"]}
+
+
+def _delta_table(rows):
+    table = ui.table(columns=[{"name": c, "label": c, "field": c, "align": "left"} for c in DELTA_COLUMNS],
+                     rows=rows).props("dense flat").classes("w-full")
+    colours = ", ".join(f"{k}: '{v}'" for k, v in VERDICT_COLOURS.items())
+    table.add_slot("body-cell-verdict", f"""<q-td :props="props">
+        <q-badge :color="({{{colours}}})[props.value] || 'grey'" :label="props.value" /></q-td>""")
+    return table
+
+
+def _overlay(title, x_name, y_name, series, x_type="value", categories=None):
+    """An ECharts chart of several runs' series on one set of axes, with its own PNG save."""
+    return ui.echart({
+        "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False, "tooltip": {"trigger": "axis"},
+        "legend": {"type": "scroll", "bottom": 0}, "toolbox": SAVE_PNG,
+        "grid": {"left": 60, "right": 60, "top": 45, "bottom": 60},
+        "xAxis": {"type": x_type, "name": x_name, **({"data": categories} if categories else {})},
+        "yAxis": y_name if isinstance(y_name, list) else {"type": "value", "name": y_name, "scale": True},
+        "series": series,
+    }).classes("w-full h-80")
+
+
+def _line(name, data, axis=0, dashed=False, points=True):
+    return {"name": name, "type": "line", "showSymbol": points, "data": data, "yAxisIndex": axis,
+            **({"lineStyle": {"type": "dashed"}} if dashed else {})}
+
+
+def compare_page(ids: str = ""):
+    """A baseline and 1-3 runs: Overview (provenance and deltas), Speed, Memory and Quality."""
+    chosen = list(dict.fromkeys(int(i) for i in ids.split(",") if i.strip().isdigit()))  # the baseline once
+    dropped = chosen[MAX_OTHERS + 1:]
+    chosen = chosen[:MAX_OTHERS + 1]
+    with app.store() as s:
+        candidates = {r["id"]: compare.label(r) for r in s.runs(limit=1000) if (r["result"] or {}).get("rungs")}
+        known = {r["id"] for r in s.runs(ids=chosen)} if chosen else set()
+    ui.label("Compare").classes("text-xl")
+    with ui.row().classes("items-end gap-4"):
+        base = ui.select(candidates, label="baseline", value=chosen[0] if chosen[:1] and chosen[0] in candidates
+                         else None).classes("w-96")
+        others = ui.select(candidates, label=f"runs to compare (1-{MAX_OTHERS})", multiple=True,
+                           value=[i for i in chosen[1:] if i in candidates]).props("use-chips").classes("w-[40rem]")
+
+        def go():
+            picked = [i for i in others.value if i != base.value]
+            if base.value is None or not 1 <= len(picked) <= MAX_OTHERS:
+                ui.notify(f"choose a baseline and 1 to {MAX_OTHERS} other runs")
+                return
+            ui.navigate.to(f"/compare/{','.join(map(str, [base.value, *picked]))}")
+
+        ui.button("Compare", on_click=go)
+    if len(chosen) < 2:
+        ui.label("Choose a baseline and the runs to set against it, or tick runs on the Results page.").classes(
+            "text-sm text-gray-500")
+        return
+    if missing := [i for i in chosen if i not in known]:
+        ui.label(f"No run {', '.join(map(str, missing))}.")
+        return
+    with app.store() as s:
+        result = compare.compare(s, chosen[0], chosen[1:])
+    if dropped:
+        result["notes"].append(f"only {MAX_OTHERS} runs against one baseline: left out {', '.join(map(str, dropped))}")
+    names = [result["base"]["label"], *(o["label"] for o in result["others"])]
+
+    with ui.row().classes("items-center gap-2"):
+        ui.label("Export").classes("text-sm")
+        stem = f"modelbench-compare-{'-'.join(map(str, chosen))}"
+        ui.button("JSON", on_click=lambda: ui.download.content(compare.to_json(result), stem + ".json")).props(
+            "dense")
+        ui.button("CSV", on_click=lambda: ui.download.content(compare.to_csv(result), stem + ".csv")).props("dense")
+        ui.label("PNG: each chart's save button").classes("text-sm text-gray-500")
+    for note in result["notes"]:
+        ui.label(note).classes("text-warning")
+    for apart in result["apart"]:
+        ui.label(f"#{apart['run_id']} shown apart, not compared: {apart['reason']}").classes("text-warning")
+
+    with ui.tabs() as tabs:
+        overview, speed_tab, memory_tab, quality = (ui.tab(n) for n in ("Overview", "Speed", "Memory", "Quality"))
+    with ui.tab_panels(tabs, value=overview).classes("w-full"):
+        with ui.tab_panel(overview):
+            ui.label("Provenance (a highlighted row differs between the runs)").classes("text-lg")
+            with ui.grid(columns=len(names) + 1).classes("gap-x-6 gap-y-0 text-sm"):
+                ui.label("")
+                for name in names:
+                    ui.label(name).classes("font-bold")
+                for row in result["provenance"]["rows"]:
+                    style = "bg-amber-2 font-bold" if row["field"] in result["provenance"]["differs"] else ""
+                    ui.label(row["field"]).classes(style)
+                    for value in row["values"]:
+                        ui.label("-" if value in (None, "") else str(value)).classes(style + " break-all")
+            ui.label("Deltas against the baseline: aligned by (prompt size, repetition); a delta whose interval "
+                     "holds 0 is no difference").classes("text-lg mt-4")
+            _delta_table([_delta_row(o["label"], d) for o in result["others"] for d in o["deltas"]])
+        with ui.tab_panel(speed_tab):
+            by_context = result["charts"]["by_context"]
+            _overlay("tok/s by prompt size (p50): decode solid, prefill dashed", "prompt tokens",
+                     [{"type": "value", "name": "decode", "scale": True},
+                      {"type": "value", "name": "prefill", "scale": True}],
+                     [*(_line(f"{c['label']} decode", c["decode"]) for c in by_context),
+                      *(_line(f"{c['label']} prefill", c["prefill"], 1, True) for c in by_context)])
+            ttft = result["charts"]["ttft"]
+            _overlay("TTFT percentiles (ms)", "", "ms",
+                     [{"name": f"{t['label']} · {r['prompt']:.0f} tok", "type": "bar",
+                       "data": [r[k] for k in compare.PERCENTILE_KEYS]} for t in ttft for r in t["rungs"]],
+                     x_type="category", categories=list(compare.PERCENTILE_KEYS))
+        with ui.tab_panel(memory_tab):
+            with ui.grid(columns=2).classes("w-full"):
+                for field, title in compare.MEMORY_SERIES.items():
+                    _overlay(f"{title} (GiB) over time", "s", "GiB", [
+                        _line(m["label"], [[t, round(v / 1024, 2)] for t, v in m[field]], points=False)
+                        for m in result["charts"]["memory"]])
+            ui.label("Peaks and load time (one value per run: no interval)").classes("text-lg mt-4")
+            _delta_table([_delta_row(o["label"], d) for o in result["others"] for d in o["run_deltas"]])
+        with ui.tab_panel(quality):
+            ui.label("No quality scores yet: ticket 05 adds them.").classes("text-gray-500")
 
 
 # the queue

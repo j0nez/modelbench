@@ -1,0 +1,178 @@
+"""A comparison of a baseline run with others: deltas per metric, aligned by (prompt size, repetition), noise shown as
+no difference, and the rules (slots, context, prompt cache, spill, provenance)."""
+
+import pytest
+
+from modelbench import compare
+
+
+@pytest.fixture
+def seed(store):
+    store.add_model("qwen-moe", "D:/models/Qwen3.6-35B-A3B-Q4_K_M.gguf", ctx=16384)
+    store.add_server("llama", "llamacpp", "D:/llama/llama-server.exe", port=8090)
+    model, server = store.model("qwen-moe")["id"], store.server("llama")["id"]
+
+    def make(decode, prefill=(1500.0, 1510.0, 1490.0), ctx=16384, flags=(), parallel="1", sha="abc123",
+             launch=("-ngl", "99"), spill=None, peak_ram=8000.0):
+        run_id = store.new_run(
+            "suite", status="done", suite="speed", model_id=model, server_id=server, ctx=ctx, backend="CUDA",
+            family="llamacpp", flags=list(flags),
+            command=["llama-server.exe", "-c", str(ctx), "--parallel", parallel, *launch],
+            provenance={"model": {"quant": "Q4_K_M", "sha256": sha}, "server": {"version": "b7000"},
+                        "launch": {"ctx": ctx, "flags": list(launch)}, "gpu": {"driver": "621.14"}},
+            result={"rungs": [{"rung": 512, "n": len(decode), "prompt_tokens": 552,
+                               "decode_tps": {"p50": sorted(decode)[len(decode) // 2]},
+                               "prefill_tps": {"p50": sorted(prefill)[len(prefill) // 2]},
+                               "ttft_ms": {"p50": 370.0, "p90": 380.0, "p95": 385.0, "p99": 390.0}}],
+                    "memory": {"ram_used_mib": peak_ram, "ram_used_mib_net": peak_ram - 6000},
+                    "spill": spill})
+        store.add_sample(run_id, {"rung": 512, "rep": -1, "warmup": 1, "t": 0.0, "decode_tps": 1.0,
+                                  "prefill_tps": 1.0, "ttft_ms": 9999.0})
+        for rep, (d, p) in enumerate(zip(decode, prefill, strict=True)):
+            store.add_sample(run_id, {"rung": 512, "rep": rep, "warmup": 0, "t": 1.0 + rep, "decode_tps": d,
+                                      "prefill_tps": p, "ttft_ms": 552 / p * 1000})
+        store.add_telemetry(run_id, [{"seq": i, "t": 100.0 + i, "t_rel": float(i), "phase": phase,
+                                      "ram_used_mib": peak_ram - 10 * (3 - i), "commit_mib": 12000.0,
+                                      "gpu_used_mib": 6000.0, "adapter_shared_mib": 80.0}
+                                     for i, phase in enumerate(("baseline", "loading", "steady", "steady"))])
+        return run_id
+
+    return store, make
+
+
+def _delta(comparison, run_id, metric, rung=512):
+    other = next(o for o in comparison["others"] if o["run"]["id"] == run_id)
+    return next(d for d in other["deltas"] if d["metric"] == metric and d["rung"] == rung)
+
+
+def test_a_clear_gain_is_better_and_noise_is_no_difference(seed):
+    store, make = seed
+    base = make([50.0, 51.0, 49.0])
+    faster = make([60.0, 61.0, 59.5])
+    same = make([50.5, 49.0, 50.8])
+    result = compare.compare(store, base, [faster, same])
+
+    gain = _delta(result, faster, "decode_tps")
+    assert gain["base"] == pytest.approx(50.0)
+    assert gain["other"] == pytest.approx(60.17, abs=0.01)
+    assert gain["delta"] == pytest.approx(10.17, abs=0.01)
+    assert gain["pct"] == pytest.approx(20.3, abs=0.1)
+    assert gain["pairs"] == 3  # the warmups are left out
+    assert gain["verdict"] == "better"
+    assert _delta(result, same, "decode_tps")["verdict"] == "no difference"
+
+
+def test_lower_is_better_for_latency(seed):
+    store, make = seed
+    base = make([50.0, 51.0, 49.0])
+    slower_prefill = make([50.0, 51.0, 49.0], prefill=(1000.0, 1005.0, 995.0))
+    ttft = _delta(compare.compare(store, base, [slower_prefill]), slower_prefill, "ttft_ms")
+    assert ttft["delta"] > 0
+    assert ttft["verdict"] == "worse"
+
+
+def test_provenance_differences_are_named(seed):
+    store, make = seed
+    base = make([50.0, 51.0, 49.0])
+    other = make([50.0, 51.0, 49.0], sha="fff999", launch=("-ngl", "99", "--n-cpu-moe", "24"))
+    result = compare.compare(store, base, [other])
+    assert result["provenance"]["differs"] == {"sha256", "launch"}
+    rows = {r["field"]: r for r in result["provenance"]["rows"]}
+    assert rows["sha256"]["values"] == ["abc123", "fff999"]
+    assert rows["launch"]["values"][1] == "-ngl 99 --n-cpu-moe 24"
+    assert {"quant", "server", "build", "backend", "ctx", "slots", "driver"} <= rows.keys()
+
+
+def test_other_slot_counts_are_shown_apart_and_another_context_is_said(seed):
+    store, make = seed
+    base = make([50.0, 51.0, 49.0])
+    two_slots = make([50.0, 51.0, 49.0], parallel="2")
+    bigger_ctx = make([50.0, 51.0, 49.0], ctx=32768)
+    result = compare.compare(store, base, [two_slots, bigger_ctx])
+    assert [o["run"]["id"] for o in result["others"]] == [bigger_ctx]
+    assert result["apart"] == [{"run_id": two_slots, "reason": "2 slots, the baseline has 1"}]
+    assert any("context" in note and "32768" in note for note in result["notes"])
+
+
+def test_a_prompt_cache_run_is_apart_and_spill_is_in_the_label(seed):
+    store, make = seed
+    base = make([50.0, 51.0, 49.0], spill="proc_shared_mib rose 900 MiB")
+    cached = make([50.0, 51.0, 49.0], flags=("nonconforming",))
+    result = compare.compare(store, base, [cached])
+    assert result["others"] == []
+    assert result["apart"][0]["run_id"] == cached
+    assert "prompt cache" in result["apart"][0]["reason"]
+    assert "spill" in result["base"]["label"]
+
+
+def test_memory_peaks_and_load_are_single_value_deltas(seed):
+    store, make = seed
+    base = make([50.0, 51.0, 49.0], peak_ram=8000.0)
+    bigger = make([50.0, 51.0, 49.0], peak_ram=10000.0)
+    other = compare.compare(store, base, [bigger])["others"][0]
+    ram = next(d for d in other["run_deltas"] if d["metric"] == "ram_used_mib")
+    assert (ram["base"], ram["other"], ram["delta"], ram["pct"]) == (8000.0, 10000.0, 2000.0, 25.0)
+    assert ram["verdict"] == "one value"
+
+
+def test_chart_series(seed):
+    store, make = seed
+    base = make([50.0, 51.0, 49.0])
+    other = make([60.0, 61.0, 59.5], spill="shared rose")
+    charts = compare.compare(store, base, [other])["charts"]
+    by_ctx = {s["label"]: s for s in charts["by_context"]}
+    assert by_ctx[f"#{base} qwen-moe @ llama"]["decode"] == [[552, 50.0]]
+    assert by_ctx[f"#{other} qwen-moe @ llama [spill]"]["decode"] == [[552, 60.0]]
+    mem = charts["memory"][0]
+    # seconds from the first tick after the baseline, MiB
+    assert mem["ram_used_mib"] == [[0.0, 7980.0], [1.0, 7990.0], [2.0, 8000.0]]
+    assert {"commit_mib", "gpu_used_mib", "adapter_shared_mib"} <= mem.keys()
+    assert charts["ttft"][0]["rungs"] == [{"prompt": 552, "p50": 370.0, "p90": 380.0, "p95": 385.0, "p99": 390.0}]
+
+
+def test_a_comparison_exports_as_csv_and_json(seed):
+    import csv
+    import io
+    import json
+
+    store, make = seed
+    base = make([50.0, 51.0, 49.0])
+    other = make([60.0, 61.0, 59.5])
+    result = compare.compare(store, base, [other])
+    rows = list(csv.DictReader(io.StringIO(compare.to_csv(result))))
+    decode = next(r for r in rows if r["metric"] == "decode_tps")
+    assert (decode["run"], decode["baseline"], decode["prompt"], decode["verdict"]) == (str(other), str(base), "512",
+                                                                                       "better")
+    assert float(decode["delta"]) == pytest.approx(10.17, abs=0.01)
+    assert any(r["metric"] == "ram_used_mib" and r["verdict"] == "one value" for r in rows)
+    back = json.loads(compare.to_json(result))
+    assert back["base"]["run"]["id"] == base
+    assert back["provenance"]["differs"] == []
+
+
+def test_a_run_exports_its_samples(seed):
+    import csv
+    import io
+    import json
+
+    store, make = seed
+    run_id = make([50.0, 51.0, 49.0])
+    data = json.loads(compare.run_json(store, run_id))
+    assert data["run"]["id"] == run_id
+    assert len(data["samples"]) == 4 and len(data["telemetry"]) == 4
+    rows = list(csv.DictReader(io.StringIO(compare.run_csv(store, run_id))))
+    assert [r["rep"] for r in rows] == ["-1", "0", "1", "2"]
+    assert rows[1]["decode_tps"] == "50.0"
+
+
+def test_three_small_gains_of_one_sign_are_still_noise(seed):
+    store, make = seed
+    base = make([50.0, 51.0, 49.0])
+    barely = make([50.2, 51.5, 49.1])  # +0.2, +0.5, +0.1: one sign, but well inside the spread
+    assert _delta(compare.compare(store, base, [barely]), barely, "decode_tps")["verdict"] == "no difference"
+
+
+def test_slots_read_both_flag_forms(seed):
+    assert compare.slots({"command": ["llama-server.exe", "--parallel=4"]}) == 4
+    assert compare.slots({"command": ["llama-server.exe", "-np", "2", "--parallel", "1"]}) == 1
+    assert compare.slots({"command": None}) == 1

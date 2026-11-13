@@ -344,10 +344,10 @@ def execute(store, run_id, probe=None):
         flags = run_ladder(store, run_id, adapter, capture, config, launch.ctx, sampler)
         status = "done"
     except (Busy, ServerExited, NotReady, Stopped, httpx.HTTPError, ValueError, OSError) as exc:
-        error = str(exc)
+        error = str(exc) or type(exc).__name__
     except KeyboardInterrupt:
         status, error, interrupted = "interrupted", "stopped by the owner", True
-    except Exception as exc:  # a bug: the run still says why it failed, and the traceback still shows
+    except BaseException as exc:  # a bug or a SystemExit: the run still says why it failed, and it still raises
         error = f"{type(exc).__name__}: {exc}"
         raise
     finally:

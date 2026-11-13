@@ -2,6 +2,7 @@
 
 import pytest
 from conftest import FAKE
+from nicegui import ui as nicegui_ui
 from nicegui.testing import user_simulation
 
 from modelbench import config, ui
@@ -62,3 +63,24 @@ async def test_a_suite_edit_is_checked_and_saved(seeded):
         await user.should_see("saved")
     assert store.suite("speed")["config"]["ladder"] == [512, 4096]
     assert store.suite("speed")["config"]["repetitions"] == 2
+
+
+async def test_the_compare_page_shows_deltas_and_tabs(seeded):
+    store, base = seeded
+    other = store.new_run("suite", status="done", suite="speed", model_id=store.model("qwen-moe")["id"],
+                          server_id=store.server("fake")["id"], ctx=16384, backend="CUDA",
+                          result={"rungs": [{"rung": 512, "n": 2, "prompt_tokens": 552,
+                                             "decode_tps": {"p50": 30.0}}], "memory": {}, "spill": "shared rose"})
+    for run_id, decode in ((base, (21.0, 22.0)), (other, (30.0, 31.0))):
+        for rep, d in enumerate(decode):
+            store.add_sample(run_id, {"rung": 512, "rep": rep, "warmup": 0, "t": 1.0, "decode_tps": d})
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/compare/{base},{other}")
+        await user.should_see("Overview")
+        await user.should_see("Quality")
+        await user.should_see("[spill]")
+        rows = [row for table in user.find(nicegui_ui.table).elements for row in table.rows]
+        decode = next(row for row in rows if row["metric"] == "decode_tps")
+        assert (decode["baseline"], decode["this run"], decode["verdict"]) == (21.5, 30.5, "better")
+        await user.open("/compare")
+        await user.should_see("baseline")
