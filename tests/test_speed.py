@@ -193,3 +193,15 @@ def test_the_real_probe_reads_this_machine():
         assert 0 < values["commit_pct"] < 100 and values["commit_limit_mib"] > values["commit_mib"]
     if "nvml" not in probe.errors:
         assert values["gpu_total_mib"] > 0
+
+
+def test_suite_config_check():
+    good = {"ladder": [4096, 512], "repetitions": 3, "output_tokens": 256, "warmup": True,
+            "sampler": {"temperature": 0.0, "seed": 1234}}
+    assert speed.check_config(good)["ladder"] == [512, 4096]  # sorted, smallest prompt first
+    for bad, message in [({"ladder": []}, "ladder"), ({"ladder": [0]}, "ladder"), ({"repetitions": 0}, "repetitions"),
+                         ({"output_tokens": 0}, "output_tokens"), ({"sampler": {"seed": "x"}}, "seed"),
+                         ({"sampler": {"temperature": -1}}, "temperature"),
+                         ({"repetitions": True}, "repetitions")]:
+        with pytest.raises(ValueError, match=message):
+            speed.check_config({**good, **bad})

@@ -1,6 +1,7 @@
 
+
 import pytest
-from conftest import FAKE, FIXTURES
+from conftest import FAKE, FIXTURES, FakeProbe
 
 from modelbench import procs, runs
 
@@ -84,3 +85,48 @@ def test_import_log_and_reparse(store):
 def test_unknown_names(store):
     with pytest.raises(runs.RunError, match="no server"):
         runs.check(store, "nope", "nope")
+
+
+def test_a_session_keeps_the_server_running_until_stopped(fake_servers, no_other_servers):
+    store, _ = fake_servers
+    session = runs.Session(store.path, "fake-llama", "9b", probe=FakeProbe())
+    session.start(timeout=20)
+    run = store.run(session.run_id)
+    assert run["baseline"]["ram_pct"] == 50.0  # telemetry and the memory guard watch it like a suite run
+    assert run["kind"] == "serve" and run["status"] == "running" and run["ready_s"] > 0
+    assert session.running and session.pid
+    assert session.adapter.ready()  # it answers until stopped
+    session.stop()
+    run = store.run(session.run_id)
+    assert run["status"] == "done" and run["backend"] == "CUDA" and run["provenance"]["launch"]["port"]
+    assert not session.running
+
+
+def test_a_session_is_refused_while_another_model_server_runs(fake_servers, monkeypatch):
+    store, _ = fake_servers
+    monkeypatch.setattr(procs, "running_model_servers", lambda: [("llama-server.exe", 4242)])
+    session = runs.Session(store.path, "fake-llama", "9b")
+    with pytest.raises(procs.Busy, match=r"llama-server.exe \(pid 4242\)"):
+        session.start(timeout=20)
+    assert store.runs() == [] and not session.running
+
+
+def test_a_session_whose_server_dies_is_stored_failed(fake_servers, no_other_servers):
+    store, _ = fake_servers
+    session = runs.Session(store.path, "fake-dying", "9b")
+    with pytest.raises(runs.ServerExited):
+        session.start(timeout=20)
+    run = store.run(session.run_id)
+    assert run["status"] == "failed" and "exited" in run["error"] and not session.running
+
+
+def test_the_memory_guard_stops_a_session(fake_servers, no_other_servers):
+    store, _ = fake_servers
+    session = runs.Session(store.path, "fake-llama", "9b", probe=FakeProbe(ram=lambda n, pid: 90.0 if pid else 50.0))
+    with pytest.raises(runs.MemoryGuard, match=r"RAM at 90.0 %"):
+        session.start(timeout=20)
+    assert not session.running
+    session.stop()  # already stopped: nothing more happens
+    run = store.run(session.run_id)
+    assert run["status"] == "aborted-memory" and "RAM at 90.0 %" in run["error"]
+    assert [r for r in store.telemetry(session.run_id) if r["phase"] == "loading"]

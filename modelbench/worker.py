@@ -78,16 +78,17 @@ def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, fla
                          ctx=ctx or model["ctx"] or runs.DEFAULT_CTX, queued_at=time.time())
 
 
-def drain(store, probe=None):
-    """Run queued runs until none is left: (the ids run, None), or (None, the live worker's {pid, created}) when
-    another process is the worker. A Ctrl+C ends the current run as `interrupted` and leaves the rest queued."""
+def drain(store, probe=None, stop=lambda: False):
+    """Run queued runs until none is left or `stop()` says so: (the ids run, None), or (None, the live worker's
+    {pid, created}) when another process is the worker. A Ctrl+C ends the current run as `interrupted` and leaves the
+    rest queued."""
     holder = _acquire(store)
     if holder:
         return None, holder
     ran = []
     try:
-        store.mark_interrupted()  # the previous worker died with this run in its hands
-        while (run_id := store.next_queued()) is not None:
+        store.mark_interrupted("suite")  # the previous worker died with this run in its hands
+        while not stop() and (run_id := store.next_queued()) is not None:
             run = store.run(run_id)
             EXECUTORS[store.suite(run["suite"])["kind"]](store, run_id, probe=probe)
             ran.append(run_id)

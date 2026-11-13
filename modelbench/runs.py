@@ -4,15 +4,17 @@ once; `import_log` stores a log saved elsewhere; `reparse` re-reads a run's stor
 """
 
 import subprocess
+import threading
 from pathlib import Path
 
 import httpx
 
-from . import config
+from . import config, procs, telemetry
 from .adapters import NO_WINDOW, BmoeServer, Launch, LlamaServer, NotReady, ServerExited, argv_of, run_bmoe_cli
 from .capture import LogCapture
 from .parse import detect_backend, parse_line, summarize
 from .procs import Busy
+from .store import Store
 
 ADAPTERS = {"llamacpp": LlamaServer, "bmoe-server": BmoeServer}
 FAMILIES = {"llamacpp": "llamacpp", "bmoe-server": "bmoe", "bmoe-cli": "bmoe"}
@@ -75,43 +77,144 @@ def provenance(store, server, model, argv, launch, info=None):
             "info": info}
 
 
+class MemoryGuard(RuntimeError):
+    """The memory guard stopped a server while it loaded."""
+
+
+class Session:
+    """A server the app starts with a model and keeps running until `stop`, stored as a run of `kind` (`serve` for
+    the owner's own use from the UI, `check` for a check) with its log. A `watch`ed session is sampled like a suite
+    run: a baseline before the start, telemetry every tick, and the memory guard, which stops the server when RAM or
+    commit reach their limit. Each call opens its own database connection, so start and stop may come from different
+    threads."""
+
+    def __init__(self, db_path, server_name, model_name, ctx=None, port=None, flags=(), kind="serve", watch=True,
+                 probe=None):
+        self.db_path, self.kind, self.watch, self.probe = db_path, kind, watch, probe
+        with Store(db_path) as store:
+            self.server, self.model = resolve(store, server_name, model_name, ADAPTERS)
+        self.argv = argv_of(self.server["exe"])
+        self.launch = Launch(Path(self.model["path"]), ctx or self.model["ctx"] or DEFAULT_CTX, self.server["host"],
+                             port or self.server["port"], [*self.server["flags"], *flags])
+        self.run_id = self.adapter = self.capture = self.info = self.sampler = None
+        self._own_probe = False
+        self._stop_lock = threading.Lock()
+
+    @property
+    def running(self):
+        """Whether the server process is alive (loading or ready)."""
+        return self.adapter is not None and self.adapter.proc is not None and self.adapter.proc.poll() is None
+
+    @property
+    def loading(self):
+        return self.running and self.info is None
+
+    @property
+    def pid(self):
+        return self.adapter and self.adapter.pid
+
+    @property
+    def tripped(self):
+        """(status, message) once the memory guard stopped the server, else None."""
+        return self.sampler and self.sampler.tripped
+
+    def start(self, timeout=None):
+        """Start the server and wait until it is ready. Busy (no run kept) when another model server runs or the port
+        is taken; when the server fails to come up the run is stored `failed` and the error raised."""
+        family = FAMILIES[self.server["kind"]]
+        with Store(self.db_path) as store:
+            self.run_id = store.new_run(self.kind, family=family, model_id=self.model["id"],
+                                        server_id=self.server["id"], ctx=self.launch.ctx)
+            self.capture = LogCapture(self.db_path, self.run_id, family)
+            self.adapter = make_adapter(self.server, self.argv, self.launch, self.capture)
+            store.update_run(self.run_id, command=self.adapter.command())
+            timeout = timeout or store.setting("ready_timeout_s", 600)
+            if self.watch:
+                self._own_probe = self.probe is None
+                self.probe = self.probe or telemetry.Probe()
+                adapter = self.adapter
+                self.sampler = telemetry.Sampler(self.db_path, self.run_id, self.probe.read, pid=lambda: adapter.pid,
+                                                 ram_limit_pct=store.setting("ram_limit_pct", 85),
+                                                 commit_limit_pct=store.setting("commit_limit_pct", 90),
+                                                 on_trip=lambda status: adapter.kill())
+        try:
+            if self.sampler:
+                procs.refuse_if_busy(self.launch.host, self.launch.port)  # before a baseline that would be wasted
+                with Store(self.db_path) as store:
+                    store.update_run(self.run_id, baseline=self.sampler.baseline(store))
+                self.sampler.start()
+            self.adapter.ensure_loaded()
+            ready_s = self.adapter.wait_ready(timeout)
+            self.info = self.adapter.info()
+            if self.sampler:
+                self.sampler.steady()
+        except Busy:
+            self._close_watch()
+            self.capture.close()
+            with Store(self.db_path) as store:
+                store.delete_run(self.run_id)
+            self.adapter = self.run_id = None
+            raise
+        except KeyboardInterrupt:
+            self.stop("interrupted", "stopped by the owner")
+            raise
+        except BaseException as exc:  # whatever went wrong, the server we started doesn't outlive it
+            self.stop("failed", str(exc) or type(exc).__name__)
+            if self.tripped:
+                raise MemoryGuard(self.tripped[1]) from exc
+            raise
+        with Store(self.db_path) as store:
+            store.update_run(self.run_id, ready_s=ready_s)
+
+    def _close_watch(self):
+        if self.sampler:
+            self.sampler.stop()
+        if self._own_probe:
+            self.probe.close()
+            self._own_probe = False
+
+    def stop(self, status="done", error=None):
+        """Stop the server and store the run as `status` (the memory guard's verdict when it stopped it). Only the
+        first call does anything."""
+        with self._stop_lock:
+            adapter, self.adapter = self.adapter, None
+        if adapter is None:
+            return
+        if self.sampler:
+            self.sampler.stopping()
+        code = adapter.stop()
+        self._close_watch()
+        self.capture.close()
+        if self.tripped:
+            status, error = self.tripped
+        with Store(self.db_path) as store:
+            prov = provenance(store, self.server, self.model, self.argv, self.launch, self.info)
+            if self.sampler and hasattr(self.probe, "facts"):
+                prov["gpu"] = self.probe.facts()
+            store.finish_run(self.run_id, status, exit_code=code, error=error, provenance=prov)
+            finalize(store, self.run_id)
+
+
 def check(store, server_name, model_name, ctx=None, port=None, flags=(), prompt=CHECK_PROMPT, timeout=None):
     """Start a server with a model, wait until it is ready, warm it up, stop it: the run's id. Busy (no run kept)
     when another model server runs or the port is taken."""
-    server, model = resolve(store, server_name, model_name, ADAPTERS)
-    argv = argv_of(server["exe"])
-    launch = Launch(Path(model["path"]), ctx or model["ctx"] or DEFAULT_CTX, server["host"], port or server["port"],
-                    [*server["flags"], *flags])
-    family = FAMILIES[server["kind"]]
-    run_id = store.new_run("check", family=family, model_id=model["id"], server_id=server["id"], ctx=launch.ctx)
-    capture = LogCapture(store.path, run_id, family)
-    adapter = make_adapter(server, argv, launch, capture)
-    store.update_run(run_id, command=adapter.command())
-    status, error, info, interrupted = "failed", None, None, False
+    session = Session(store.path, server_name, model_name, ctx=ctx, port=port, flags=flags, kind="check",
+                      watch=False)
     try:
-        adapter.ensure_loaded()
-        store.update_run(run_id, ready_s=adapter.wait_ready(timeout or store.setting("ready_timeout_s", 600)))
-        info = adapter.info()
-        adapter.warmup([{"role": "user", "content": prompt}], max_tokens=16)
+        session.start(timeout)
+    except (ServerExited, NotReady, httpx.HTTPError, ValueError, OSError):
+        return session.run_id  # stored failed, with the reason
+    status, error = "failed", None
+    try:
+        session.adapter.warmup([{"role": "user", "content": prompt}], max_tokens=16)
         status = "done"
-    except Busy:
-        capture.close()
-        store.delete_run(run_id)
-        raise
-    except (ServerExited, NotReady, httpx.HTTPError, ValueError, OSError) as exc:
+    except (httpx.HTTPError, ValueError, OSError) as exc:
         error = str(exc)
     except KeyboardInterrupt:
-        status, error, interrupted = "interrupted", "stopped by the owner", True
-    finally:
-        if store.run(run_id):
-            code = adapter.stop()
-            capture.close()
-            store.finish_run(run_id, status, exit_code=code, error=error,
-                             provenance=provenance(store, server, model, argv, launch, info))
-            finalize(store, run_id)
-    if interrupted:
-        raise KeyboardInterrupt
-    return run_id
+        session.stop("interrupted", "stopped by the owner")
+        raise
+    session.stop(status, error)
+    return session.run_id
 
 
 def cli_run(store, server_name, model_name, prompt, n_predict=256, ctx=None, flags=()):

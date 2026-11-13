@@ -38,6 +38,33 @@ class Stopped(RuntimeError):
     """The memory guard or a cancel stopped the run between two requests."""
 
 
+SAMPLER_KEYS = {"temperature", "top_p", "seed", "repeat_penalty", "dry_multiplier", "frequency_penalty",
+                "presence_penalty"}
+
+
+def _whole(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def check_config(config):
+    """A speed suite's config as edited: the same config with the ladder sorted, or ValueError naming the bad key."""
+    ladder = config.get("ladder")
+    if not ladder or not all(_whole(n) and n > 0 for n in ladder):
+        raise ValueError("ladder: one or more prompt sizes in tokens, each above 0")
+    for key in ("repetitions", "output_tokens"):
+        if not _whole(config.get(key)) or config[key] < 1:
+            raise ValueError(f"{key}: a whole number, 1 or more")
+    sampler = config.get("sampler") or {}
+    for key, value in sampler.items():
+        if key not in SAMPLER_KEYS:
+            raise ValueError(f"sampler: unknown setting {key!r}")
+        if key == "seed" and not _whole(value):
+            raise ValueError("seed: a whole number")
+        if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+            raise ValueError(f"{key}: a number, 0 or more")
+    return {**config, "ladder": sorted(ladder)}
+
+
 def corpus(words):
     """The first `words` words of the corpus, cycled: the same bytes for the same length, on every server."""
     return "".join(PIECES[i % len(PIECES)] for i in range(words)).rstrip()

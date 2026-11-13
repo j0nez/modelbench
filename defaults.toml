@@ -35,6 +35,9 @@ commit_limit_pct = 90
 ui_port = 8790
 # seconds a server may take from start to ready (a 14.7 GB MoE from NVMe with the plan's probes)
 ready_timeout_s = 600
+# the brain's model profiles (`import-models`, the Models page), and the HWiNFO logs `hwinfo` reads (read-only)
+brain_models_json = "D:/brain/scripts/models.json"
+hwinfo_pattern = "D:/temp/hwinfo*.CSV"
 
 [suites.speed]
 kind = "speed"

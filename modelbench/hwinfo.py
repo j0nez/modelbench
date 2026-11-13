@@ -66,11 +66,13 @@ def read(path, start, end):
 
 
 def attach(store, run_id, path=None):
-    """Store the rows of `path` (default: the newest HWiNFO CSV) that cover the run's minutes: (path, row count)."""
+    """Store the rows of `path` (default: the newest HWiNFO CSV, by the `hwinfo_pattern` setting) that cover the run's
+    minutes: (path, row count)."""
     run = store.run(run_id)
-    path = Path(path) if path else newest()
+    pattern = store.setting("hwinfo_pattern", PATTERN)
+    path = Path(path) if path else newest(pattern)
     if path is None:
-        raise FileNotFoundError(f"no HWiNFO log matches {PATTERN}")
+        raise FileNotFoundError(f"no HWiNFO log matches {pattern}")
     start = run["started_at"] // 60 * 60
     end = (run["ended_at"] or time.time()) // 60 * 60 + 60
     rows = read(path, start, end)

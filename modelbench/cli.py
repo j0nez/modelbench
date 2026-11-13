@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import config, hwinfo, runs, worker
+from . import app, config, gguf, hwinfo, runs, worker
 from .procs import Busy
 from .store import Store
 
@@ -109,7 +109,8 @@ def cmd_models(store, args):
 
 
 def cmd_import_models(store, args):
-    added = store.import_brain_models(args.models_json)
+    added = store.import_brain_models(args.models_json or store.setting("brain_models_json",
+                                                                        "D:/brain/scripts/models.json"))
     print(f"added {len(added)}: {', '.join(added)}" if added else "nothing new")
 
 
@@ -239,6 +240,35 @@ def cmd_hwinfo(store, args):
               f"max {c['max_abs_diff']:>7}  ({c['n']} rows, {c['column']})")
 
 
+def cmd_ui(store, args):
+    store.import_defaults(config.load_defaults())  # settings added since this database was made
+    port = args.port or store.setting("ui_port", 8790)
+    store.close()  # the app opens its own connections, one per thread
+    if app.launch(port) == "opened":
+        print(f"modelbench already runs on {app.HOST}:{port}; opened a window on it")
+
+
+def cmd_moe_size(store, args):
+    model = store.model(args.model)
+    if model is None:
+        raise runs.RunError(f"no model {args.model!r}; `modelbench models` lists them")
+    vram = args.vram_mib
+    if vram is None:
+        from .telemetry import Probe
+        probe = Probe()
+        vram = probe.read(None).get("gpu_total_mib")
+        probe.close()
+        if vram is None:
+            raise runs.RunError("no NVIDIA card found; give --vram-mib")
+    plan = gguf.moe_offload(model["path"], round(vram), reserve_mib=args.reserve_mib, kv_mib=args.kv_mib)
+    print(f"{model['name']}: {plan['layers']} MoE layers, experts {plan['expert_mib_per_layer']} MiB per layer "
+          f"({plan['expert_mib']} MiB in all), everything else {plan['other_mib']} MiB")
+    print(f"  card {plan['vram_mib']} MiB - reserve {plan['reserve_mib']} - KV {plan['kv_mib']} - everything else "
+          f"{plan['other_mib']} = {plan['room_mib']} MiB for experts: {plan['gpu_expert_layers']} layers on the GPU")
+    print(f"  --n-cpu-moe {plan['n_cpu_moe']}  (GPU about {plan['gpu_mib']} MiB of weights, CPU {plan['cpu_mib']} "
+          "MiB); check the run's load_tensors buffer lines (`modelbench show <run>`)")
+
+
 def parser():
     p = argparse.ArgumentParser(prog="modelbench", description=__doc__, epilog=EPILOG)
     sub = p.add_subparsers(dest="command", required=True)
@@ -251,7 +281,7 @@ def parser():
     command("init", cmd_init, "create the database and add the servers and settings of defaults.toml")
     command("models", cmd_models, "list the models")
     c = command("import-models", cmd_import_models, "add the brain's model profiles (scripts/models.json)")
-    c.add_argument("models_json", nargs="?", default="D:/brain/scripts/models.json")
+    c.add_argument("models_json", nargs="?", help="default: the brain_models_json setting")
     c = command("add-model", cmd_add_model, "add a model file")
     c.add_argument("name")
     c.add_argument("path")
@@ -321,6 +351,14 @@ def parser():
                                       "cover a run, and compare them with the app's telemetry")
     c.add_argument("run", type=int)
     c.add_argument("--file", help="this CSV instead of the newest")
+    c = command("ui", cmd_ui, "start the app (API and UI on 127.0.0.1) and open an Edge window; when it already "
+                              "runs, open a window on it")
+    c.add_argument("--port", type=int, help="default: the ui_port setting")
+    c = command("moe-size", cmd_moe_size, "--n-cpu-moe for a MoE GGUF from its tensor sizes (reads the header only)")
+    c.add_argument("model")
+    c.add_argument("--vram-mib", type=float, help="the card's memory (default: NVML's total)")
+    c.add_argument("--reserve-mib", type=int, default=1024, help="CUDA context and compute buffers (default 1024)")
+    c.add_argument("--kv-mib", type=int, default=0, help="the KV cache at the run's context")
     return p
 
 

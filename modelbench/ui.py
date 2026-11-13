@@ -1,0 +1,734 @@
+"""The app's pages (NiceGUI): results, a run's live and stored detail, the queue, models, servers, suites, settings.
+
+Pages read and write through the same Store, worker and runs calls the CLI uses; anything slow (a server's start, a
+model's hash, the file picker) runs on a thread so the page stays live. A running run's page polls the database every
+second for new telemetry ticks, samples and log lines (the sampler and the log capture write them as they come).
+"""
+
+import asyncio
+import threading
+
+from nicegui import run, ui
+
+from . import app, config, speed, views, worker
+from .procs import Busy, running_model_servers
+from .runs import ADAPTERS, RunError, Session
+
+REFRESH = 1.0  # seconds between two looks at a running run
+LIVE = ("queued", "running")
+LEVEL_COLOURS = {"ok": "positive", "near": "warning", "over": "negative"}
+SETTINGS = {
+    "ram_limit_pct": "abort a run when RAM reaches this % (85 keeps a margin under the 90 % pc.md calls the limit)",
+    "commit_limit_pct": "abort a run when commit reaches this % of the commit limit (RAM + page file)",
+    "ready_timeout_s": "seconds a server may take from start to ready",
+    "ui_port": "this app's port (not 8080/8081, 8765 or 9931); takes effect at the next start",
+    "brain_models_json": "the brain's model profiles, for Import",
+    "hwinfo_pattern": "HWiNFO's CSV logs, newest first (read-only)",
+}
+
+
+class Sessions:
+    """The servers the owner started from the Servers page, by server name; the queue waits while one is up."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.by_server = {}
+
+    def any_running(self):
+        with self._lock:
+            return any(s.running for s in self.by_server.values())
+
+    def start(self, server_name, model_name, ctx=None, flags=()):
+        """Start and wait until ready (on a thread: it may take minutes); Busy or the start's error otherwise."""
+        session = Session(config.db_path(), server_name, model_name, ctx=ctx, flags=flags)
+        with self._lock:
+            if server_name in self.by_server:
+                raise Busy(f"{server_name} is already running from here")
+            self.by_server[server_name] = session
+        try:
+            session.start()
+        except BaseException:
+            with self._lock:
+                self.by_server.pop(server_name, None)
+            raise
+        return session
+
+    def stop(self, server_name):
+        """Stop a server started from here; one still loading is killed and its start stores the run failed."""
+        with self._lock:
+            session = self.by_server.pop(server_name, None)
+        if session is None:
+            return
+        if session.loading:
+            session.adapter.kill()
+        else:
+            session.stop()
+
+    def stop_all(self):
+        for name in list(self.by_server):
+            self.stop(name)
+
+
+SESSIONS = Sessions()
+
+
+def _notify_error(exc):
+    ui.notify(str(exc), type="negative", multi_line=True, close_button=True, timeout=0)
+
+
+def _nav():
+    with ui.header().classes("items-center gap-4 py-2"):
+        ui.label("modelbench").classes("text-lg font-bold")
+        for label, path in (("Results", "/"), ("Queue", "/queue"), ("Models", "/models"), ("Servers", "/servers"),
+                            ("Suites", "/suites"), ("Settings", "/settings")):
+            ui.link(label, path).classes("text-white no-underline")
+
+
+def root():
+    _nav()
+    ui.sub_pages({"/": results_page, "/run/{run_id}": run_page, "/queue": queue_page, "/models": models_page,
+                  "/servers": servers_page, "/suites": suites_page, "/settings": settings_page})
+
+
+# results
+
+RESULT_COLUMNS = [
+    ("id", "Run", 70), ("started", "Started", 130), ("status", "Status", 110), ("suite", "Suite", 80),
+    ("model", "Model", 170), ("quant", "Quant", 80), ("server", "Server", 120), ("backend", "Backend", 85),
+    ("ctx", "Ctx", 75), ("prompts", "Prompt tokens", 140), ("decode_tps", "Decode tok/s p50", 150),
+    ("decode_first", "Decode (1st)", 105), ("prefill_tps", "Prefill tok/s p50", 150), ("ttft_ms", "TTFT ms p50", 140),
+    ("load_s", "Load s", 75), ("ram_pct", "RAM peak %", 100), ("ram_net_gib", "RAM +GiB", 90),
+    ("commit_pct", "Commit peak %", 115), ("commit_net_gib", "Commit +GiB", 105), ("vram_gib", "VRAM peak GiB", 115),
+    ("spill", "Spill", 65), ("flags", "Run flags", 160), ("launch", "Launch flags", 260), ("build", "Build", 200),
+    ("driver", "Driver", 80), ("sha256", "SHA-256", 90), ("error", "Error", 260),
+]
+
+
+def results_page():
+    ui.label("Results").classes("text-xl")
+    with app.store() as s:
+        rows = [views.result_row(r) for r in s.runs(limit=1000)]
+    search = ui.input("search").props("clearable dense").classes("w-80")
+    grid = ui.aggrid({
+        "columnDefs": [{"field": f, "headerName": h, "width": w, "sortable": True, "filter": True, "resizable": True}
+                       for f, h, w in RESULT_COLUMNS],
+        "rowData": rows, "rowSelection": {"mode": "singleRow"},
+    }).classes("w-full").style("height: 75vh")
+    search.on_value_change(lambda e: grid.run_grid_method("setGridOption", "quickFilterText", e.value or ""))
+    grid.on("cellClicked", lambda e: ui.navigate.to(f"/run/{e.args['data']['id']}"))
+
+    def refresh():  # runs finish and new ones start while the page is open
+        with app.store() as s:
+            grid.options["rowData"] = [views.result_row(r) for r in s.runs(limit=1000)]
+        grid.update()
+
+    ui.timer(5.0, refresh)
+    ui.label("Click a run for its detail and full log.").classes("text-sm text-gray-500")
+
+
+# one run: live while it runs, stored afterwards
+
+def _chart(title, series, y_name, limits=()):
+    """An ECharts line chart over seconds since the run started; `limits` are (label, value) dashed lines."""
+    options = {
+        "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False,
+        "tooltip": {"trigger": "axis"}, "legend": {"top": 0, "right": 0},
+        "grid": {"left": 55, "right": 20, "top": 40, "bottom": 30},
+        "xAxis": {"type": "value", "name": "s"}, "yAxis": {"type": "value", "name": y_name, "scale": True},
+        "series": [{"name": name, "type": "line", "showSymbol": False, "data": []} for name in series],
+    }
+    if limits:
+        options["series"][0]["markLine"] = {"symbol": "none", "lineStyle": {"type": "dashed", "color": "#c62828"},
+                                            "data": [{"yAxis": v, "name": label} for label, v in limits]}
+    return ui.echart(options).classes("w-full h-64")
+
+
+TICK_SERIES = {  # chart -> [(series, telemetry field, scale)]
+    "memory": [("RAM %", "ram_pct", 1), ("commit %", "commit_pct", 1)],
+    "vram": [("card", "gpu_used_mib", 1), ("server dedicated", "proc_dedicated_mib", 1),
+             ("server shared", "proc_shared_mib", 1)],
+    "gpu": [("GPU util %", "gpu_util_pct", 1), ("server GPU %", "proc_gpu_util_pct", 1)],
+}
+
+
+def run_page(run_id: str):
+    run_id = int(run_id)
+    with app.store() as s:
+        run = s.run(run_id)
+        if run is None:
+            ui.label(f"No run {run_id}.")
+            return
+        limits = (s.setting("ram_limit_pct", 85), s.setting("commit_limit_pct", 90))
+    state = {"tick": -1, "line": -1, "sample": 0, "status": run["status"]}
+
+    @ui.refreshable
+    def header():
+        with app.store() as s:
+            r = s.runs(ids=[run_id])[0]
+        row = views.result_row(r)
+        ui.label(f"Run {run_id}: {r['kind']}{' ' + r['suite'] if r['suite'] else ''}, {r['status']}").classes("text-xl")
+        if r["error"]:
+            ui.label(r["error"]).classes("text-negative")
+        with ui.grid(columns=4).classes("gap-x-6 gap-y-0 text-sm"):
+            for label, key in (("model", "model"), ("quant", "quant"), ("server", "server"), ("build", "build"),
+                               ("backend", "backend"), ("ctx", "ctx"), ("load s", "load_s"), ("driver", "driver"),
+                               ("run flags", "flags"), ("launch flags", "launch"), ("spill", "spill"),
+                               ("sha256", "sha256")):
+                ui.label(f"{label}: {row[key] if row[key] not in (None, '') else '-'}")
+        rungs = (r["result"] or {}).get("rungs") or []
+        if rungs:
+            ui.table(columns=[{"name": c, "label": c, "field": c} for c in
+                              ("prompt", "n", "TTFT p50", "TTFT p90", "TTST p50", "prefill t/s", "decode t/s",
+                               "ITL p50", "ITL p99", "E2E p50")],
+                     rows=[{"prompt": rr.get("prompt_tokens"), "n": rr["n"],
+                            "TTFT p50": _p(rr, "ttft_ms"), "TTFT p90": _p(rr, "ttft_ms", "p90"),
+                            "TTST p50": _p(rr, "ttst_ms"), "prefill t/s": _p(rr, "prefill_tps"),
+                            "decode t/s": _p(rr, "decode_tps"), "ITL p50": _p(rr, "itl_ms", digits=2),
+                            "ITL p99": _p(rr, "itl_ms", "p99", 2), "E2E p50": _p(rr, "e2e_ms", digits=0)}
+                           for rr in rungs]).props("dense flat")
+        for metric, c in ((r["result"] or {}).get("timing_check") or {}).items():
+            ui.label(f"check {metric}: client {c['client']}, server {c['server']} ({c['diff_pct']:+} %)").classes(
+                "text-sm")
+
+    header()
+
+    ui.label("Memory against the abort limits").classes("text-lg mt-2")
+    with ui.row().classes("w-full gap-8"):
+        ram_label, commit_label = ui.label("RAM -"), ui.label("commit -")
+    with ui.row().classes("w-full gap-8 no-wrap"):
+        ram_bar = ui.linear_progress(0, show_value=False).classes("w-1/2")
+        commit_bar = ui.linear_progress(0, show_value=False).classes("w-1/2")
+
+    with ui.grid(columns=2).classes("w-full"):
+        charts = {"memory": _chart("RAM and commit", [n for n, *_ in TICK_SERIES["memory"]], "%",
+                                   (("RAM limit", limits[0]), ("commit limit", limits[1]))),
+                  "vram": _chart("VRAM", [n for n, *_ in TICK_SERIES["vram"]], "MiB"),
+                  "gpu": _chart("GPU", [n for n, *_ in TICK_SERIES["gpu"]], "%"),
+                  "tps": _chart("tok/s per request", ["decode", "prefill"], "tok/s")}
+    charts["tps"].options["yAxis"] = [{"type": "value", "name": "decode", "scale": True},
+                                      {"type": "value", "name": "prefill", "scale": True}]
+    charts["tps"].options["series"][1]["yAxisIndex"] = 1
+
+    ui.label("Log").classes("text-lg mt-2")
+    with ui.row().classes("items-center gap-4"):
+        log_filter = ui.input("filter: raw lines and parsed fields").props("clearable dense").classes("w-96")
+        follow = ui.checkbox("follow", value=run["status"] in LIVE)
+    log_grid = ui.aggrid({
+        "columnDefs": [{"field": "t_rel", "headerName": "s", "width": 90},
+                       {"field": "stream", "headerName": "stream", "width": 80},
+                       {"field": "kind", "headerName": "kind", "width": 110},
+                       {"field": "text", "headerName": "line", "flex": 3, "cellStyle": {"fontFamily": "monospace"}},
+                       {"field": "fields", "headerName": "parsed", "flex": 1}],
+        "rowData": [],
+    }).classes("w-full").style("height: 50vh")
+    log_filter.on_value_change(lambda e: log_grid.run_grid_method("setGridOption", "quickFilterText", e.value or ""))
+
+    def poll():
+        with app.store() as s:
+            r = s.run(run_id)
+            ticks = s.telemetry(run_id, after=state["tick"])
+            lines = s.lines(run_id, after=state["line"])
+            samples = s.samples(run_id)[state["sample"]:]
+        started = r["started_at"]
+        if ticks:
+            state["tick"] = ticks[-1]["seq"]
+            for name, chart in charts.items():
+                if name == "tps":
+                    continue
+                for i, (_, field, scale) in enumerate(TICK_SERIES[name]):
+                    chart.options["series"][i]["data"].extend(
+                        [round(t["t"] - started, 2), round(t[field] * scale, 1)] for t in ticks
+                        if t.get(field) is not None and t["phase"] != "baseline")
+                chart.update()
+            status = views.memory_status(ticks[-1], *limits)
+            ram, commit = status["ram"], status["commit"]
+            ram_label.text = f"RAM {ram['pct']} % of the {ram['limit']} % limit ({ram['level']})"
+            commit_label.text = (f"commit {commit['gib']} of {commit['limit_gib']} GiB: {commit['pct']} % of the "
+                                 f"{commit['limit']} % limit ({commit['level']})")
+            ram_bar.value = (ram["pct"] or 0) / 100
+            commit_bar.value = (commit["pct"] or 0) / 100
+            ram_bar.props(f"color={LEVEL_COLOURS[ram['level']]}")
+            commit_bar.props(f"color={LEVEL_COLOURS[commit['level']]}")
+        if samples:
+            state["sample"] += len(samples)
+            measured = [x for x in samples if not x["warmup"] and not x["error"]]
+            for i, field in enumerate(("decode_tps", "prefill_tps")):
+                charts["tps"].options["series"][i]["data"].extend(
+                    [round(x["t"] - started, 2), round(x[field], 1)] for x in measured if x[field])
+            charts["tps"].update()
+        if lines:
+            state["line"] = lines[-1]["seq"]
+            rows = [_log_row(line) for line in lines]
+            log_grid.options["rowData"].extend(rows)  # what a reconnecting page renders
+            log_grid.run_grid_method("applyTransaction", {"add": rows})
+            if follow.value:
+                log_grid.run_grid_method("ensureIndexVisible", len(log_grid.options["rowData"]) - 1)
+        if r["status"] != state["status"]:
+            state["status"] = r["status"]
+            header.refresh()
+        if r["status"] not in LIVE:
+            timer.active = False
+
+    timer = ui.timer(REFRESH, poll, immediate=True)
+
+
+def _log_row(line):
+    fields = line["fields"]
+    return {"t_rel": round(line["t_rel"], 3), "stream": line["stream"], "kind": line["kind"] or "",
+            "text": line["text"], "fields": "" if fields is None else views.compact_json(fields)}
+
+
+def _p(rung, metric, key="p50", digits=1):
+    value = (rung.get(metric) or {}).get(key)
+    return None if value is None else round(value, digits)
+
+
+# the queue
+
+def queue_page():
+    ui.label("Queue").classes("text-xl")
+    with app.store() as s:
+        suites = [x["name"] for x in s.suites()]
+        models = [m["name"] for m in s.models()]
+        servers = [x["name"] for x in s.servers() if x["kind"] in ADAPTERS]
+
+    with ui.card().classes("w-full"):
+        ui.label("Queue a run")
+        with ui.row().classes("items-end gap-4"):
+            suite = ui.select(suites, label="suite", value=suites[0] if suites else None).classes("w-32")
+            model = ui.select(models, label="model", with_input=True).classes("w-64").mark("queue-model")
+            server = ui.select(servers, label="server").classes("w-48").mark("queue-server")
+            ctx = ui.number("ctx (default: the model's)", format="%d").classes("w-48")
+            ladder = ui.input("ladder (default: the suite's)", placeholder="512, 4096, 12288").classes("w-56")
+            reps = ui.number("repetitions", format="%d").classes("w-28")
+            out = ui.number("output tokens", format="%d").classes("w-32")
+        flags = ui.input("extra server flags for this run", placeholder="--n-cpu-moe 30").classes("w-full")
+
+        def add():
+            try:
+                with app.store() as s:
+                    run_id = worker.enqueue(
+                        s, suite.value, server.value, model.value, ctx=_int(ctx.value),
+                        flags=views.parse_flags(flags.value or ""),
+                        ladder=[int(x) for x in ladder.value.replace(",", " ").split()] if ladder.value else None,
+                        repetitions=_int(reps.value), output_tokens=_int(out.value))
+            except (RunError, ValueError) as exc:
+                _notify_error(exc)
+                return
+            ui.notify(f"queued run {run_id}")
+            queue_list.refresh()
+
+        ui.button("Queue", on_click=add).mark("queue-add")
+
+    @ui.refreshable
+    def queue_list():
+        with app.store() as s:
+            holder = worker.worker(s)
+            running = s.runs(limit=20, status=("running",))
+            order = s.queued()
+            queued = {r["id"]: r for r in s.runs(limit=500, status=("queued",))}
+        paused = SESSIONS.any_running()
+        ui.label(("worker: process " + str(holder["pid"]) if holder else "worker: idle") +
+                 (" (waits while a server started from the Servers page runs)" if paused else "")).classes("text-sm")
+        for r in running:
+            with ui.row().classes("items-center gap-4"):
+                ui.link(f"run {r['id']}", f"/run/{r['id']}")
+                ui.label(f"running: {r['kind']} {r['suite'] or ''} {r['model'] or ''} on {r['server'] or ''}")
+                if r["kind"] == "suite":
+                    ui.button("Cancel", on_click=lambda r=r: _cancel(r["id"])).props("flat dense color=negative")
+        for place, run_id in enumerate(order):
+            r = queued[run_id]
+            with ui.row().classes("items-center gap-2"):
+                ui.label(f"{place + 1}.")
+                ui.link(f"run {run_id}", f"/run/{run_id}")
+                ui.label(f"queued: {r['suite']} {r['model']} on {r['server']}, ladder {r['config'].get('ladder')}"
+                         + (f", flags {views.flags_text(r['config']['flags'])}" if r["config"].get("flags") else ""))
+                ui.button(icon="arrow_upward", on_click=lambda i=run_id: _move(i, -1)).props("flat dense")
+                ui.button(icon="arrow_downward", on_click=lambda i=run_id: _move(i, 1)).props("flat dense")
+                ui.button("Cancel", on_click=lambda i=run_id: _cancel(i)).props("flat dense color=negative")
+        if not running and not order:
+            ui.label("Nothing queued or running.")
+
+    def _move(run_id, step):
+        with app.store() as s:
+            s.move_queued(run_id, step)
+        queue_list.refresh()
+
+    def _cancel(run_id):
+        try:
+            with app.store() as s:
+                worker.cancel(s, run_id)
+        except RunError as exc:
+            _notify_error(exc)
+        queue_list.refresh()
+
+    queue_list()
+    ui.timer(2.0, queue_list.refresh)
+
+
+def _int(value):
+    return None if value in (None, "") else int(value)
+
+
+# models
+
+def pick_file(title, pattern="GGUF models\0*.gguf\0All files\0*.*\0"):
+    """Windows' own open-file dialog (this app runs on the PC it serves): the chosen path, or None."""
+    import win32con
+    import win32gui
+    try:
+        return win32gui.GetOpenFileNameW(Filter=pattern, Title=title, Flags=win32con.OFN_FILEMUSTEXIST)[0]
+    except win32gui.error:
+        return None  # cancelled
+
+
+def models_page():
+    ui.label("Models").classes("text-xl")
+
+    with ui.card().classes("w-full"):
+        with ui.row().classes("items-end gap-4 w-full"):
+            name = ui.input("name").classes("w-48").mark("model-name")
+            path = ui.input("GGUF path").classes("flex-grow").mark("model-path")
+
+            async def browse(target=path):
+                chosen = await run.io_bound(pick_file, "Choose a GGUF model")
+                if chosen:
+                    target.value = chosen
+
+            ui.button("Browse…", on_click=browse).props("flat")
+            ctx = ui.number("ctx", format="%d").classes("w-28")
+
+        def add():
+            if not name.value or not path.value:
+                _notify_error("a model needs a name and a path")
+                return
+            try:
+                with app.store() as s:
+                    s.add_model(name.value.strip(), path.value.strip().strip('"'), ctx=_int(ctx.value))
+            except Exception as exc:  # sqlite3.IntegrityError: the name is taken
+                _notify_error(f"not added: {exc}")
+                return
+            name.value = path.value = ""
+            listing.refresh()
+
+        with ui.row():
+            ui.button("Add", on_click=add).mark("model-add")
+
+            def import_brain():
+                with app.store() as s:
+                    source = s.setting("brain_models_json", "D:/brain/scripts/models.json")
+                    try:
+                        added = s.import_brain_models(source)
+                    except (OSError, ValueError, KeyError) as exc:
+                        _notify_error(f"{source}: {exc}")
+                        return
+                ui.notify(f"added {', '.join(added)}" if added else f"nothing new in {source}")
+                listing.refresh()
+
+            ui.button("Import the brain's models.json", on_click=import_brain).props("flat")
+
+    @ui.refreshable
+    def listing():
+        with app.store() as s:
+            models = s.models()
+        for m in models:
+            with ui.card().classes("w-full"):
+                with ui.row().classes("items-center gap-4 w-full"):
+                    ui.label(m["name"]).classes("font-bold w-56")
+                    size = f"{m['size_bytes'] / 2**30:.2f} GiB" if m["size_bytes"] else "file missing"
+                    ui.label(f"{m['quant'] or '-'} · ctx {m['ctx'] or '-'} · {size}")
+                    ui.label(f"sha256 {m['sha256'][:12]}…" if m["sha256"] else "not hashed").classes("text-sm")
+                    ui.space()
+                    ui.button("Edit", on_click=lambda m=m: edit(m)).props("flat dense")
+                    ui.button("Hash", on_click=lambda m=m: hash_(m)).props("flat dense")
+                    ui.button("Remove", on_click=lambda m=m: remove(m)).props("flat dense color=negative")
+                ui.label(m["path"]).classes("text-xs text-gray-500")
+                if m["notes"]:
+                    ui.label(m["notes"]).classes("text-xs")
+        if not models:
+            ui.label("No models yet.")
+
+    async def hash_(m):
+        ui.notify(f"hashing {m['name']} ({(m['size_bytes'] or 0) / 2**30:.1f} GiB: about a minute per 15 GB)")
+
+        def work():
+            with app.store() as s:
+                return s.hash_model(m["name"])
+        try:
+            digest = await run.io_bound(work)
+        except OSError as exc:
+            _notify_error(exc)
+            return
+        ui.notify(f"{m['name']}: {digest[:16]}…")
+        listing.refresh()
+
+    def remove(m):
+        try:
+            with app.store() as s:
+                s.delete_model(m["name"])
+        except ValueError as exc:
+            _notify_error(exc)
+            return
+        listing.refresh()
+
+    def edit(m):
+        with ui.dialog() as dialog, ui.card().classes("w-[48rem]"):
+            new_name = ui.input("name", value=m["name"]).classes("w-full")
+            with ui.row().classes("w-full items-end"):
+                new_path = ui.input("path", value=m["path"]).classes("flex-grow")
+
+                async def browse():
+                    chosen = await run.io_bound(pick_file, "Choose a GGUF model")
+                    if chosen:
+                        new_path.value = chosen
+
+                ui.button("Browse…", on_click=browse).props("flat")
+            new_ctx = ui.number("ctx", value=m["ctx"], format="%d")
+            notes = ui.textarea("notes", value=m["notes"]).classes("w-full")
+
+            def save():
+                try:
+                    with app.store() as s:
+                        s.update_model(m["name"], name=new_name.value.strip(), path=new_path.value.strip().strip('"'),
+                                       ctx=_int(new_ctx.value), notes=notes.value)
+                except Exception as exc:
+                    _notify_error(f"not saved: {exc}")
+                    return
+                dialog.close()
+                listing.refresh()
+
+            with ui.row():
+                ui.button("Save", on_click=save)
+                ui.button("Close", on_click=dialog.close).props("flat")
+        dialog.open()
+
+    listing()
+
+
+# servers
+
+KINDS = ["llamacpp", "bmoe-server", "bmoe-cli"]
+
+
+def servers_page():
+    ui.label("Servers").classes("text-xl")
+
+    @ui.refreshable
+    def others():
+        ours = {s.pid for s in SESSIONS.by_server.values() if s.pid}
+        running = [(n, pid) for n, pid in running_model_servers() if pid not in ours]
+        if running:
+            ui.label("Model servers running that this app didn't start (it never touches them; a start is refused "
+                     "while they run): " + ", ".join(f"{n} (pid {pid})" for n, pid in running)).classes(
+                "text-warning")
+    others()
+    refusal = ui.label("").classes("text-negative")
+
+    @ui.refreshable
+    def listing():
+        with app.store() as s:
+            servers, models = s.servers(), [m["name"] for m in s.models()]
+        for srv in servers:
+            with ui.card().classes("w-full"):
+                with ui.row().classes("items-center gap-4 w-full"):
+                    ui.label(srv["name"]).classes("font-bold w-40")
+                    ui.label(f"{srv['kind']} · " + (f"{srv['host']}:{srv['port']}" if srv["port"] else "runner"))
+                    ui.space()
+                    ui.button("Edit", on_click=lambda srv=srv: edit(srv)).props("flat dense")
+                    ui.button("Remove", on_click=lambda srv=srv: remove(srv)).props("flat dense color=negative")
+                ui.label(srv["exe"]).classes("text-xs text-gray-500")
+                ui.label(views.flags_text(srv["flags"]) or "(no flags)").classes("text-xs font-mono")
+                if srv["kind"] not in ADAPTERS:
+                    continue
+                session = SESSIONS.by_server.get(srv["name"])
+                with ui.row().classes("items-end gap-4"):
+                    if session and not session.running:  # the memory guard stopped it
+                        ui.label(f"stopped: {session.tripped[1] if session.tripped else 'the server exited'}"
+                                 ).classes("text-negative")
+                        ui.link(f"run {session.run_id} (log)", f"/run/{session.run_id}")
+                        ui.button("Close", on_click=lambda n=srv["name"]: stop(n)).props("flat")
+                    elif session:
+                        state = "loading" if session.loading else "running"
+                        ui.label(f"{state}: {session.model['name']}, pid {session.pid}, "
+                                 f"http://{session.launch.host}:{session.launch.port}")
+                        ui.link(f"run {session.run_id} (log, telemetry)", f"/run/{session.run_id}")
+                        ui.button("Stop", on_click=lambda n=srv["name"]: stop(n)).props("color=negative")
+                    else:
+                        model = ui.select(models, label="model", with_input=True).classes("w-64")
+                        ctx = ui.number("ctx", format="%d").classes("w-28")
+                        extra = ui.input("extra flags").classes("w-64")
+                        ui.button("Start", on_click=lambda n=srv["name"], m=model, c=ctx, e=extra:
+                                  start(n, m.value, c.value, e.value)).mark(f"start-{srv['name']}")
+
+    async def start(server_name, model_name, ctx, extra):
+        if not model_name:
+            _notify_error("choose a model first")
+            return
+        refusal.text = ""
+        ui.notify(f"starting {server_name} with {model_name}…")
+        task = asyncio.create_task(run.io_bound(SESSIONS.start, server_name, model_name, _int(ctx),
+                                                views.parse_flags(extra or "")))
+        await asyncio.sleep(0.5)  # registered and loading: the page shows it with its Stop button
+        listing.refresh()
+        try:
+            await task
+        except Busy as exc:
+            refusal.text = f"Not started: {exc}"
+        except Exception as exc:
+            _notify_error(f"{server_name} did not come up: {exc}")
+        listing.refresh()
+        others.refresh()
+
+    async def stop(server_name):
+        await run.io_bound(SESSIONS.stop, server_name)
+        listing.refresh()
+        others.refresh()
+
+    def remove(srv):
+        try:
+            with app.store() as s:
+                s.delete_server(srv["name"])
+        except ValueError as exc:
+            _notify_error(exc)
+            return
+        listing.refresh()
+
+    def edit(srv=None):
+        srv = srv or {"name": "", "kind": "llamacpp", "exe": "", "host": "127.0.0.1", "port": None, "flags": [],
+                      "notes": ""}
+        with ui.dialog() as dialog, ui.card().classes("w-[48rem]"):
+            name = ui.input("name", value=srv["name"]).classes("w-full")
+            kind = ui.select(KINDS, label="kind", value=srv["kind"])
+            with ui.row().classes("w-full items-end"):
+                exe = ui.input("executable", value=srv["exe"]).classes("flex-grow")
+
+                async def browse():
+                    chosen = await run.io_bound(pick_file, "Choose the server", "Programs\0*.exe\0All files\0*.*\0")
+                    if chosen:
+                        exe.value = chosen
+
+                ui.button("Browse…", on_click=browse).props("flat")
+            with ui.row():
+                host = ui.input("host", value=srv["host"])
+                port = ui.number("port (none for a runner)", value=srv["port"], format="%d")
+            flags = ui.input("flags at every start", value=views.flags_text(srv["flags"])).classes("w-full font-mono")
+            notes = ui.textarea("notes", value=srv["notes"]).classes("w-full")
+
+            def save():
+                values = {"name": name.value.strip(), "kind": kind.value, "exe": exe.value.strip().strip('"'),
+                          "host": host.value.strip(), "port": _int(port.value),
+                          "flags": views.parse_flags(flags.value or ""), "notes": notes.value}
+                if values["port"] in app.RESERVED_PORTS:
+                    _notify_error(f"port {values['port']} is taken by {app.RESERVED_PORTS[values['port']]}")
+                    return
+                try:
+                    with app.store() as s:
+                        if srv["name"]:
+                            s.update_server(srv["name"], **values)
+                        else:
+                            s.add_server(values.pop("name"), values.pop("kind"), values.pop("exe"), **values)
+                except Exception as exc:
+                    _notify_error(f"not saved: {exc}")
+                    return
+                dialog.close()
+                listing.refresh()
+
+            with ui.row():
+                ui.button("Save", on_click=save)
+                ui.button("Close", on_click=dialog.close).props("flat")
+        dialog.open()
+
+    ui.button("Add a server", on_click=lambda: edit()).props("flat")
+    listing()
+    ui.timer(5.0, others.refresh)
+    ui.timer(5.0, lambda: listing.refresh() if SESSIONS.by_server else None)  # loading -> running, or guard-stopped
+
+
+# suites
+
+def suites_page():
+    ui.label("Suites").classes("text-xl")
+    with app.store() as s:
+        suites = s.suites()
+    for suite in suites:
+        cfg = suite["config"]
+        sampler = cfg.get("sampler") or {}
+        name = suite["name"]
+        with ui.card().classes("w-full"):
+            ui.label(f"{name} ({suite['kind']})").classes("font-bold")
+            with ui.row().classes("items-end gap-4"):
+                ladder = ui.input("ladder: prompt tokens", value=", ".join(str(n) for n in cfg.get("ladder", []))
+                                  ).classes("w-64").mark(f"{name}-ladder")
+                reps = ui.input("repetitions", value=str(cfg.get("repetitions", ""))).classes("w-28").mark(
+                    f"{name}-repetitions")
+                out = ui.input("output tokens (256+)", value=str(cfg.get("output_tokens", ""))).classes(
+                    "w-40").mark(f"{name}-output")
+                warm = ui.checkbox("warmup per prompt size", value=cfg.get("warmup", True))
+            ui.label("sampler, the same on every server").classes("text-sm mt-2")
+            with ui.row().classes("gap-4"):
+                knobs = {key: ui.input(key, value=str(sampler.get(key, ""))).classes("w-36").mark(f"{name}-{key}")
+                         for key in sorted(speed.SAMPLER_KEYS)}
+
+            def save(name=name, cfg=cfg, ladder=ladder, reps=reps, out=out, warm=warm, knobs=knobs):
+                try:
+                    new = {**cfg, "ladder": [int(x) for x in ladder.value.replace(",", " ").split()],
+                           "repetitions": int(reps.value), "output_tokens": int(out.value), "warmup": warm.value,
+                           "sampler": {k: _number(k, w.value) for k, w in knobs.items() if str(w.value).strip()}}
+                    new = speed.check_config(new)
+                except ValueError as exc:
+                    _notify_error(f"not saved: {exc}")
+                    return
+                with app.store() as s:
+                    s.update_suite(name, new)
+                ui.notify(f"{name} saved" + ("; under 256 output tokens a run is flagged short-decode"
+                                             if new["output_tokens"] < speed.MIN_DECODE else ""))
+
+            ui.button("Save", on_click=save).mark(f"{name}-save")
+
+
+def _number(key, text):
+    text = str(text).strip()
+    if key == "seed":
+        return int(text)
+    value = float(text)
+    return int(value) if value.is_integer() and "." not in text else value
+
+
+# settings
+
+def settings_page():
+    ui.label("Settings").classes("text-xl")
+    ui.label(f"Database: {config.db_path()} (MODELBENCH_HOME sets where it lives)").classes("text-sm")
+    with app.store() as s:
+        values = {key: s.setting(key) for key in SETTINGS}
+    inputs = {}
+    for key, help_text in SETTINGS.items():
+        with ui.row().classes("items-end gap-4"):
+            inputs[key] = ui.input(key, value="" if values[key] is None else str(values[key])).classes(
+                "w-96").mark(f"setting-{key}")
+            ui.label(help_text).classes("text-sm text-gray-500")
+
+    def save():
+        changed = {}
+        try:
+            for key, field in inputs.items():
+                text = field.value.strip()
+                if key.endswith(("_pct", "_s", "_port")):
+                    value = float(text)
+                    value = int(value) if value.is_integer() else value
+                    if key.endswith("_pct") and not 0 < value <= 100:
+                        raise ValueError(f"{key}: a percentage between 0 and 100")
+                    if key == "ui_port" and value in app.RESERVED_PORTS:
+                        raise ValueError(f"ui_port: {value} is taken by {app.RESERVED_PORTS[value]}")
+                else:
+                    value = text
+                changed[key] = value
+        except ValueError as exc:
+            _notify_error(f"not saved: {exc}")
+            return
+        with app.store() as s:
+            for key, value in changed.items():
+                s.set_setting(key, value)
+        ui.notify("saved; the limits apply from the next run")
+
+    ui.button("Save", on_click=save).mark("settings-save")

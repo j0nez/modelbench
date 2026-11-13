@@ -148,7 +148,13 @@ MIGRATIONS = [
     # name runs() joins in; that build reached the owner's database
     lambda db: [db.execute("ALTER TABLE samples RENAME COLUMN server TO server_timings")
                 for row in db.execute("PRAGMA table_info(samples)").fetchall() if row[1] == "server"],
+    """
+    -- the queue's order: a queued run's place, its id until the owner moves it
+    ALTER TABLE runs ADD COLUMN queue_pos REAL;
+    """,
 ]
+
+QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
                 "result", "itl_ms", "server_timings", "values"}
@@ -252,6 +258,32 @@ class Store:
                         (digest.hexdigest(), size, mtime, model["id"]))
         return digest.hexdigest()
 
+    def update_model(self, name, /, **values):
+        """Change a model's name, path, ctx or notes; the row. A new path reads the file again and drops the hash."""
+        model = self.model(name)
+        if "path" in values and str(values["path"]) != model["path"]:
+            values["path"] = str(values["path"])
+            values["size_bytes"], values["mtime"] = _file_facts(values["path"])
+            values["quant"], values["sha256"] = quant_of(values["path"]), None
+        self._update("models", model["id"], values)
+        return self.model_by_id(model["id"])
+
+    def delete_model(self, name):
+        """Remove a model; ValueError while runs refer to it (they keep its provenance)."""
+        self._delete("models", "model_id", self.model(name)["id"], f"model {name!r}")
+
+    def _update(self, table, row_id, values):
+        if values:
+            values = {k: json.dumps(v) if k in JSON_COLUMNS else v for k, v in values.items()}
+            self.db.execute(f"UPDATE {table} SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?",
+                            (*values.values(), row_id))
+
+    def _delete(self, table, ref, row_id, what):
+        used = self.db.execute(f"SELECT COUNT(*) FROM runs WHERE {ref} = ?", (row_id,)).fetchone()[0]
+        if used:
+            raise ValueError(f"{what} has {used} run{'s' if used > 1 else ''}; it stays so they keep their meaning")
+        self.db.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))
+
     def model_provenance(self, model):
         """The model file as it is now: path, size, mtime, and its hash when the stored one still matches."""
         size, mtime = _file_facts(model["path"])
@@ -270,6 +302,18 @@ class Store:
         """Replace the flags every start of server `name` gets; the server row, or None when there is none."""
         self.db.execute("UPDATE servers SET flags = ? WHERE name = ?", (json.dumps(list(flags)), name))
         return self.server(name)
+
+    def update_server(self, name, /, **values):
+        """Change a server's name, kind, exe, host, port, flags or notes; the row."""
+        server = self.server(name)
+        if "exe" in values:
+            values["exe"] = str(values["exe"])
+        self._update("servers", server["id"], values)
+        return self.server_by_id(server["id"])
+
+    def delete_server(self, name):
+        """Remove a server; ValueError while runs refer to it."""
+        self._delete("servers", "server_id", self.server(name)["id"], f"server {name!r}")
 
     def server(self, name):
         return _row(self.db.execute("SELECT * FROM servers WHERE name = ?", (name,)).fetchone())
@@ -314,6 +358,10 @@ class Store:
                         (name, kind, json.dumps(config), notes))
         return self.suite(name)
 
+    def update_suite(self, name, config):
+        """Replace a suite's config."""
+        self.db.execute("UPDATE suites SET config = ? WHERE name = ?", (json.dumps(config), name))
+
     def suite(self, name):
         return _row(self.db.execute("SELECT * FROM suites WHERE name = ?", (name,)).fetchone())
 
@@ -345,26 +393,48 @@ class Store:
     def run(self, run_id):
         return _row(self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone())
 
-    def runs(self, limit=50, status=()):
-        """The latest runs with their model's and server's names, newest first; only those in `status` if given."""
-        where = f"WHERE runs.status IN ({', '.join('?' * len(status))}) " if status else ""
+    def runs(self, limit=50, status=(), ids=()):
+        """The latest runs with their model's and server's names, newest first; only those in `status` and `ids` if
+        given."""
+        where = [f"runs.status IN ({', '.join('?' * len(status))})"] if status else []
+        where += [f"runs.id IN ({', '.join('?' * len(ids))})"] if ids else []
         return [_row(r) for r in self.db.execute(
             "SELECT runs.*, models.name AS model, servers.name AS server FROM runs "
             "LEFT JOIN models ON models.id = runs.model_id LEFT JOIN servers ON servers.id = runs.server_id "
-            f"{where}ORDER BY runs.id DESC LIMIT ?", (*status, limit))]
+            f"{'WHERE ' + ' AND '.join(where) + ' ' if where else ''}ORDER BY runs.id DESC LIMIT ?",
+            (*status, *ids, limit))]
+
+    def queued(self):
+        """The queued runs' ids in the order they will run."""
+        return [r[0] for r in self.db.execute(f"SELECT id FROM runs WHERE status = 'queued' ORDER BY {QUEUE_ORDER}")]
 
     def next_queued(self):
-        """The oldest queued run's id, or None."""
-        row = self.db.execute("SELECT id FROM runs WHERE status = 'queued' ORDER BY id LIMIT 1").fetchone()
-        return row and row[0]
+        """The queued run that runs next, or None."""
+        queued = self.queued()
+        return queued[0] if queued else None
+
+    def move_queued(self, run_id, step):
+        """Move a queued run `step` places (-1 earlier, +1 later) within the queue."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            rows = self.db.execute(f"SELECT id, COALESCE(queue_pos, id) FROM runs WHERE status = 'queued' "
+                                   f"ORDER BY {QUEUE_ORDER}").fetchall()
+            ids, places = [r[0] for r in rows], [r[1] for r in rows]
+            if run_id not in ids:
+                return
+            i = ids.index(run_id)
+            j = min(max(i + step, 0), len(ids) - 1)
+            ids.insert(j, ids.pop(i))
+            self.db.executemany("UPDATE runs SET queue_pos = ? WHERE id = ?", zip(places, ids, strict=True))
 
     def delete_run(self, run_id):
         """Remove a run and its log lines (a start that was refused before anything ran)."""
         self.db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
 
-    def mark_interrupted(self):
-        """Runs left `running` by an app that stopped are `interrupted`; their ids."""
-        ids = [r[0] for r in self.db.execute("SELECT id FROM runs WHERE status = 'running'")]
+    def mark_interrupted(self, kind=None):
+        """Runs left `running` by an app that stopped are `interrupted` (only those of `kind` if given); their ids."""
+        ids = [r[0] for r in self.db.execute(
+            "SELECT id FROM runs WHERE status = 'running' AND kind = COALESCE(?, kind)", (kind,))]
         for run_id in ids:
             self.finish_run(run_id, "interrupted", error="the app stopped while this run was running")
         return ids
@@ -387,11 +457,12 @@ class Store:
                                  for seq, kind, fields in parsed])
 
     def lines(self, run_id, grep=None, kind=None, after=None, limit=None):
-        """A run's log lines in order; `grep` matches text case-insensitively, `after` is a seq (for a live tail)."""
+        """A run's log lines in order; `grep` matches the raw text or the parsed fields case-insensitively, `after`
+        is a seq (for a live tail)."""
         sql, args = "SELECT * FROM log_lines WHERE run_id = ?", [run_id]
         if grep:
-            sql, args = sql + " AND text LIKE ? ESCAPE '\\'", args + [
-                "%" + grep.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"]
+            pattern = "%" + grep.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            sql, args = sql + " AND (text LIKE ? ESCAPE '\\' OR fields LIKE ? ESCAPE '\\')", args + [pattern] * 2
         if kind:
             sql, args = sql + " AND kind = ?", args + [kind]
         if after is not None:
@@ -415,8 +486,10 @@ class Store:
                                 [[json.dumps(r[c]) if c in JSON_COLUMNS and r[c] is not None else r[c]
                                   for c in columns] for r in rows])
 
-    def _select(self, table, run_id):
-        return [_row(r) for r in self.db.execute(f"SELECT * FROM {table} WHERE run_id = ? ORDER BY seq", (run_id,))]
+    def _select(self, table, run_id, after=None):
+        """A run's rows of `table` in order; only those past seq `after` if given (a live view's next rows)."""
+        return [_row(r) for r in self.db.execute(f"SELECT * FROM {table} WHERE run_id = ? AND seq > ? ORDER BY seq",
+                                                 (run_id, -1 if after is None else after))]
 
     def add_sample(self, run_id, sample):
         seq = self.db.execute("SELECT COUNT(*) FROM samples WHERE run_id = ?", (run_id,)).fetchone()[0]
@@ -429,8 +502,8 @@ class Store:
         """Sampler ticks, each with its own `seq`."""
         self._insert("telemetry", [{"run_id": run_id, **row} for row in rows])
 
-    def telemetry(self, run_id):
-        return self._select("telemetry", run_id)
+    def telemetry(self, run_id, after=None):
+        return self._select("telemetry", run_id, after)
 
     def set_hwinfo(self, run_id, source, rows):
         """Replace the run's HWiNFO rows with `rows`, (t, {column: value}) pairs read from `source`."""

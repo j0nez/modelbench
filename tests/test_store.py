@@ -114,8 +114,72 @@ def test_migration_3_renames_the_early_samples_column(tmp_path):
     """The owner's database got a development build of migration 2 with samples.server."""
     with Store(tmp_path / "m.db") as s:
         s.db.execute("ALTER TABLE samples RENAME COLUMN server_timings TO server")
+        s.db.execute("ALTER TABLE runs DROP COLUMN queue_pos")
         s.db.execute("PRAGMA user_version = 2")
     with Store(tmp_path / "m.db") as s:
         columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]
         assert "server_timings" in columns and "server" not in columns
-        assert s.db.execute("PRAGMA user_version").fetchone()[0] == len(s.MIGRATIONS) == 3
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == len(s.MIGRATIONS)
+
+
+def test_edit_and_remove_a_model(store, tmp_path):
+    first, second = tmp_path / "A-Q4_K_M.gguf", tmp_path / "B-Q8_0.gguf"
+    first.write_bytes(b"a" * 10)
+    second.write_bytes(b"b" * 20)
+    store.add_model("m", first, ctx=4096)
+    store.hash_model("m")
+    m = store.update_model("m", name="m2", path=second, ctx=8192, notes="moved")
+    assert (m["name"], m["ctx"], m["notes"], m["quant"], m["size_bytes"]) == ("m2", 8192, "moved", "Q8_0", 20)
+    assert m["sha256"] is None  # the hash was of the other file
+    assert store.update_model("m2", ctx=None)["sha256"] is None and store.model("m2")["ctx"] is None
+    store.delete_model("m2")
+    assert store.model("m2") is None
+
+
+def test_a_model_or_server_with_runs_is_not_removed(store):
+    store.add_model("m", "D:/m.gguf")
+    store.add_server("s", "llamacpp", "D:/llama-server.exe", port=8090)
+    store.new_run("check", model_id=store.model("m")["id"], server_id=store.server("s")["id"])
+    with pytest.raises(ValueError, match="1 run"):
+        store.delete_model("m")
+    with pytest.raises(ValueError, match="1 run"):
+        store.delete_server("s")
+    assert store.model("m") and store.server("s")
+
+
+def test_edit_and_remove_a_server(store):
+    store.add_server("s", "llamacpp", "D:/llama-server.exe", port=8090, flags=["-ngl", "99"])
+    s = store.update_server("s", name="moe", port=8091, flags=["--n-cpu-moe", "30"], exe="D:/llama/x.exe")
+    assert (s["name"], s["port"], s["flags"], s["exe"], s["kind"]) == ("moe", 8091, ["--n-cpu-moe", "30"],
+                                                                        "D:/llama/x.exe", "llamacpp")
+    store.delete_server("moe")
+    assert store.servers() == []
+
+
+def test_edit_a_suite(store):
+    store.add_suite("speed", "speed", {"ladder": [512], "repetitions": 3, "output_tokens": 256})
+    store.update_suite("speed", {"ladder": [512, 4096], "repetitions": 2, "output_tokens": 300})
+    assert store.suite("speed")["config"]["ladder"] == [512, 4096]
+
+
+def test_queue_order_and_moves(store):
+    ids = [store.new_run("suite", status="queued") for _ in range(3)]
+    assert store.queued() == ids and store.next_queued() == ids[0]
+    store.move_queued(ids[2], -1)
+    assert store.queued() == [ids[0], ids[2], ids[1]]
+    store.move_queued(ids[0], -1)  # already first: stays
+    store.move_queued(ids[0], +1)
+    assert store.queued() == [ids[2], ids[0], ids[1]] and store.next_queued() == ids[2]
+    late = store.new_run("suite", status="queued")
+    assert store.queued()[-1] == late
+
+
+def test_log_search_covers_parsed_fields_and_telemetry_tails(store):
+    run_id = store.new_run("check")
+    store.add_lines(run_id, [(0, 0.0, 0.0, "llama-server", "stderr", "load_tensors: CUDA0 model buffer size",
+                              "buffer", {"device": "CUDA0", "mib": 4685.2}),
+                             (1, 0.1, 0.1, "llama-server", "stderr", "srv  ready", None, None)])
+    assert [line["seq"] for line in store.lines(run_id, grep="4685")] == [0]
+    assert [line["seq"] for line in store.lines(run_id, grep="READY")] == [1]
+    store.add_telemetry(run_id, [{"seq": i, "t": i, "t_rel": i, "phase": "steady", "ram_pct": 50} for i in range(3)])
+    assert [r["seq"] for r in store.telemetry(run_id, after=0)] == [1, 2]

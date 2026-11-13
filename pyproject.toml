@@ -15,8 +15,12 @@ dependencies = [
     # utilisation, power, clocks, temperature, throttle reasons, and the driver version for provenance
     "nvidia-ml-py>=13.615.71",
     # pywin32: Windows PDH counters, read directly (Get-Counter costs ~1 s a sample): per-process GPU memory (the only
-    # per-process VRAM source on WDDM GeForce; it is how spill shows), adapter memory, machine commit and its limit
+    # per-process VRAM source on WDDM GeForce; it is how spill shows), adapter memory, machine commit and its limit;
+    # and Windows' own open-file dialog for the Models and Servers pages
     "pywin32>=312 ; sys_platform == 'win32'",
+    # nicegui: the UI, on FastAPI in the same process as the JSON API (it brings FastAPI and uvicorn): AG Grid for
+    # the results and log tables, ECharts for the live telemetry, page updates over its websocket
+    "nicegui>=4.0.0",
 ]
 
 [project.scripts]
