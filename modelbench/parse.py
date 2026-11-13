@@ -96,13 +96,21 @@ LLAMACPP_RULES = [
                                r"(?P<threads_batch>\d+)\)"), _fields),
     ("prompt_timing", re.compile(r"prompt eval time =\s*(?P<ms>[\d.]+) ms /\s*(?P<tokens>\d+) tokens.*?"
                                  r"(?P<tps>[\d.]+) tokens per second"), _fields),
-    ("eval_timing", re.compile(r"^\s*eval time =\s*(?P<ms>[\d.]+) ms /\s*(?P<tokens>\d+) tokens.*?(?P<tps>[\d.]+) "
-                               r"tokens per second"), _fields),
+    ("eval_timing", re.compile(r"(?:^|\|)\s*eval time =\s*(?P<ms>[\d.]+) ms /\s*(?P<tokens>\d+) tokens.*?"
+                               r"(?P<tps>[\d.]+) tokens per second"), _fields),
     ("listening", re.compile(r"server is listening on (?P<url>\S+)"), _fields),
     ("model_loaded", re.compile(r"^main: model loaded"), lambda m: {}),
 ]
 
 BMOE_RULES = [
+    # bmoe-server, once per request
+    ("answer", re.compile(r"^bmoe: answer: (?P<tokens>\d+) tokens at (?P<tps>[\d.]+) tok/s, prompt "
+                          r"(?P<prompt_tokens>\d+) tokens prefilled in (?P<prefill_s>[\d.]+) s "
+                          r"\((?P<prefill_tps>[\d.]+) tok/s"
+                          r"(?:, (?P<read_mib>[\d.]+) MiB read)?\)(?:, context (?P<context_tokens>\d+) tokens)?"
+                          r"(?:, experts (?P<experts_read_mib>[\d.]+) MiB read)?"
+                          r"(?:, cache hit (?P<cache_hit_pct>[\d.]+)%)?"),
+     _fields),
     ("ubatch_cache", re.compile(r"llama_moe_cache: ubatch\s*(?P<path><=|>)\s*8: hits = (?P<hits>\d+), misses = "
                                 r"(?P<misses>\d+), hit rate = (?P<hit_pct>[\d.]+)%, uploaded = "
                                 r"(?P<uploaded_mib>[\d.]+) MiB"), _ubatch),
@@ -141,12 +149,17 @@ LIST_KINDS = {"error", "devices", "device", "backend_loaded", "buffer", "bmoe_me
               "ubatch_cache"}
 
 
+# llama-server since about build 12000 starts each line with its uptime and a level: "0.07.977.541 I slot ...".
+_PREFIX = re.compile(r"^\d+\.\d{2}\.\d{3}\.\d{3} [A-Z] ")
+
+
 def parse_line(text, family):
     """(kind, fields) for one log line of `family`, or None when no rule knows it."""
     try:
         rules = FAMILIES[family]
     except KeyError:
         raise ValueError(f"unknown log family {family!r}; known: {', '.join(FAMILIES)}") from None
+    text = _PREFIX.sub("", text)
     for kind, pattern, fields in rules:
         match = pattern.search(text)
         if match:

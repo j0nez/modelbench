@@ -5,11 +5,11 @@ import json
 import sys
 import time
 
-from . import config, runs
+from . import config, hwinfo, runs, worker
 from .procs import Busy
 from .store import Store
 
-EPILOG = ("check and bmoe-cli pass everything after a lone -- to the server or runner as flags. MODELBENCH_HOME "
+EPILOG = ("run, check and bmoe-cli pass everything after a lone -- to the server or runner as flags. MODELBENCH_HOME "
           "sets where the database lives (default: data/ in the repo).")
 
 
@@ -45,13 +45,55 @@ def _show_run(store, run_id, as_json=False):
             for f in fields:
                 print(f"  {kind:<8} " + ", ".join(f"{k} {v}" for k, v in f.items()))
     print(f"  log      {len(store.lines(run_id))} lines: modelbench log {run_id}")
+    if run["kind"] == "suite":
+        _show_result(store, run)
+
+
+def _fmt(value, digits=1):
+    return "-" if value is None else f"{value:.{digits}f}"
+
+
+def _p(dist, key="p50", digits=1):
+    return _fmt(dist and dist.get(key), digits)
+
+
+def _show_result(store, run):
+    """A suite run's result: one line per prompt size, then the timing check, memory and spill."""
+    result = run["result"]
+    config = run["config"]
+    print(f"  suite    {run['suite']}: ladder {config.get('ladder')}, {config.get('output_tokens')} output tokens, "
+          f"{config.get('repetitions')} repetitions" + (f", {result.get('failed')} failed requests"
+                                                       if result.get("failed") else ""))
+    if not result.get("rungs"):
+        print("  no measured requests")
+    else:
+        print(f"  {'prompt':>7} {'n':>2} {'TTFT p50':>9} {'p90':>8} {'TTST p50':>9} {'prefill t/s':>11} "
+              f"{'decode t/s':>10} {'ITL p50':>8} {'p99':>7} {'E2E p50':>9}")
+        for r in result["rungs"]:
+            print(f"  {_fmt(r['prompt_tokens'], 0):>7} {r['n']:>2} {_p(r['ttft_ms']):>9} {_p(r['ttft_ms'], 'p90'):>8} "
+                  f"{_p(r['ttst_ms']):>9} {_p(r['prefill_tps']):>11} {_p(r['decode_tps']):>10} "
+                  f"{_p(r['itl_ms'], 'p50', 2):>8} {_p(r['itl_ms'], 'p99', 2):>7} {_p(r['e2e_ms'], 'p50', 0):>9}")
+        print("           times in ms; prompt and output are real token counts (medians)")
+    for metric, c in result.get("timing_check", {}).items():
+        print(f"  check    {metric}: client {c['client']}, server {c['server']} ({c['diff_pct']:+} %)")
+    mem = result.get("memory", {})
+    if mem:
+        def gib(key):
+            return "-" if mem.get(key) is None else f"{mem[key] / 1024:.2f} GiB"
+        print(f"  memory   RAM peak {_fmt(mem.get('ram_pct'))} % ({gib('ram_used_mib_net')} over baseline), "
+              f"commit peak {_fmt(mem.get('commit_pct'))} % ({gib('commit_mib_net')} over baseline)")
+        print(f"  vram     card peak {gib('gpu_used_mib')} ({gib('gpu_used_mib_net')} over baseline), server "
+              f"dedicated {gib('proc_dedicated_mib')}, shared {gib('proc_shared_mib')}; server working set "
+              f"{gib('proc_ws_mib')}, private {gib('proc_private_mib')}")
+    spill = result.get("spill")
+    print("  spill    " + (f"yes: {spill}" if spill else "no"))
 
 
 def cmd_init(store, args):
-    servers, settings = store.import_defaults(config.load_defaults())
-    interrupted = store.mark_interrupted()
-    print(f"{store.path}: {servers} servers and {settings} settings added from {config.DEFAULTS.name}"
-          + (f"; runs {interrupted} marked interrupted" if interrupted else ""))
+    servers, settings, suites = store.import_defaults(config.load_defaults())
+    interrupted = worker.recover(store)
+    print(f"{store.path}: {servers} servers, {settings} settings and {suites} suites added from "
+          f"{config.DEFAULTS.name}" + (f"; runs {interrupted} marked interrupted" if interrupted else ""))
 
 
 def cmd_models(store, args):
@@ -119,6 +161,71 @@ def cmd_reparse(store, args):
     _show_run(store, runs.reparse(store, args.run, args.family)["id"])
 
 
+def cmd_suites(store, args):
+    for s in store.suites():
+        print(f"{s['name']:<14} {s['kind']:<6} {json.dumps(s['config'])}")
+
+
+def _drain(store):
+    ran, holder = worker.drain(store)
+    if holder:
+        print(f"the worker in process {holder['pid']} runs the queue; this run waits its turn there "
+              "(`modelbench queue` shows where it is)")
+    return ran or []
+
+
+def cmd_run(store, args):
+    ladder = [int(x) for x in args.ladder.split(",")] if args.ladder else None
+    run_id = worker.enqueue(store, args.suite, args.server, args.model, ctx=args.ctx, port=args.port,
+                            flags=args.flags, ladder=ladder, repetitions=args.reps, output_tokens=args.output_tokens,
+                            warmup=False if args.no_warmup else None)
+    print(f"queued run {run_id}")
+    if args.queue_only:
+        return
+    for ran in _drain(store):
+        if ran != run_id:
+            print(f"ran queued run {ran}: {store.run(ran)['status']}")
+    if store.run(run_id)["status"] not in ("queued", "running"):
+        _show_run(store, run_id)
+
+
+def cmd_resume(store, args):
+    ran = _drain(store)
+    print(f"ran {ran}" if ran else "nothing queued")
+
+
+def cmd_queue(store, args):
+    holder = worker.worker(store)
+    print(f"worker: process {holder['pid']}" if holder else "worker: none (`modelbench resume` runs the queue)")
+    for r in reversed(store.runs(limit=100, status=("running", "queued"))):
+        print(f"{r['id']:>4} {r['status']:<8} {r['suite']:<10} {r['server'] or '-':<12} {r['model'] or '-':<30} "
+              f"queued {_when(r['queued_at'])}" + ("  cancel requested" if r["cancel_requested"] else ""))
+
+
+def cmd_cancel(store, args):
+    run = worker.cancel(store, args.run)
+    print(f"run {run['id']}: " + ("cancelled" if run["status"] == "cancelled" else
+                                   "asked to stop; its worker stops the server within a second"))
+
+
+def cmd_result(store, args):
+    run = store.run(args.run)
+    if run is None or run["kind"] != "suite":
+        raise runs.RunError(f"run {args.run} is not a suite run")
+    if args.json:
+        print(json.dumps(run["result"], indent=2))
+    else:
+        _show_result(store, run)
+
+
+def cmd_hwinfo(store, args):
+    path, count = hwinfo.attach(store, args.run, args.file)
+    print(f"{count} rows of {path} attached to run {args.run}")
+    for field, c in hwinfo.compare(store, args.run).items():
+        print(f"  {field:<22} app {c['app']:>9}  HWiNFO {c['hwinfo']:>9}  mean |diff| {c['mean_abs_diff']:>7}  "
+              f"({c['n']} rows, {c['column']})")
+
+
 def parser():
     p = argparse.ArgumentParser(prog="modelbench", description=__doc__, epilog=EPILOG)
     sub = p.add_subparsers(dest="command", required=True)
@@ -173,11 +280,37 @@ def parser():
     c = command("reparse", cmd_reparse, "parse a run's stored lines again with the current parsers")
     c.add_argument("run", type=int)
     c.add_argument("--family", choices=["llamacpp", "bmoe"])
+
+    command("suites", cmd_suites, "list the suites and their config")
+    c = command("run", cmd_run, "queue a suite run and run the queue (one run at a time), then print the result "
+                                "(loads a real model: owner's call)")
+    c.add_argument("suite")
+    c.add_argument("--model", required=True)
+    c.add_argument("--server", required=True)
+    c.add_argument("--ctx", type=int)
+    c.add_argument("--port", type=int)
+    c.add_argument("--ladder", help="prompt sizes in tokens, comma-separated (default: the suite's)")
+    c.add_argument("--reps", type=int, help="repetitions per prompt size")
+    c.add_argument("--output-tokens", type=int, help="tokens per decode (256+ for a valid decode measurement)")
+    c.add_argument("--no-warmup", action="store_true")
+    c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
+    command("resume", cmd_resume, "run what is queued (after a restart, or runs queued with --queue-only)")
+    command("queue", cmd_queue, "the worker, the running run and what waits")
+    c = command("cancel", cmd_cancel, "cancel a queued run, or stop a running one")
+    c.add_argument("run", type=int)
+    c = command("result", cmd_result, "a suite run's percentiles, timing check, memory and spill")
+    c.add_argument("run", type=int)
+    c.add_argument("--json", action="store_true")
+    c = command("hwinfo", cmd_hwinfo, "attach the HWiNFO rows (newest D:/temp/hwinfo*.CSV, read-only) that "
+                                      "cover a run, and compare them with the app's telemetry")
+    c.add_argument("run", type=int)
+    c.add_argument("--file", help="this CSV instead of the newest")
     return p
 
 
 def main(argv=None):
-    """Everything after a lone `--` goes to the server or runner as flags (`check` and `bmoe-cli`)."""
+    """Everything after a lone `--` goes to the server or runner as flags (`run`, `check` and `bmoe-cli`)."""
+    sys.stdout.reconfigure(errors="replace")  # log lines may hold characters the console's code page lacks
     argv = list(sys.argv[1:] if argv is None else argv)
     flags = argv[argv.index("--") + 1:] if "--" in argv else []
     args = parser().parse_args(argv[:len(argv) - len(flags) - 1] if "--" in argv else argv)
@@ -185,7 +318,7 @@ def main(argv=None):
     try:
         with Store(config.db_path()) as store:
             args.func(store, args)
-    except (runs.RunError, Busy) as exc:
+    except (runs.RunError, Busy, FileNotFoundError) as exc:
         sys.exit(f"modelbench: {exc}")
     except KeyboardInterrupt:
         sys.exit("modelbench: stopped; the run is stored as interrupted")

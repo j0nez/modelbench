@@ -18,7 +18,8 @@ def db_path():
 
 
 def load_defaults(path=DEFAULTS):
-    """{"servers": {name: {...}}, "settings": {key: value}} from defaults.toml."""
+    """{"servers": {name: {...}}, "settings": {key: value}, "suites": {name: {...}}} from defaults.toml."""
     with open(path, "rb") as f:
         data = tomllib.load(f)
-    return {"servers": data.get("servers", {}), "settings": data.get("settings", {})}
+    return {"servers": data.get("servers", {}), "settings": data.get("settings", {}),
+            "suites": data.get("suites", {})}

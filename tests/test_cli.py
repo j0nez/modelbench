@@ -47,3 +47,30 @@ def test_refusal_message(home, monkeypatch, capsys):
     main(["add-model", "m", "D:/m.gguf"])
     with pytest.raises(SystemExit, match="bmoe-server.exe"):
         main(["check", "llama-server", "m"])
+
+
+def test_run_a_suite_through_the_cli(home, capsys, free_port, no_other_servers, monkeypatch):
+    from conftest import FakeProbe
+
+    from modelbench import telemetry
+    monkeypatch.setattr(telemetry, "Probe", FakeProbe)  # the guard must not see this PC's real RAM in a test
+    main(["init"])
+    main(["add-model", "9b", "D:/x/Q-9B-Q4_K_M.gguf", "--ctx", "4096"])
+    from modelbench.store import Store
+    with Store(home / "modelbench.db") as store:
+        store.add_server("fake", "llamacpp", FAKE, port=free_port)
+    capsys.readouterr()
+    main(["run", "speed", "--model", "9b", "--server", "fake", "--ladder", "16,32", "--reps", "2",
+          "--output-tokens", "8", "--", "--load-seconds", "0.1"])
+    out = capsys.readouterr().out
+    assert "queued run 1" in out and "run 1 (suite): done" in out
+    assert "suite    speed: ladder [16, 32], 8 output tokens, 2 repetitions" in out
+    assert "check    decode_tps: client" in out and "spill    no" in out
+    main(["queue"])
+    assert "worker: none" in capsys.readouterr().out
+    main(["runs"])
+    assert "suite  done" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="only a queued or running"):
+        main(["cancel", "1"])
+    main(["result", "1", "--json"])
+    assert json.loads(capsys.readouterr().out)["rungs"][1]["n"] == 2

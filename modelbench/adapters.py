@@ -4,7 +4,7 @@ up, and stop it, with every line it writes captured into the run's log.
 The contract (research area 5): ensure_loaded → wait_ready → warmup → measure. llama.cpp and bmoe serve one model per
 process, so ensure_loaded starts the process; servers that load models on request (Ollama, LM Studio; ticket 07) do
 it with an API call instead. "Ready" means weights resident, never "port open". Load time is start to ready, reported
-apart from any request's TTFT. `measure` is ticket 02's, through `base_url`.
+apart from any request's TTFT. `measure` is `speed.measure`, through `base_url`, `request_extra` and `tokenize`.
 """
 
 import os
@@ -93,6 +93,24 @@ class ManagedServer:
     def warmup_extra(self):
         return {}
 
+    # The server's own numbers for a request: in its final stream chunk (llama.cpp `timings`), or in the log line of
+    # this kind it writes after each request (bmoe-server's `bmoe: answer:`).
+    timings_kind = None
+
+    def request_extra(self):
+        """Fields a measured request adds: no prompt cache, a fixed output length, the server's own timings."""
+        return {}
+
+    def tokenize(self, text):
+        """How many tokens `text` is to this server's model, or None when the server can't say."""
+        return None
+
+    def kill(self):
+        """Stop the process tree now, from any thread (the memory guard); `stop` still closes up afterwards."""
+        if self.proc is not None:
+            self.capture.event("killed")
+            procs.stop_tree(self.proc, timeout=5)
+
     def ensure_loaded(self):
         """Start the server with the model, its output captured; Busy when another model server runs or the port
         is taken."""
@@ -147,9 +165,10 @@ class LlamaServer(ManagedServer):
     kind = "llamacpp"
     family = "llamacpp"
     source = "llama-server"
-    # One slot (a context split across slots measures slot sharing), Prometheus counters for ticket 02, no web UI,
-    # no colour codes in the log.
-    FIXED = ["--parallel", "1", "--metrics", "--no-webui", "--log-colors", "off"]
+    # One slot (a context split across slots measures slot sharing), Prometheus counters, no web UI, no colour codes in
+    # the log. -lv 4: since about build 12000 the loader's device and buffer lines (backend detection) are below the
+    # default verbosity 3.
+    FIXED = ["--parallel", "1", "--metrics", "--no-webui", "--log-colors", "off", "-lv", "4"]
 
     def command(self):
         launch = self.launch
@@ -165,11 +184,20 @@ class LlamaServer(ManagedServer):
     def warmup_extra(self):
         return {"cache_prompt": False}
 
+    def request_extra(self):
+        return {"cache_prompt": False, "ignore_eos": True, "stream_options": {"include_usage": True}}
+
+    def tokenize(self, text):
+        response = self.client.post(self.root + "/tokenize", json={"content": text, "add_special": False}, timeout=60)
+        response.raise_for_status()
+        return len(response.json()["tokens"])
+
 
 class BmoeServer(ManagedServer):
     kind = "bmoe-server"
     family = "bmoe"
     source = "bmoe-server"
+    timings_kind = "answer"
 
     def __init__(self, exe, launch, capture, data_dir):
         super().__init__(exe, launch, capture)

@@ -4,12 +4,19 @@ version = "0.1.0"
 description = "Benchmark and test local LLMs and their inference servers on one Windows PC"
 requires-python = ">=3.13"
 dependencies = [
-    # httpx: the HTTP client for readiness probes and warmup requests; ticket 02's streaming speed client uses its
-    # async API, so one client library serves both
+    # httpx: the HTTP client for readiness probes, warmups and the streaming speed client (its sync streaming API:
+    # one request at a time on one GPU needs no event loop)
     "httpx>=0.28",
     # psutil: the refusal to start while another model server runs (process names, listening ports), stopping a
-    # server's whole process tree; ticket 02 reads per-process RAM and machine commit from it
+    # server's whole process tree, the queue's worker lock (is its process alive), and telemetry: machine RAM, the
+    # server tree's working set, private bytes and page faults
     "psutil>=7.0",
+    # nvidia-ml-py (NVIDIA's NVML bindings, not the deprecated pynvml package): the card's VRAM used/total,
+    # utilisation, power, clocks, temperature, throttle reasons, and the driver version for provenance
+    "nvidia-ml-py>=13.615.71",
+    # pywin32: Windows PDH counters, read directly (Get-Counter costs ~1 s a sample): per-process GPU memory (the only
+    # per-process VRAM source on WDDM GeForce; it is how spill shows), adapter memory, machine commit and its limit
+    "pywin32>=312 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]

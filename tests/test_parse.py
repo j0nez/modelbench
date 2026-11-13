@@ -153,3 +153,18 @@ def test_bmoe_rules_do_not_apply_to_llamacpp():
 def test_unknown_family_is_an_error():
     with pytest.raises(ValueError):
         parse_line("x", "ollama")
+
+
+def test_llama_server_prefixed_log_of_build_12248():
+    """The owner's real check: uptime-and-level prefixes, the eval line behind `slot print_timing:`."""
+    summary = summarize(events("llama-server-12248-default.log", "llamacpp"))
+    assert summary["prompt_timing"] == {"ms": 440.81, "tokens": 19, "tps": 43.1}
+    assert summary["eval_timing"] == {"ms": 262.08, "tokens": 16, "tps": 57.23}
+
+
+def test_bmoe_server_answer_line():
+    line = ("bmoe: answer: 16 tokens at 8.9 tok/s, prompt 19 tokens prefilled in 4.2 s (5 tok/s, 3110 MiB read), "
+            "context 35 tokens, experts 1009 MiB read, cache hit 56%")
+    assert parse_line(line, "bmoe") == ("answer", {
+        "tokens": 16, "tps": 8.9, "prompt_tokens": 19, "prefill_s": 4.2, "prefill_tps": 5, "read_mib": 3110,
+        "context_tokens": 35, "experts_read_mib": 1009, "cache_hit_pct": 56})

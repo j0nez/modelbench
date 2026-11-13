@@ -23,6 +23,7 @@ class LogCapture:
         self._lock = threading.Lock()
         self._queue = queue.Queue()
         self._readers = []
+        self._kinds = {}  # kind -> (how many lines of it so far, the latest one's fields)
         self._writer = threading.Thread(target=self._write, name=f"log-writer-{run_id}", daemon=True)
         self._writer.start()
 
@@ -56,6 +57,11 @@ class LogCapture:
             time.sleep(every)
         return True
 
+    def seen(self, kind):
+        """(how many lines of `kind` were stored so far, the latest one's fields or None)."""
+        with self._lock:
+            return self._kinds.get(kind, (0, None))
+
     def close(self, timeout=5):
         """Wait for the pipes to close (the process has ended or was stopped) and store what is left."""
         for reader in self._readers:
@@ -86,7 +92,12 @@ class LogCapture:
                 except queue.Empty:
                     pass
                 if batch:
-                    store.add_lines(self.run_id, [(*line, *self._parse(line[-1])) for line in batch])
+                    rows = [(*line, *self._parse(line[-1])) for line in batch]
+                    store.add_lines(self.run_id, rows)
+                    with self._lock:
+                        for *_line, kind, fields in rows:
+                            if kind:
+                                self._kinds[kind] = (self._kinds.get(kind, (0, None))[0] + 1, fields)
 
     def _parse(self, text):
         parsed = parse_line(text, self.family) if self.family else None

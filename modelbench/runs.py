@@ -50,7 +50,7 @@ def finalize(store, run_id):
     return store.run(run_id)
 
 
-def _resolve(store, server_name, model_name, kinds):
+def resolve(store, server_name, model_name, kinds):
     server, model = store.server(server_name), store.model(model_name)
     if server is None:
         raise RunError(f"no server {server_name!r}; `modelbench servers` lists them")
@@ -61,7 +61,13 @@ def _resolve(store, server_name, model_name, kinds):
     return server, model
 
 
-def _provenance(store, server, model, argv, launch, info=None):
+def make_adapter(server, argv, launch, capture):
+    """The adapter for a server row (bmoe-server gets the app's own settings folder)."""
+    extra = (config.home() / "bmoe-data",) if server["kind"] == "bmoe-server" else ()
+    return ADAPTERS[server["kind"]](argv, launch, capture, *extra)
+
+
+def provenance(store, server, model, argv, launch, info=None):
     return {"model": store.model_provenance(model),
             "server": {"name": server["name"], "kind": server["kind"], "exe": server["exe"],
                        "version": server_version(argv)},
@@ -72,15 +78,14 @@ def _provenance(store, server, model, argv, launch, info=None):
 def check(store, server_name, model_name, ctx=None, port=None, flags=(), prompt=CHECK_PROMPT, timeout=None):
     """Start a server with a model, wait until it is ready, warm it up, stop it: the run's id. Busy (no run kept)
     when another model server runs or the port is taken."""
-    server, model = _resolve(store, server_name, model_name, ADAPTERS)
+    server, model = resolve(store, server_name, model_name, ADAPTERS)
     argv = argv_of(server["exe"])
     launch = Launch(Path(model["path"]), ctx or model["ctx"] or DEFAULT_CTX, server["host"], port or server["port"],
                     [*server["flags"], *flags])
     family = FAMILIES[server["kind"]]
     run_id = store.new_run("check", family=family, model_id=model["id"], server_id=server["id"], ctx=launch.ctx)
     capture = LogCapture(store.path, run_id, family)
-    extra = (config.home() / "bmoe-data",) if server["kind"] == "bmoe-server" else ()
-    adapter = ADAPTERS[server["kind"]](argv, launch, capture, *extra)
+    adapter = make_adapter(server, argv, launch, capture)
     store.update_run(run_id, command=adapter.command())
     status, error, info, interrupted = "failed", None, None, False
     try:
@@ -102,7 +107,7 @@ def check(store, server_name, model_name, ctx=None, port=None, flags=(), prompt=
             code = adapter.stop()
             capture.close()
             store.finish_run(run_id, status, exit_code=code, error=error,
-                             provenance=_provenance(store, server, model, argv, launch, info))
+                             provenance=provenance(store, server, model, argv, launch, info))
             finalize(store, run_id)
     if interrupted:
         raise KeyboardInterrupt
@@ -111,7 +116,7 @@ def check(store, server_name, model_name, ctx=None, port=None, flags=(), prompt=
 
 def cli_run(store, server_name, model_name, prompt, n_predict=256, ctx=None, flags=()):
     """Run bmoe-cli once on `prompt`: the run's id. Busy (no run kept) when another model server runs."""
-    server, model = _resolve(store, server_name, model_name, ("bmoe-cli",))
+    server, model = resolve(store, server_name, model_name, ("bmoe-cli",))
     argv = argv_of(server["exe"])
     launch = Launch(Path(model["path"]), ctx or model["ctx"] or DEFAULT_CTX, flags=[*server["flags"], *flags])
     run_id = store.new_run("cli", family="bmoe", model_id=model["id"], server_id=server["id"], ctx=launch.ctx,
@@ -134,7 +139,7 @@ def cli_run(store, server_name, model_name, prompt, n_predict=256, ctx=None, fla
         if store.run(run_id):
             capture.close()
             store.finish_run(run_id, status, exit_code=code, error=error,
-                             provenance=_provenance(store, server, model, argv, launch))
+                             provenance=provenance(store, server, model, argv, launch))
             finalize(store, run_id)
     return run_id
 

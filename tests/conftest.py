@@ -34,3 +34,25 @@ def store(tmp_path, monkeypatch):
 
 def fake_argv(mode, *args):
     return [sys.executable, "-u", str(FAKE), "--mode", mode, *args]
+
+
+class FakeProbe:
+    """Telemetry without the machine: a server of ours adds 3 GiB of VRAM; `ram(n, pid)` scripts RAM % per read."""
+
+    def __init__(self, ram=lambda n, pid: 50.0):
+        self.ram, self.n = ram, 0
+
+    def read(self, pid):
+        self.n += 1
+        out = {"ram_pct": self.ram(self.n, pid), "commit_pct": 40.0, "commit_mib": 13000.0, "ram_used_mib": 8000.0,
+               "gpu_total_mib": 8192.0, "gpu_used_mib": 1500.0, "adapter_dedicated_mib": 1500.0}
+        if pid:
+            out.update(proc_count=1, proc_ws_mib=500.0, proc_dedicated_mib=3000.0, proc_shared_mib=50.0,
+                       gpu_used_mib=4500.0, adapter_dedicated_mib=4500.0)
+        return out
+
+    def facts(self):
+        return {"gpu": "fake", "driver": "0.0"}
+
+    def close(self):
+        pass

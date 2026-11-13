@@ -1,4 +1,4 @@
-# What `modelbench init` puts into a new database. Only what isn't there yet is imported: once a server or a setting
+# What `modelbench init` puts into a new database. Only what isn't there yet is imported: once a server, setting or suite
 # exists, the database copy is the one that counts (edit it there, later in the UI).
 #
 # Ports: not 8080/8081 (the brain's model servers), 8765 (bmoe-server's default, the owner's own bmoe and the brain's
@@ -31,3 +31,16 @@ commit_limit_pct = 90
 ui_port = 8790
 # seconds a server may take from start to ready (a 14.7 GB MoE from NVMe with the plan's probes)
 ready_timeout_s = 600
+
+[suites.speed]
+kind = "speed"
+# Prompt sizes in real tokens (the server's /tokenize, else a calibration request); a size that doesn't fit the context
+# together with the output is skipped.
+ladder = [512, 4096, 12288]
+# 256+: shorter decodes on bmoe measure its cache warming up. Servers that can are asked to ignore EOS.
+output_tokens = 256
+repetitions = 3
+# one discarded request per prompt size before its repetitions
+warmup = true
+# pinned identically on every server; seed is the one control every server has
+sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }

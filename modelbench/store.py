@@ -1,7 +1,8 @@
-"""The SQLite database: models, servers, settings, runs and their log lines.
+"""The SQLite database: models, servers, settings, suites, runs, and per run its log lines, samples, telemetry and
+HWiNFO rows.
 
 One connection per thread: the log writer opens its own (WAL mode lets it write while another connection reads).
-JSON columns (flags, command, provenance, summary, fields) come back as Python objects.
+JSON columns (flags, command, provenance, summary, fields, config, result, ...) come back as Python objects.
 """
 
 import hashlib
@@ -73,9 +74,80 @@ MIGRATIONS = [
     );
     CREATE INDEX log_lines_kind ON log_lines (run_id, kind);
     """,
+    """
+    -- runs.kind gains `suite`; runs.status gains queued | cancelled | aborted-memory
+    ALTER TABLE runs ADD COLUMN suite TEXT;
+    ALTER TABLE runs ADD COLUMN config TEXT NOT NULL DEFAULT '{}';      -- the suite's config with the run's overrides
+    ALTER TABLE runs ADD COLUMN queued_at REAL;
+    ALTER TABLE runs ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN baseline TEXT NOT NULL DEFAULT '{}';    -- telemetry with the server stopped (median)
+    ALTER TABLE runs ADD COLUMN result TEXT NOT NULL DEFAULT '{}';      -- percentiles, timing check, memory, spill
+    CREATE TABLE suites (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('speed')),
+        config TEXT NOT NULL DEFAULT '{}',
+        notes TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE samples (           -- one per request
+        run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        rung INTEGER,                -- the prompt size asked for, in tokens
+        rep INTEGER,                 -- repetition; the warmup is -1
+        warmup INTEGER NOT NULL DEFAULT 0,   -- left out of every statistic
+        t REAL NOT NULL,             -- unix seconds when the request was sent
+        prompt_tokens INTEGER,
+        output_tokens INTEGER,
+        cache_n INTEGER,             -- prompt tokens the server took from its cache; a measured prefill needs 0
+        ttft_ms REAL,                -- to the first output token (a role-only chunk doesn't count)
+        ttst_ms REAL,                -- to the second
+        e2e_ms REAL,
+        prefill_tps REAL,            -- prompt tokens / TTFT
+        decode_tps REAL,             -- (output tokens - 1) / (last token - first token)
+        itl_p50_ms REAL, itl_p90_ms REAL, itl_p95_ms REAL, itl_p99_ms REAL,
+        itl_ms TEXT,                 -- JSON list: every gap between two token chunks
+        reasoning_tokens INTEGER,
+        reasoning_text TEXT,
+        answer_text TEXT,
+        finish_reason TEXT,
+        server_timings TEXT,         -- JSON: the server's own numbers for this request
+        nonconforming INTEGER NOT NULL DEFAULT 0,  -- a warm prompt cache served part of the prefill
+        error TEXT,                  -- a failed request, or an empty answer with finish_reason stop
+        PRIMARY KEY (run_id, seq)
+    );
+    CREATE TABLE telemetry (         -- one row per sampler tick
+        run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        t REAL NOT NULL,
+        t_rel REAL NOT NULL,
+        phase TEXT NOT NULL,         -- baseline | loading | steady
+        ram_pct REAL, ram_used_mib REAL,
+        commit_mib REAL, commit_limit_mib REAL, commit_pct REAL,
+        proc_count INTEGER,          -- the server and its children
+        proc_ws_mib REAL,            -- working set (an mmap'd GGUF lands here)
+        proc_private_mib REAL,       -- private bytes (--no-mmap lands here)
+        proc_page_faults INTEGER,
+        gpu_used_mib REAL, gpu_total_mib REAL,          -- NVML: the whole card
+        gpu_util_pct REAL, gpu_mem_util_pct REAL, gpu_power_w REAL, gpu_clock_mhz REAL, gpu_mem_clock_mhz REAL,
+        gpu_temp_c REAL, gpu_throttle INTEGER,
+        adapter_dedicated_mib REAL, adapter_shared_mib REAL,  -- PDH GPU Adapter Memory
+        proc_dedicated_mib REAL, proc_shared_mib REAL, proc_nonlocal_mib REAL, proc_committed_mib REAL,  -- PDH per pid
+        proc_gpu_util_pct REAL,
+        PRIMARY KEY (run_id, seq)
+    );
+    CREATE TABLE hwinfo (            -- the rows of an HWiNFO CSV that cover a run's minutes
+        run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        t REAL NOT NULL,
+        source TEXT NOT NULL,        -- the CSV file
+        "values" TEXT NOT NULL,      -- JSON: column name -> value
+        PRIMARY KEY (run_id, seq)
+    );
+    """,
 ]
 
-JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence"}
+JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
+                "result", "itl_ms", "server_timings", "values"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -199,8 +271,8 @@ class Store:
                         "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, json.dumps(value)))
 
     def import_defaults(self, defaults):
-        """Add the servers and settings of `defaults` that aren't here yet; (servers added, settings added)."""
-        servers = settings = 0
+        """Add the servers, settings and suites of `defaults` that aren't here yet; how many of each were added."""
+        servers = settings = suites = 0
         for name, s in defaults["servers"].items():
             if self.server(name) is None:
                 self.add_server(name, s["kind"], s["exe"], port=s.get("port"), host=s.get("host", "127.0.0.1"),
@@ -210,16 +282,39 @@ class Store:
             if self.db.execute("SELECT 1 FROM settings WHERE key = ?", (key,)).fetchone() is None:
                 self.set_setting(key, value)
                 settings += 1
-        return servers, settings
+        for name, suite in defaults["suites"].items():
+            if self.suite(name) is None:
+                config = {k: v for k, v in suite.items() if k not in ("kind", "notes")}
+                self.add_suite(name, suite["kind"], config, notes=suite.get("notes", ""))
+                suites += 1
+        return servers, settings, suites
+
+    def server_by_id(self, server_id):
+        return _row(self.db.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone())
+
+    # suites
+
+    def add_suite(self, name, kind, config, notes=""):
+        self.db.execute("INSERT INTO suites (name, kind, config, notes) VALUES (?, ?, ?, ?)",
+                        (name, kind, json.dumps(config), notes))
+        return self.suite(name)
+
+    def suite(self, name):
+        return _row(self.db.execute("SELECT * FROM suites WHERE name = ?", (name,)).fetchone())
+
+    def suites(self):
+        return [_row(r) for r in self.db.execute("SELECT * FROM suites ORDER BY name")]
 
     # runs and their logs
 
-    def new_run(self, kind, family=None, model_id=None, server_id=None, command=None, ctx=None, started_at=None):
-        cursor = self.db.execute(
-            "INSERT INTO runs (kind, status, model_id, server_id, family, command, ctx, started_at) "
-            "VALUES (?, 'running', ?, ?, ?, ?, ?, ?)",
-            (kind, model_id, server_id, family, json.dumps(command) if command is not None else None, ctx,
-             started_at or time.time()))
+    def new_run(self, kind, family=None, model_id=None, server_id=None, command=None, ctx=None, started_at=None,
+                status="running", **values):
+        """A new run's id; `values` sets further columns (suite, config, queued_at)."""
+        values = {"kind": kind, "status": status, "model_id": model_id, "server_id": server_id, "family": family,
+                  "command": command, "ctx": ctx, "started_at": started_at or time.time(), **values}
+        values = {k: json.dumps(v) if k in JSON_COLUMNS and v is not None else v for k, v in values.items()}
+        cursor = self.db.execute(f"INSERT INTO runs ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                                 tuple(values.values()))
         return cursor.lastrowid
 
     def update_run(self, run_id, **values):
@@ -235,11 +330,18 @@ class Store:
     def run(self, run_id):
         return _row(self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone())
 
-    def runs(self, limit=50):
+    def runs(self, limit=50, status=()):
+        """The latest runs with their model's and server's names, newest first; only those in `status` if given."""
+        where = f"WHERE runs.status IN ({', '.join('?' * len(status))}) " if status else ""
         return [_row(r) for r in self.db.execute(
             "SELECT runs.*, models.name AS model, servers.name AS server FROM runs "
             "LEFT JOIN models ON models.id = runs.model_id LEFT JOIN servers ON servers.id = runs.server_id "
-            "ORDER BY runs.id DESC LIMIT ?", (limit,))]
+            f"{where}ORDER BY runs.id DESC LIMIT ?", (*status, limit))]
+
+    def next_queued(self):
+        """The oldest queued run's id, or None."""
+        row = self.db.execute("SELECT id FROM runs WHERE status = 'queued' ORDER BY id LIMIT 1").fetchone()
+        return row and row[0]
 
     def delete_run(self, run_id):
         """Remove a run and its log lines (a start that was refused before anything ran)."""
@@ -283,3 +385,43 @@ class Store:
         if limit:
             sql, args = sql + " LIMIT ?", args + [limit]
         return [_row(r) for r in self.db.execute(sql, args)]
+
+    # samples, telemetry, HWiNFO rows
+
+    def _insert(self, table, rows):
+        """Insert dicts (all with the same keys) into `table` in one transaction, JSON columns encoded."""
+        if not rows:
+            return
+        columns = list(rows[0])
+        names = ", ".join(f'"{c}"' for c in columns)
+        with self.db:
+            self.db.execute("BEGIN")
+            self.db.executemany(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' * len(columns))})",
+                                [[json.dumps(r[c]) if c in JSON_COLUMNS and r[c] is not None else r[c]
+                                  for c in columns] for r in rows])
+
+    def _select(self, table, run_id):
+        return [_row(r) for r in self.db.execute(f"SELECT * FROM {table} WHERE run_id = ? ORDER BY seq", (run_id,))]
+
+    def add_sample(self, run_id, sample):
+        seq = self.db.execute("SELECT COUNT(*) FROM samples WHERE run_id = ?", (run_id,)).fetchone()[0]
+        self._insert("samples", [{"run_id": run_id, "seq": seq, **sample}])
+
+    def samples(self, run_id):
+        return self._select("samples", run_id)
+
+    def add_telemetry(self, run_id, rows):
+        """Sampler ticks, each with its own `seq`."""
+        self._insert("telemetry", [{"run_id": run_id, **row} for row in rows])
+
+    def telemetry(self, run_id):
+        return self._select("telemetry", run_id)
+
+    def set_hwinfo(self, run_id, source, rows):
+        """Replace the run's HWiNFO rows with `rows`, (t, {column: value}) pairs read from `source`."""
+        self.db.execute("DELETE FROM hwinfo WHERE run_id = ?", (run_id,))
+        self._insert("hwinfo", [{"run_id": run_id, "seq": i, "t": t, "source": str(source), "values": values}
+                                for i, (t, values) in enumerate(rows)])
+
+    def hwinfo(self, run_id):
+        return self._select("hwinfo", run_id)
