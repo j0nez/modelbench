@@ -1,0 +1,37 @@
+[project]
+name = "modelbench"
+version = "0.1.0"
+description = "Benchmark and test local LLMs and their inference servers on one Windows PC"
+requires-python = ">=3.13"
+dependencies = [
+    # httpx: the HTTP client for readiness probes and warmup requests; ticket 02's streaming speed client uses its
+    # async API, so one client library serves both
+    "httpx>=0.28",
+    # psutil: the refusal to start while another model server runs (process names, listening ports), stopping a
+    # server's whole process tree; ticket 02 reads per-process RAM and machine commit from it
+    "psutil>=7.0",
+]
+
+[project.scripts]
+modelbench = "modelbench.cli:main"
+
+[dependency-groups]
+dev = [
+    # pytest: the test runner
+    "pytest>=8.3",
+    # ruff: the linter
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
