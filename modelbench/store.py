@@ -120,7 +120,7 @@ MIGRATIONS = [
         seq INTEGER NOT NULL,
         t REAL NOT NULL,
         t_rel REAL NOT NULL,
-        phase TEXT NOT NULL,         -- baseline | loading | steady
+        phase TEXT NOT NULL,         -- baseline | loading | steady | stopping
         ram_pct REAL, ram_used_mib REAL,
         commit_mib REAL, commit_limit_mib REAL, commit_pct REAL,
         proc_count INTEGER,          -- the server and its children
@@ -144,6 +144,10 @@ MIGRATIONS = [
         PRIMARY KEY (run_id, seq)
     );
     """,
+    # 3: a development build of migration 2 named samples.server_timings `server`, which clashes with the `server`
+    # name runs() joins in; that build reached the owner's database
+    lambda db: [db.execute("ALTER TABLE samples RENAME COLUMN server TO server_timings")
+                for row in db.execute("PRAGMA table_info(samples)").fetchall() if row[1] == "server"],
 ]
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
@@ -199,8 +203,14 @@ class Store:
 
     def _migrate(self):
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        for number, script in enumerate(MIGRATIONS[version:], start=version + 1):
-            self.db.executescript(f"BEGIN; {script}; PRAGMA user_version = {number}; COMMIT;")
+        for number, step in enumerate(MIGRATIONS[version:], start=version + 1):
+            if callable(step):  # a migration that has to look at the schema first
+                self.db.execute("BEGIN")
+                step(self.db)
+                self.db.execute(f"PRAGMA user_version = {number}")
+                self.db.execute("COMMIT")
+            else:
+                self.db.executescript(f"BEGIN; {step}; PRAGMA user_version = {number}; COMMIT;")
 
     # models
 

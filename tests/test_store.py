@@ -108,3 +108,14 @@ def test_runs_left_running_are_marked_interrupted(tmp_path):
 def test_home_from_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("MODELBENCH_HOME", str(tmp_path / "h"))
     assert config.home() == Path(tmp_path / "h")
+
+
+def test_migration_3_renames_the_early_samples_column(tmp_path):
+    """The owner's database got a development build of migration 2 with samples.server."""
+    with Store(tmp_path / "m.db") as s:
+        s.db.execute("ALTER TABLE samples RENAME COLUMN server_timings TO server")
+        s.db.execute("PRAGMA user_version = 2")
+    with Store(tmp_path / "m.db") as s:
+        columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]
+        assert "server_timings" in columns and "server" not in columns
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == len(s.MIGRATIONS) == 3

@@ -320,7 +320,11 @@ def execute(store, run_id, probe=None):
         error = str(exc)
     except KeyboardInterrupt:
         status, error, interrupted = "interrupted", "stopped by the owner", True
+    except Exception as exc:  # a bug: the run still says why it failed, and the traceback still shows
+        error = f"{type(exc).__name__}: {exc}"
+        raise
     finally:
+        sampler.stopping()
         code = adapter.stop()
         sampler.stop()
         capture.close()

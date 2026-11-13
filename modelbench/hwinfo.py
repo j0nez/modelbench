@@ -78,10 +78,12 @@ def attach(store, run_id, path=None):
     return path, len(rows)
 
 
-def compare(store, run_id, within=1.5):
-    """For each PAIRS quantity: the app's and HWiNFO's mean over the ticks matched within `within` seconds, and
-    their mean absolute difference. HWiNFO's [MB] are MiB."""
-    ticks = [r for r in store.telemetry(run_id) if r["phase"] != "baseline"]
+def compare(store, run_id, within=0.5):
+    """For each PAIRS quantity: the app's and HWiNFO's mean over the rows matched to a steady tick (server ready, not
+    yet stopping) within `within` seconds, their mean and largest absolute difference. Loading and teardown move by
+    gigabytes a second, so a few hundred ms between two samplers there is no measure of either. HWiNFO's [MB] are
+    MiB."""
+    ticks = [r for r in store.telemetry(run_id) if r["phase"] == "steady"]
     rows = store.hwinfo(run_id)
     out = {}
     for field, column in PAIRS:
@@ -97,5 +99,6 @@ def compare(store, run_id, within=1.5):
             out[field] = {"column": column, "n": len(pairs),
                           "app": round(sum(a for a, _ in pairs) / len(pairs), 1),
                           "hwinfo": round(sum(h for _, h in pairs) / len(pairs), 1),
-                          "mean_abs_diff": round(sum(abs(a - h) for a, h in pairs) / len(pairs), 1)}
+                          "mean_abs_diff": round(sum(abs(a - h) for a, h in pairs) / len(pairs), 1),
+                          "max_abs_diff": round(max(abs(a - h) for a, h in pairs), 1)}
     return out

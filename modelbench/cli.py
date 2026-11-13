@@ -33,9 +33,13 @@ def _show_run(store, run_id, as_json=False):
         print(f"           | {line.strip()}")
     print(f"  flags    {', '.join(run['flags']) or '-'}")
     for kind, fields in run["summary"].items():
-        if kind == "buffer":
+        if kind == "buffer":  # one line per device and kind: bmoe maps its experts in 100+ buffers
+            totals = {}
             for b in fields:
-                print(f"  buffer   {b['device']:<12} {b['what']:<8} {b['mib']:>10.2f} MiB")
+                n, mib = totals.get((b["device"], b["what"]), (0, 0.0))
+                totals[b["device"], b["what"]] = (n + 1, mib + b["mib"])
+            for (device, what), (n, mib) in totals.items():
+                print(f"  buffer   {device:<12} {what:<8} {mib:>10.2f} MiB" + (f" in {n} buffers" if n > 1 else ""))
         elif kind == "error":
             for e in fields:
                 print(f"  error    {e['message']}")
@@ -222,8 +226,8 @@ def cmd_hwinfo(store, args):
     path, count = hwinfo.attach(store, args.run, args.file)
     print(f"{count} rows of {path} attached to run {args.run}")
     for field, c in hwinfo.compare(store, args.run).items():
-        print(f"  {field:<22} app {c['app']:>9}  HWiNFO {c['hwinfo']:>9}  mean |diff| {c['mean_abs_diff']:>7}  "
-              f"({c['n']} rows, {c['column']})")
+        print(f"  {field:<22} app {c['app']:>9}  HWiNFO {c['hwinfo']:>9}  |diff| mean {c['mean_abs_diff']:>7} "
+              f"max {c['max_abs_diff']:>7}  ({c['n']} rows, {c['column']})")
 
 
 def parser():

@@ -33,7 +33,7 @@ def test_attach_the_rows_of_a_run_and_compare(store, tmp_path):
     assert stored[0]["values"]["Physical Memory Load [%]"] == 51.0 and stored[0]["values"]["Fan"] == "Yes"
     compared = hwinfo.compare(store, run_id)
     assert compared["ram_pct"] == {"column": "Physical Memory Load [%]", "n": 10, "app": 50.0, "hwinfo": 51.0,
-                                   "mean_abs_diff": 1.0}
+                                   "mean_abs_diff": 1.0, "max_abs_diff": 1.0}
     assert compared["commit_mib"]["mean_abs_diff"] == 100.0 and compared["gpu_used_mib"]["hwinfo"] == 4100.0
 
 

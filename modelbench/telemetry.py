@@ -225,6 +225,10 @@ class Sampler:
         self.every, self.phase = self.steady_every, "steady"
         self._wake.set()
 
+    def stopping(self):
+        """The server is being stopped: what follows is its teardown, not its cost."""
+        self.phase = "stopping"
+
     def stop(self):
         self._stop.set()
         self._wake.set()
@@ -278,7 +282,7 @@ def spill_check(rows):
     risen SPILL_RISE_MIB above its lowest. (spilled, evidence)."""
     lowest = None
     for row in rows:
-        if row["phase"] == "baseline":
+        if row["phase"] not in ("loading", "steady"):
             continue
         system = max((row.get(k) or 0) for k in ("proc_shared_mib", "proc_nonlocal_mib"))
         if row.get("proc_count"):
@@ -297,7 +301,7 @@ def peaks(rows, baseline):
     """Each memory field's peak over the run (not the baseline ticks) and, for the machine-wide ones, the peak above
     the baseline: what the server cost, without the app's own UI or whatever else ran."""
     out = {}
-    measured = [r for r in rows if r["phase"] != "baseline"]
+    measured = [r for r in rows if r["phase"] in ("loading", "steady")]
     for field in ("ram_pct", "ram_used_mib", "commit_mib", "commit_pct", "gpu_used_mib", "adapter_dedicated_mib",
                   "proc_ws_mib", "proc_private_mib", "proc_dedicated_mib", "proc_shared_mib", "proc_nonlocal_mib",
                   "gpu_temp_c", "gpu_power_w"):
