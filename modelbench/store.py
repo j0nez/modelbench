@@ -191,12 +191,21 @@ MIGRATIONS = [
     );
     CREATE INDEX predictions_test ON predictions (run_id, test);
     """,
+    """
+    -- where a running run is (phase, requests or samples done of total, what it is on), for the progress bar
+    ALTER TABLE runs ADD COLUMN progress TEXT NOT NULL DEFAULT '{}';
+    -- the CPU beside the GPU: load from psutil; temperature, package power and clock from HWiNFO's live CSV log
+    ALTER TABLE telemetry ADD COLUMN cpu_pct REAL;
+    ALTER TABLE telemetry ADD COLUMN cpu_temp_c REAL;
+    ALTER TABLE telemetry ADD COLUMN cpu_power_w REAL;
+    ALTER TABLE telemetry ADD COLUMN cpu_clock_mhz REAL;
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
-                "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics"}
+                "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -425,6 +434,10 @@ class Store:
         values = {k: json.dumps(v) if k in JSON_COLUMNS else v for k, v in values.items()}
         columns = ", ".join(f"{k} = ?" for k in values)
         self.db.execute(f"UPDATE runs SET {columns} WHERE id = ?", (*values.values(), run_id))
+
+    def set_progress(self, run_id, **values):
+        """Merge `values` into the run's progress (phase, done, total, current, measuring_at) in one statement."""
+        self.db.execute("UPDATE runs SET progress = json_patch(progress, ?) WHERE id = ?", (json.dumps(values), run_id))
 
     def finish_run(self, run_id, status, **values):
         self.update_run(run_id, status=status, ended_at=time.time(), **values)

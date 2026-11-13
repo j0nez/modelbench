@@ -116,6 +116,9 @@ def test_migration_3_renames_the_early_samples_column(tmp_path):
         s.db.execute("ALTER TABLE samples RENAME COLUMN server_timings TO server")
         s.db.execute("ALTER TABLE runs DROP COLUMN queue_pos")
         s.db.executescript("DROP TABLE scores; DROP TABLE predictions;")  # migration 5's
+        s.db.execute("ALTER TABLE runs DROP COLUMN progress")  # migration 6's
+        for column in ("cpu_pct", "cpu_temp_c", "cpu_power_w", "cpu_clock_mhz"):
+            s.db.execute(f"ALTER TABLE telemetry DROP COLUMN {column}")
         s.db.execute("PRAGMA user_version = 2")
     with Store(tmp_path / "m.db") as s:
         columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]

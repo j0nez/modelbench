@@ -39,7 +39,7 @@ def fake_argv(mode, *args):
 class FakeProbe:
     """Telemetry without the machine: a server of ours adds 3 GiB of VRAM; `ram(n, pid)` scripts RAM % per read."""
 
-    def __init__(self, ram=lambda n, pid: 50.0):
+    def __init__(self, ram=lambda n, pid: 50.0, hwinfo_pattern=None):
         self.ram, self.n = ram, 0
 
     def read(self, pid):

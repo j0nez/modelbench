@@ -71,6 +71,21 @@ def test_spill_check():
     assert spilled and evidence["rise_mib"] == 800
 
 
+def test_the_monitor_reads_while_watched_and_stops_after(monkeypatch):
+    monkeypatch.setattr(telemetry.Monitor, "IDLE_S", 0.3)
+    monitor = telemetry.Monitor(probe=FakeProbe, every=0.02, keep=5)
+    monitor.watch()
+    deadline = time.monotonic() + 5
+    while len(monitor.readings()) < 5 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert len(monitor.readings()) == 5 and monitor.readings()[-1]["ram_pct"] == 50.0  # only the last `keep`
+    monitor._thread.join(5)  # nobody watched for IDLE_S: it stopped by itself
+    assert not monitor._thread.is_alive()
+    monitor.watch()
+    assert monitor._thread.is_alive()
+    monitor.stop()
+
+
 def test_speed_suite_end_to_end(setup):
     store, server = setup
     server("fake")
@@ -94,6 +109,9 @@ def test_speed_suite_end_to_end(setup):
     assert run["baseline"]["gpu_used_mib"] == 1500 and run["provenance"]["gpu"]["driver"] == "0.0"
     phases = [r["phase"] for r in store.telemetry(run_id)]
     assert phases[:4] == ["baseline"] * 4 and "loading" in phases and "steady" in phases
+    progress = run["progress"]  # every request counted, warmups included; the bar ends full
+    assert (progress["done"], progress["total"], progress["unit"]) == (6, 6, "requests")
+    assert progress["phase"] == "stopping" and progress["measuring_at"] >= run["started_at"]
 
 
 def test_bmoe_suite_calibrates_tokens_and_reads_its_log(setup):

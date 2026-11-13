@@ -177,5 +177,6 @@ def _serve(port, open_window=_open_or_say):
     app.on_shutdown(queue.stop)
     app.on_shutdown(pages.SESSIONS.stop_all)
     app.on_shutdown(pages.viewer.stop)
+    app.on_shutdown(pages.MONITOR.stop)
     ui.run(pages.root, host=HOST, port=port, title="modelbench", reload=False, show=False,
            show_welcome_message=False, favicon="📊")

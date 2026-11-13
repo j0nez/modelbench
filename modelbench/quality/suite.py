@@ -18,6 +18,7 @@ from .. import config as app_config
 from .. import runs, telemetry
 from ..runs import RunError, Stopped
 from ..speed import check_sampler
+from ..store import Store
 from . import datasets, scoring, tasks
 
 DEFAULTS = {"limit": 25, "max_tokens": 2048, "logprobs": False, **tasks.DEFAULTS}
@@ -80,11 +81,20 @@ def measure(store, run_id, suite):
 
     cfg = {**DEFAULTS, **suite.config}
     settings = {k: cfg[k] for k in tasks.DEFAULTS}
+    loaded = {test: datasets.load(test)[:cfg["limit"]] for test in cfg["tests"]}
+    done = 0
+    store.set_progress(run_id, done=done, total=sum(map(len, loaded.values())), unit="samples")
+
+    def progress(test, finished):  # from inspect's solvers: a connection of their own, whatever thread they're on
+        nonlocal done
+        done += finished
+        with Store(store.path) as s:
+            s.set_progress(run_id, done=done, current=test)
+
     built = []
-    for test in cfg["tests"]:
-        samples = datasets.load(test)[:cfg["limit"]]
+    for test, samples in loaded.items():
         suite.capture.event(f"quality test {test}: {len(samples)} samples")
-        built.append(tasks.build(test, samples, settings, stop=suite.stop_reason))
+        built.append(tasks.build(test, samples, settings, stop=suite.stop_reason, progress=progress))
     log_dir = logs_root() / f"run-{run_id}"
     model = store.model_by_id(store.run(run_id)["model_id"])
     logs = inspect_eval(built, model=model_id(model and model["name"]), model_base_url=suite.adapter.base_url,

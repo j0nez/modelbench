@@ -69,3 +69,36 @@ def test_a_quality_run_gives_a_row_per_test_with_its_model_and_server():
         ("bfcl.simple", "9b", "llama-server", "b12248", 0.75),
         ("agentdojo.banking", "9b", "llama-server", "b12248", 0.5)]
     assert rows[1]["ends"] == "done 3, max_steps 1"
+
+
+def test_durations_and_a_run_timeline():
+    assert [views.duration(s) for s in (None, 38.4, 252, 3780)] == ["-", "38 s", "4 m 12 s", "1 h 03 m"]
+    run = {"status": "done", "queued_at": 990.0, "started_at": 1000.0, "ended_at": 1252.0, "ready_s": 7.2,
+           "progress": {"measuring_at": 1010.0}}
+    times = views.run_times(run)
+    assert (times["took"], times["load"], times["measuring"], times["waited"]) == ("4 m 12 s", "7 s", "4 m 02 s",
+                                                                                  "10 s")
+    running = {**run, "status": "running", "ended_at": None}
+    assert views.run_times(running, now=1060.0)["took"] == "1 m 00 s so far"
+    assert views.took({"status": "queued", "started_at": 1000.0}) is None
+
+
+def test_progress_and_its_eta():
+    run = {"status": "running", "progress": {"phase": "measuring", "done": 3, "total": 12, "unit": "samples",
+                                             "current": "bfcl.simple", "measuring_at": 1000.0}}
+    p = views.progress(run, now=1060.0)
+    assert (p["phase"], p["fraction"], p["eta_s"], p["current"]) == ("measuring", 0.25, 180.0, "bfcl.simple")
+    loading = views.progress({"status": "running", "progress": {"phase": "loading"}})
+    assert loading["phase"] == "loading the model" and loading["fraction"] is None and loading["eta_s"] is None
+    done = views.progress({"status": "cancelled", "progress": {"done": 5, "total": 10, "measuring_at": 1.0}})
+    assert done["phase"] == "cancelled" and done["eta_s"] is None
+
+
+def test_request_speed_from_each_servers_log_line():
+    assert views.request_speed({"kind": "eval_timing", "fields": {"tps": 56.8}}) == (56.8, None)
+    assert views.request_speed({"kind": "prompt_timing", "fields": {"tps": 612.9}}) == (None, 612.9)
+    answer = {"tokens": 265, "tps": 7.1, "prompt_tokens": 362, "prefill_s": 13.5, "prefill_tps": 27}
+    decode, prefill = views.request_speed({"kind": "answer", "fields": answer})
+    assert decode == 7.1 and round(prefill, 2) == 26.81  # the exact count over the time, not the rounded rate
+    assert views.request_speed({"kind": "buffer", "fields": {}}) is None
+    assert views.request_speed({"kind": None, "fields": None}) is None

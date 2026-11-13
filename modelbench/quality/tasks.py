@@ -68,10 +68,16 @@ def _raise_if_stopped(stop):
         raise Stopped(reason)
 
 
+def _report(progress, state, finished):
+    if progress:
+        progress(state.metadata["test"], finished)
+
+
 @solver
-def one_reply(text_handler, stop=None):
+def one_reply(text_handler, stop=None, progress=None):
     async def solve(state, generate):
         _raise_if_stopped(stop)
+        _report(progress, state, False)
         tools = [] if text_handler else tool_infos(state.metadata["tools"])
         prediction = empty_prediction()
         try:
@@ -90,6 +96,7 @@ def one_reply(text_handler, stop=None):
                 errors = [f"{c.function}: {c.parse_error}" for c in message.tool_calls or [] if c.parse_error]
                 prediction["parse_error"] = "; ".join(errors) or None
         state.store.set("prediction", prediction)
+        _report(progress, state, True)
         return state
 
     return solve
@@ -107,8 +114,9 @@ def _run_call(runtime, env, call):
 
 
 @solver
-def agent_loop(settings, stop=None):
+def agent_loop(settings, stop=None, progress=None):
     async def solve(state, generate):
+        _report(progress, state, False)
         from agentdojo.functions_runtime import FunctionsRuntime
         target = state.metadata["target"]
         suite = datasets.agentdojo_suite(target["suite"])
@@ -147,6 +155,7 @@ def agent_loop(settings, stop=None):
         state.store.set("prediction", {"steps": steps, "answer": answer, "reasoning": "\n\n".join(reasoning),
                                        "finish_reason": finish, "error": error, "termination": termination,
                                        "turns": turns})
+        _report(progress, state, True)
         return state
 
     return solve
@@ -168,13 +177,14 @@ def _message(m):
     return ROLES[m["role"]](content=m["content"])
 
 
-def build(test, samples, settings, stop=None):
-    """The inspect task of `test` over `samples` (datasets.load's). `stop()` returns a reason once the run must end."""
+def build(test, samples, settings, stop=None, progress=None):
+    """The inspect task of `test` over `samples` (datasets.load's). `stop()` returns a reason once the run must end;
+    `progress(test, finished)` hears each sample start and end."""
     dataset = MemoryDataset([Sample(id=s["id"], input=[_message(m) for m in s["messages"]],
                                     metadata={"test": test, "target": s["target"], "tools": s["tools"]})
                              for s in samples], name=test)
-    solve = (agent_loop(settings, stop) if datasets.is_agent(test) else
-             one_reply(test.endswith(".text"), stop))
+    solve = (agent_loop(settings, stop, progress) if datasets.is_agent(test) else
+             one_reply(test.endswith(".text"), stop, progress))
     return Task(dataset=dataset, solver=solve, scorer=prediction_scorer(), name=test)
 
 

@@ -1,7 +1,7 @@
 """Each page builds and shows what the database holds, in NiceGUI's in-process user simulation (no browser)."""
 
 import pytest
-from conftest import FAKE
+from conftest import FAKE, FakeProbe
 from nicegui import ui as nicegui_ui
 from nicegui.testing import user_simulation
 
@@ -169,3 +169,59 @@ async def test_the_quality_suite_is_edited_with_its_own_fields(seeded):
         user.find(marker="quality-save").click()
         await user.should_see("not saved")
     assert store.suite("quality")["config"]["limit"] == 5
+
+
+async def test_a_running_run_shows_its_progress_timing_live_speed_and_stops(seeded):
+    store, _ = seeded
+    model, server = store.model("qwen-moe")["id"], store.server("fake")["id"]
+    run_id = store.new_run("suite", status="running", suite="quality", model_id=model, server_id=server, ctx=4096,
+                           config={"tests": ["bfcl.simple"], "limit": 8})
+    store.set_progress(run_id, phase="measuring", done=2, total=8, unit="samples", current="bfcl.simple",
+                       measuring_at=store.run(run_id)["started_at"])
+    t0 = store.run(run_id)["started_at"]
+    # a quality run has no client samples: the chart takes each request's speed from the server's log
+    store.add_lines(run_id, [(0, t0 + 5, 5.0, "llama-server", "stderr", "prompt eval time = ...", "prompt_timing",
+                              {"ms": 590.7, "tokens": 362, "tps": 612.9}),
+                             (1, t0 + 6, 6.0, "llama-server", "stderr", "eval time = ...", "eval_timing",
+                              {"ms": 2746.6, "tokens": 157, "tps": 56.8})])
+    store.add_telemetry(run_id, [{"seq": 0, "t": t0 + 1, "t_rel": 1.0, "phase": "steady", "ram_pct": 50.0,
+                                  "gpu_temp_c": 71.0, "cpu_temp_c": 80.5}])
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/run/{run_id}")
+        await user.should_see("measuring · 2 of 8 samples · on bfcl.simple")
+        await user.should_see("so far")
+        await user.should_see("56.8 tok/s")
+        await user.should_see("613 tok/s")
+        await user.should_see("80.5 °C")
+        user.find(marker="stop-run").click()
+        await user.should_see(marker="stop-confirm")
+        user.find(marker="stop-confirm").click()
+        await user.should_see("stopping run")
+    assert store.run(run_id)["cancel_requested"] == 1
+
+
+async def test_the_results_page_filters_runs(seeded):
+    store, done = seeded
+    failed = store.new_run("suite", status="failed", suite="speed", model_id=store.model("qwen-moe")["id"],
+                           server_id=store.server("fake")["id"], error="the server exited")
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/")
+        table = user.find(marker="results-table").elements.pop()
+        assert {row["id"] for row in table.rows} == {done, done + 1}  # the run with results and the queued one
+        user.find("only runs with results").click()
+        assert failed in {row["id"] for row in table.rows}
+        user.find("search model, server, flags, error…").type("exited")
+        assert [row["id"] for row in table.rows] == [failed]
+
+
+async def test_the_system_page_shows_the_machine_live(monkeypatch):
+    monitor = ui.telemetry.Monitor(probe=lambda: FakeProbe(), every=0.05)
+    monkeypatch.setattr(ui, "MONITOR", monitor)
+    try:
+        async with user_simulation(root=ui.root) as user:
+            await user.open("/system")
+            await user.should_see("Temperatures")
+            await user.should_see("50.0 %")  # FakeProbe's RAM
+            await user.should_see("HWiNFO")  # no CPU temperature from the fake
+    finally:
+        monitor.stop()

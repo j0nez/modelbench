@@ -1,3 +1,4 @@
+import os
 import time
 
 from modelbench import hwinfo
@@ -45,3 +46,30 @@ def test_newest_by_modification_time(tmp_path):
     import os
     os.utime(old, (now - 100, now - 100))
     assert hwinfo.newest(str(tmp_path / "hwinfo*.CSV")) == new
+
+
+LIVE_HEADER = ('Date,Time,"CPU (Tctl) [°C]","CPU (Tdie) [°C]","CPU Package Power [W]","Core Clocks (avg) [MHz]",'
+               '"CPU (Tdie) [°C]"\n')
+ROW = "13.11.2026,18:00:01.000,90.0,80.0,70.5,4000,1.0\n"
+
+
+def test_live_reads_the_last_complete_row_while_hwinfo_logs(tmp_path):
+    log = tmp_path / "hwinfo3.CSV"
+    log.write_bytes((LIVE_HEADER + ROW + "13.11.2026,18:00:02.000,91.0,81.0,71.5,4010,2.0\n"
+                     "13.11.2026,18:00:03.0").encode("latin-1"))  # HWiNFO still writing the last row
+    before = log.read_bytes()
+    # Tdie, not Tctl (10 °C above it on a 2700X); a repeated column name reads its first
+    assert hwinfo.live(str(tmp_path / "hwinfo*.CSV")) == {"cpu_temp_c": 81.0, "cpu_power_w": 71.5,
+                                                           "cpu_clock_mhz": 4010.0}
+    assert log.read_bytes() == before  # read-only
+
+
+def test_live_is_empty_when_hwinfo_stopped_logging(tmp_path):
+    log = tmp_path / "hwinfo3.CSV"
+    log.write_bytes((LIVE_HEADER + ROW).encode("latin-1"))
+    old = time.time() - 60
+    os.utime(log, (old, old))
+    assert hwinfo.live(str(tmp_path / "hwinfo*.CSV")) == {}
+    log.write_bytes((LIVE_HEADER + ROW + LIVE_HEADER).encode("latin-1"))  # a closed log ends with its header again
+    assert hwinfo.live(str(tmp_path / "hwinfo*.CSV")) == {}
+    assert hwinfo.live(str(tmp_path / "none*.CSV")) == {}

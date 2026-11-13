@@ -65,6 +65,62 @@ def read(path, start, end):
     return rows
 
 
+# (telemetry field, HWiNFO columns, the first one present wins): the CPU readings only HWiNFO's driver can see
+# without admin rights (this PC's Ryzen names first, Intel's after). Tdie before Tctl: on a Ryzen 7 2700X Tctl reads
+# 10 °C above the die (AMD's offset for fan curves)
+CPU_COLUMNS = [
+    ("cpu_temp_c", ("CPU (Tdie) [°C]", "CPU (Tctl/Tdie) [°C]", "CPU (Tctl) [°C]", "CPU Package [°C]")),
+    ("cpu_power_w", ("CPU Package Power [W]",)),
+    ("cpu_clock_mhz", ("Core Clocks (avg) [MHz]", "Average Effective Clock [MHz]")),
+]
+LIVE_WITHIN = 15  # seconds since HWiNFO last wrote its CSV for its last row to count as now
+TAIL_BYTES = 32 << 10  # more than two rows of a 343-column log
+
+_columns = {}  # path -> {column name: its first index}
+
+
+def _column_index(path):
+    if path not in _columns:
+        with open(path, encoding="latin-1", newline="") as f:  # read-only, always
+            header = next(csv.reader(f), [])
+        index = {}
+        for i, name in enumerate(header):
+            index.setdefault(name, i)
+        _columns[path] = index
+    return _columns[path]
+
+
+def live(pattern=PATTERN, within=LIVE_WITHIN):
+    """The CPU's temperature, package power and clock from the last complete row of the newest HWiNFO CSV, while
+    HWiNFO is still logging to it (written within `within` seconds): {telemetry field: value}, {} otherwise."""
+    path = newest(pattern)
+    if path is None:
+        return {}
+    try:
+        stat = path.stat()
+        if time.time() - stat.st_mtime > within:
+            return {}
+        index = _column_index(path)
+        with open(path, "rb") as f:  # read-only, always
+            f.seek(max(0, stat.st_size - TAIL_BYTES))
+            tail = f.read().decode("latin-1")
+    except (OSError, StopIteration):
+        return {}
+    complete = tail.split("\n")[:-1]  # what follows the last newline is a row HWiNFO is still writing
+    row = next(csv.reader([complete[-1].rstrip("\r")]), []) if complete else []
+    if not row or not row[0][:1].isdigit():  # the footer of a closed log repeats the header
+        return {}
+    out = {}
+    for field, names in CPU_COLUMNS:
+        for name in names:
+            i = index.get(name)
+            value = _value(row[i]) if i is not None and i < len(row) else None
+            if isinstance(value, float):
+                out[field] = value
+                break
+    return out
+
+
 def attach(store, run_id, path=None):
     """Store the rows of `path` (default: the newest HWiNFO CSV, by the `hwinfo_pattern` setting) that cover the run's
     minutes: (path, row count)."""

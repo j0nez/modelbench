@@ -262,17 +262,26 @@ def run_ladder(store, run_id, adapter, capture, config, ctx, sampler):
         return measure(adapter, capture, content, max_tokens, knobs)
 
     counter = TokenCounter(adapter.tokenize, lambda text: ask(prompt_of(text), 1)["prompt_tokens"])
+    first = -1 if config.get("warmup", True) else 0
+    fitting = [rung for rung in config["ladder"] if rung + out_tokens + CTX_MARGIN <= ctx]
+    done = 0
+    store.set_progress(run_id, done=done, total=len(fitting) * (reps - first), unit="requests")
     for rung in config["ladder"]:
-        if rung + out_tokens + CTX_MARGIN > ctx:
+        if rung not in fitting:
             capture.event(f"skip prompt size {rung}: with {out_tokens} output tokens it doesn't fit context {ctx}")
             continue
+        store.set_progress(run_id, current=f"prompt {rung} tokens: sizing the prompt")
         text, tokens = fit_prompt(rung, counter)
         capture.event(f"prompt size {rung}: {tokens} tokens of corpus text")
-        for rep in range(-1 if config.get("warmup", True) else 0, reps):
-            sample = ask(prompt_of(text), out_tokens)
+        for rep in range(first, reps):
             warm = rep < 0
+            store.set_progress(run_id, current=f"prompt {rung} tokens, "
+                               + ("warmup" if warm else f"repetition {rep + 1} of {reps}"))
+            sample = ask(prompt_of(text), out_tokens)
             sample["nonconforming"] = int(not warm and bool(sample["cache_n"]))
             store.add_sample(run_id, {"rung": rung, "rep": rep, "warmup": int(warm), **sample})
+            done += 1
+            store.set_progress(run_id, done=done)
             if not warm and sample["output_tokens"] < out_tokens:
                 flags.add("short-decode")
     if counter.calibrated:

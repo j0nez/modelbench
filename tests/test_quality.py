@@ -38,6 +38,8 @@ def test_a_quality_run_scores_every_test_through_inspect_against_its_own_server(
     # the .eval logs stay with the run, one per test, where inspect view finds them
     logs = run["result"]["logs"]
     assert len(logs) == 3 and all(log.startswith(f"run-{run_id}/") for log in logs)
+    # each sample counted as it ended, for the progress bar
+    assert (run["progress"]["done"], run["progress"]["total"], run["progress"]["unit"]) == (6, 6, "samples")
     assert all((config.home() / "inspect" / log).exists() for log in logs)
     assert run["result"]["memory"] and run["provenance"]["info"]["chat_template_caps"]["supports_tools"]
     assert "template-no-tools" not in run["flags"]

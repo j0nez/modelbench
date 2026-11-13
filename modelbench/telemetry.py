@@ -13,9 +13,11 @@ GeForce; NVML returns -1 there); NVML for the card itself. Per-process GPU value
 import statistics
 import threading
 import time
+from collections import deque
 
 import psutil
 
+from . import hwinfo
 from .store import Store
 
 MIB = 1 << 20
@@ -46,8 +48,10 @@ class Probe:
         "proc_gpu_util": r"\GPU Engine(*)\Utilization Percentage",
     }
 
-    def __init__(self):
+    def __init__(self, hwinfo_pattern=hwinfo.PATTERN):
         self.errors = {}
+        self.hwinfo_pattern = hwinfo_pattern
+        psutil.cpu_percent()  # the first call only starts the count
         self.nvml = self.gpu = None
         try:
             import pynvml
@@ -83,10 +87,13 @@ class Probe:
             self.nvml = None
 
     def read(self, pid):
-        """One tick: the machine, the process tree under `pid` (None while no server runs), the GPU."""
+        """One tick: the machine, the process tree under `pid` (None while no server runs), the GPU, and the CPU's
+        temperature, power and clock while HWiNFO logs (its CSV is the only source of them without a driver)."""
         out = {}
         vm = psutil.virtual_memory()
         out["ram_pct"], out["ram_used_mib"] = vm.percent, _mib(vm.total - vm.available)
+        out["cpu_pct"] = psutil.cpu_percent()  # since the last tick
+        out.update(hwinfo.live(self.hwinfo_pattern))
         pids = self._tree(pid, out)
         self._nvml(out)
         self._pdh(out, pids)
@@ -272,7 +279,7 @@ TELEMETRY_FIELDS = {
     "proc_private_mib", "proc_page_faults", "gpu_used_mib", "gpu_total_mib", "gpu_util_pct", "gpu_mem_util_pct",
     "gpu_power_w", "gpu_clock_mhz", "gpu_mem_clock_mhz", "gpu_temp_c", "gpu_throttle", "adapter_dedicated_mib",
     "adapter_shared_mib", "proc_dedicated_mib", "proc_shared_mib", "proc_nonlocal_mib", "proc_committed_mib",
-    "proc_gpu_util_pct",
+    "proc_gpu_util_pct", "cpu_pct", "cpu_temp_c", "cpu_power_w", "cpu_clock_mhz",
 }
 
 
@@ -304,7 +311,7 @@ def peaks(rows, baseline):
     measured = [r for r in rows if r["phase"] in ("loading", "steady")]
     for field in ("ram_pct", "ram_used_mib", "commit_mib", "commit_pct", "gpu_used_mib", "adapter_dedicated_mib",
                   "proc_ws_mib", "proc_private_mib", "proc_dedicated_mib", "proc_shared_mib", "proc_nonlocal_mib",
-                  "gpu_temp_c", "gpu_power_w"):
+                  "gpu_temp_c", "gpu_power_w", "cpu_temp_c", "cpu_power_w"):
         values = [r[field] for r in measured if r.get(field) is not None]
         if not values:
             continue
@@ -312,3 +319,52 @@ def peaks(rows, baseline):
         if field in baseline and field.endswith("_mib"):
             out[field + "_net"] = round(max(values) - baseline[field], 1)
     return out
+
+
+class Monitor:
+    """The machine every second on a thread of its own, for the System page: the latest reading and the last
+    `keep` of them. It runs while a page looks (`watch` on each look) and stops a minute after the last one, so no
+    page open costs nothing. `probe` makes the reader (default: this machine's Probe, opened on the thread)."""
+
+    IDLE_S = 60
+
+    def __init__(self, probe=Probe, every=1.0, keep=600):
+        self.probe, self.every = probe, every
+        self.history = deque(maxlen=keep)
+        self._lock = threading.Lock()
+        self._thread = None
+        self._seen = 0.0
+        self._stop = threading.Event()
+
+    def watch(self):
+        """A page looks: start the thread when it isn't running."""
+        with self._lock:
+            self._seen = time.monotonic()
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._loop, name="system-monitor", daemon=True)
+                self._thread.start()
+
+    def readings(self):
+        with self._lock:
+            return list(self.history)
+
+    def stop(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(5)
+
+    def _loop(self):
+        probe = self.probe()
+        try:
+            while not self._stop.is_set() and time.monotonic() - self._seen < self.IDLE_S:
+                try:
+                    values = probe.read(None)
+                except Exception:  # one bad read never ends the monitor
+                    values = {}
+                with self._lock:
+                    self.history.append({"t": time.time(), **values})
+                self._stop.wait(self.every)
+        finally:
+            if hasattr(probe, "close"):
+                probe.close()

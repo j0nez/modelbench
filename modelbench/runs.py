@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config, procs, telemetry
+from . import config, hwinfo, procs, telemetry
 from .adapters import NO_WINDOW, BmoeServer, Launch, LlamaServer, NotReady, ServerExited, argv_of, run_bmoe_cli
 from .capture import LogCapture
 from .parse import detect_backend, parse_line, summarize
@@ -137,7 +137,8 @@ class Session:
             timeout = timeout or store.setting("ready_timeout_s", 600)
             if self.watch:
                 self._own_probe = self.probe is None
-                self.probe = self.probe or telemetry.Probe()
+                self.probe = self.probe or telemetry.Probe(
+                    hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))
                 adapter = self.adapter
                 self.sampler = telemetry.Sampler(self.db_path, self.run_id, self.probe.read, pid=lambda: adapter.pid,
                                                  ram_limit_pct=store.setting("ram_limit_pct", 85),
@@ -315,19 +316,22 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
     adapter = make_adapter(server, argv, launch, capture)
     store.update_run(run_id, status="running", started_at=time.time(), command=adapter.command())
     own_probe = probe is None
-    probe = probe or telemetry.Probe()
+    probe = probe or telemetry.Probe(hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))
     sampler = telemetry.Sampler(store.path, run_id, probe.read, pid=lambda: adapter.pid,
                                 ram_limit_pct=store.setting("ram_limit_pct", 85),
                                 commit_limit_pct=store.setting("commit_limit_pct", 90),
                                 on_trip=lambda status: adapter.kill())
     status, error, info, interrupted, flags = "failed", None, None, False, set()
     try:
+        store.set_progress(run_id, phase="baseline")
         baseline = sampler.baseline(store)
         store.update_run(run_id, baseline=baseline)
         sampler.start()
+        store.set_progress(run_id, phase="loading")
         adapter.ensure_loaded()
         store.update_run(run_id, ready_s=adapter.wait_ready(store.setting("ready_timeout_s", 600)))
         sampler.steady()
+        store.set_progress(run_id, phase="measuring", measuring_at=time.time())
         info = adapter.info()
         flags = set(measure(SuiteRun(config, launch, adapter, capture, sampler, info)))
         status = "done"
@@ -339,6 +343,7 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
         error = f"{type(exc).__name__}: {exc}"
         raise
     finally:
+        store.set_progress(run_id, phase="stopping")
         sampler.stopping()
         code = adapter.stop()
         sampler.stop()

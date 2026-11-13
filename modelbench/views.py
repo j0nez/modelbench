@@ -1,5 +1,6 @@
 """What the UI shows, shaped from store rows without the UI: a results-table row per run and per quality test, flags
-as one editable line, and the machine's memory against the abort limits."""
+as one editable line, the machine's memory against the abort limits, a run's timings and progress, and the speed a
+server's log reports per request."""
 
 import json
 import shlex
@@ -39,7 +40,8 @@ def result_row(run):
         "backend": run.get("backend"), "ctx": run.get("ctx"),
         "launch": flags_text((prov.get("launch") or {}).get("flags") or []),
         "flags": ", ".join(run.get("flags") or []), "driver": (prov.get("gpu") or {}).get("driver"),
-        "load_s": _round(run.get("ready_s"), 2),
+        "load_s": _round(run.get("ready_s"), 2), "took_s": _round(took(run), 0),
+        "gpu_temp": _round(mem.get("gpu_temp_c"), 0), "cpu_temp": _round(mem.get("cpu_temp_c"), 0),
         "prompts": " / ".join(f"{r['prompt_tokens']:.0f}" if r.get("prompt_tokens") else "-" for r in rungs),
         "decode_tps": _per_rung(rungs, "decode_tps", 1), "decode_first": first,
         "prefill_tps": _per_rung(rungs, "prefill_tps", 0), "ttft_ms": _per_rung(rungs, "ttft_ms", 0),
@@ -93,3 +95,75 @@ def memory_status(tick, ram_limit, commit_limit):
 def compact_json(value):
     """Parsed log fields on one line."""
     return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
+
+
+def took(run, now=None):
+    """Seconds from the run's start to its end, or to `now` while it runs; None for a run still queued."""
+    if run.get("status") == "queued" or not run.get("started_at"):
+        return None
+    end = run.get("ended_at") or (now if now is not None else time.time())
+    return max(0.0, end - run["started_at"])
+
+
+def duration(seconds):
+    """'38 s', '4 m 12 s', '1 h 03 m'."""
+    if seconds is None:
+        return "-"
+    seconds = int(round(seconds))
+    if seconds < 60:
+        return f"{seconds} s"
+    if seconds < 3600:
+        return f"{seconds // 60} m {seconds % 60:02d} s"
+    return f"{seconds // 3600} h {seconds % 3600 // 60:02d} m"
+
+
+def clock(t):
+    return "-" if not t else time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+def run_times(run, now=None):
+    """A run's timeline as labelled text: queued, started, ended, how long it took (or has run), the load, the
+    measuring and the wait in the queue."""
+    now = time.time() if now is None else now
+    measuring_at = (run.get("progress") or {}).get("measuring_at")
+    measured = ((run.get("ended_at") or now) - measuring_at) if measuring_at else None
+    waited = run["started_at"] - run["queued_at"] if run.get("queued_at") and run.get("status") != "queued" else None
+    return {"queued": clock(run.get("queued_at")), "started": clock(run["started_at"]) if run["status"] != "queued"
+            else "-", "ended": clock(run.get("ended_at")),
+            "took": duration(took(run, now)) + (" so far" if run["status"] == "running" else ""),
+            "load": duration(run.get("ready_s")) if run.get("ready_s") is not None else "-",
+            "measuring": duration(measured), "waited": duration(waited)}
+
+
+PHASES = {"baseline": "measuring the idle machine", "loading": "loading the model", "measuring": "measuring",
+          "stopping": "stopping the server"}
+
+
+def progress(run, now=None):
+    """Where a run is: {phase (words), done, total, unit, fraction 0..1 or None, eta_s, current}. The ETA assumes the
+    rest goes at the pace so far."""
+    now = time.time() if now is None else now
+    p = run.get("progress") or {}
+    done, total = p.get("done"), p.get("total")
+    fraction = min(1.0, done / total) if total and done is not None else None
+    eta = None
+    if fraction and fraction < 1 and p.get("measuring_at") and run.get("status") == "running":
+        eta = (now - p["measuring_at"]) / done * (total - done)
+    phase = run["status"] if run.get("status") not in ("running",) else PHASES.get(p.get("phase"), "starting")
+    return {"phase": phase, "done": done, "total": total, "unit": p.get("unit") or "steps", "fraction": fraction,
+            "eta_s": eta, "current": p.get("current")}
+
+
+def request_speed(line):
+    """(decode tok/s, prefill tok/s) a server's log reports for one request, from a parsed log line, or None: llama-
+    server prints the prefill and the decode on two lines, bmoe-server both on its answer line."""
+    kind, f = line.get("kind"), line.get("fields") or {}
+    if kind == "eval_timing":
+        return f.get("tps"), None
+    if kind == "prompt_timing":
+        return None, f.get("tps")
+    if kind == "answer":
+        prefill = f["prompt_tokens"] / f["prefill_s"] if f.get("prefill_s") and f.get("prompt_tokens") else f.get(
+            "prefill_tps")
+        return f.get("tps"), prefill
+    return None
