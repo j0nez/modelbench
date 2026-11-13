@@ -8,8 +8,12 @@
 kind = "llamacpp"
 exe = "D:/llama/llama-server.exe"
 port = 8090
-# --cache-ram 0: no prompt cache in RAM; benchmark prompts never repeat, and the 2026-11-11 bad_alloc came from it
-flags = ["--cache-ram", "0"]
+# As the brain's start-llm.ps1 runs a 9B profile, which the 2026-11-06 benchmark measured: --load-mode none (the
+# default memory-maps the GGUF and keeps a 5 GB copy in RAM beside the one in VRAM: the 9B took RAM from 47 to 86 %
+# and the memory guard stopped it, run 8), all layers on the GPU, flash attention, a q8_0 KV cache, Jinja templates.
+# --cache-ram 0: no prompt cache in RAM; benchmark prompts never repeat, and the 2026-11-11 bad_alloc came from it.
+flags = ["--load-mode", "none", "-ngl", "99", "-fa", "on", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0",
+         "--jinja", "--cache-ram", "0"]
 
 [servers.bmoe-server]
 kind = "bmoe-server"

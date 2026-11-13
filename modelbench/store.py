@@ -266,6 +266,11 @@ class Store:
                         (name, kind, str(exe), host, port, json.dumps(list(flags)), notes))
         return self.server(name)
 
+    def set_server_flags(self, name, flags):
+        """Replace the flags every start of server `name` gets; the server row, or None when there is none."""
+        self.db.execute("UPDATE servers SET flags = ? WHERE name = ?", (json.dumps(list(flags)), name))
+        return self.server(name)
+
     def server(self, name):
         return _row(self.db.execute("SELECT * FROM servers WHERE name = ?", (name,)).fetchone())
 

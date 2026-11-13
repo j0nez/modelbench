@@ -74,3 +74,13 @@ def test_run_a_suite_through_the_cli(home, capsys, free_port, no_other_servers, 
         main(["cancel", "1"])
     main(["result", "1", "--json"])
     assert json.loads(capsys.readouterr().out)["rungs"][1]["n"] == 2
+
+
+def test_server_flags(home, capsys):
+    main(["init"])
+    main(["server-flags", "llama-server", "--", "--load-mode", "none", "--cache-ram", "0"])
+    assert "now: --load-mode none --cache-ram 0" in capsys.readouterr().out
+    main(["servers"])
+    assert "--load-mode none --cache-ram 0" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="no server 'nope'"):
+        main(["server-flags", "nope", "--", "-x"])

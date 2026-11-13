@@ -9,7 +9,8 @@ from . import config, hwinfo, runs, worker
 from .procs import Busy
 from .store import Store
 
-EPILOG = ("run, check and bmoe-cli pass everything after a lone -- to the server or runner as flags. MODELBENCH_HOME "
+EPILOG = ("run, check and bmoe-cli pass everything after a lone -- to the server or runner as flags; server-flags "
+          "stores them as the server's own. MODELBENCH_HOME "
           "sets where the database lives (default: data/ in the repo).")
 
 
@@ -125,6 +126,14 @@ def cmd_servers(store, args):
     for s in store.servers():
         where = f"{s['host']}:{s['port']}" if s["port"] else "(runner)"
         print(f"{s['name']:<14} {s['kind']:<12} {where:<16} {s['exe']}  {' '.join(s['flags'])}")
+
+
+def cmd_server_flags(store, args):
+    before = store.server(args.server)
+    if before is None:
+        raise runs.RunError(f"no server {args.server!r}; `modelbench servers` lists them")
+    after = store.set_server_flags(args.server, args.flags)
+    print(f"{args.server}: {' '.join(before['flags']) or '(none)'}\n  now: {' '.join(after['flags']) or '(none)'}")
 
 
 def cmd_check(store, args):
@@ -250,6 +259,9 @@ def parser():
     c = command("hash", cmd_hash, "SHA-256 a model's file (a 15 GB file takes a minute)")
     c.add_argument("model")
     command("servers", cmd_servers, "list the servers and runners")
+    c = command("server-flags", cmd_server_flags, "replace the flags a server or runner gets at every start with "
+                                                  "everything after a lone -- (nothing after it clears them)")
+    c.add_argument("server")
 
     c = command("check", cmd_check, "start a server with a model, wait until it is ready, warm it up, stop it, and "
                                     "show what its log says (loads a real model: owner's call)")

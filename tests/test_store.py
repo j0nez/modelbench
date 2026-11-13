@@ -34,7 +34,7 @@ def test_defaults_import_once(store):
     assert store.suite("speed")["config"]["ladder"] == [512, 4096, 12288]
     server = store.server("llama-server")
     assert server["kind"] == "llamacpp" and server["port"] == 8090
-    assert "--cache-ram" in server["flags"]
+    assert "--cache-ram" in server["flags"] and server["flags"][:2] == ["--load-mode", "none"]
     store.set_setting("ram_limit_pct", 80)
     assert store.import_defaults(defaults) == (0, 0, 0)  # the owner's changes stay
     assert store.setting("ram_limit_pct") == 80
