@@ -30,6 +30,17 @@ dependencies = [
     # agentdojo: four pure-Python tool suites (banking, slack, travel, workspace) with their environments and
     # utility checks, the agent-loop tests' sandboxes; its pipeline and its LLM clients go unused
     "agentdojo>=0.1.35",
+    # nltk, langdetect, emoji, syllapy: what IFBench's vendored verifiers (ticket 06) check answers with: sentences and
+    # words (nltk; its punkt, stopwords and tagger data download once), the reply's language, emoji counts, syllables
+    "nltk>=3.9",
+    "langdetect>=1.0.9",
+    "emoji>=2.14",
+    "syllapy>=0.8.0",
+    # wonderwords: the noun and adjective lists RULER's needle generator draws its keys from
+    "wonderwords>=3.0",
+    # pyarrow: `fetch-data` reads only the short rows of openai/mrcr's parquet files over HTTP range requests,
+    # instead of downloading 1.4 GB whole
+    "pyarrow>=20.0",
 ]
 
 [project.scripts]

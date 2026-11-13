@@ -74,3 +74,31 @@ sample_time_limit_s = 900
 logprobs = false
 # pinned identically on every server, or loop rates rank samplers instead of models
 sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
+
+[suites.instructions]
+kind = "quality"
+# Instruction following (ticket 06): IFEval's 541 prompts and IFBench's 300, checked by IFBench's verifiers. The score
+# is the loose one (prompt level, as IFBench's paper reports it); the strict score is kept beside it.
+tests = ["ifeval.classic", "ifbench.ood"]
+# samples per test: the first N (541 and 300 run everything; a thinking 9B writes about 10 s a reply)
+limit = 100
+max_tokens = 2048
+sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
+
+[suites.recall]
+kind = "quality"
+# Long-context recall (ticket 06). Prompts are sized in the server's own tokens to each length; a length that doesn't
+# fit the run's context with max_tokens beside it is skipped (24576 needs --ctx 27000 or more: on an 8 GB card with a
+# 9B Q4 that means the q8_0 KV cache of the llama-server profile). The generated tests put the needle at each depth
+# (the heatmap); longbench.* and mrcr.* need `modelbench fetch-data` once, so they are selectable, not default.
+# ruler.niah_multikey_2, niah_multikey_3, niah_multivalue and helmet.json_kv are HELMET's recall_short set.
+tests = ["ruler.niah_single_2", "ruler.niah_multikey_2", "ruler.niah_multikey_3", "ruler.niah_multivalue",
+         "helmet.json_kv", "nolima.onehop", "babilong.qa1", "babilong.qa2"]
+lengths = [4096, 12288, 24576]
+depths = [0.0, 0.25, 0.5, 0.75, 1.0]
+# samples per (length, depth) of a generated test, and per length of a fixed-data test
+per_cell = 2
+recall_seed = 1234
+# a reply has room to think, but recall answers are short
+max_tokens = 1024
+sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }

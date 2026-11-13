@@ -73,6 +73,21 @@ def _show_quality(run):
         ends = ", ".join(f"{k} {v}" for k, v in t["terminations"].items())
         print(f"  {t['test']:<28} {t['n']:>3} {_fmt(t['score'], 3):>6} {t['errors']:>6} {_fmt(t['loop_rate'], 2):>6} "
               f"{_fmt(t['text_loop_rate'], 2):>10} {_fmt(t['turns']):>5}  {ends}")
+    for t in result.get("tests", []):
+        if t.get("strict") is not None:
+            print(f"  {t['test']}: loose {_fmt(t['score'], 3)}, strict {_fmt(t['strict'], 3)}")
+        if t.get("by_length"):
+            cells = ", ".join(f"{c['length']}: {_fmt(c['score'], 2)} (n {c['n']}, {_fmt(c['prompt_tokens'], 0)} "
+                              "tokens recorded)" for c in t["by_length"])
+            print(f"  {t['test']} by length: {cells}")
+    grid = result.get("depth_grid") or []
+    if grid:
+        depths = sorted({c["depth"] for c in grid})
+        print("  depth sweep, score by length (rows) and depth (columns, 0 = start of the context):")
+        print("  " + " " * 8 + "".join(f"{d:>7g}" for d in depths))
+        for length in sorted({c["length"] for c in grid}):
+            row = {c["depth"]: c["score"] for c in grid if c["length"] == length}
+            print(f"  {length:>8}" + "".join(f"{_fmt(row.get(d), 2):>7}" for d in depths))
     if result.get("logs"):
         print(f"  logs     {len(result['logs'])} .eval files in {quality.logs_root() / f'run-{run['id']}'} "
               "(the run page opens them in inspect view)")
@@ -258,6 +273,34 @@ def cmd_rescore(store, args):
     _show_quality(store.run(args.run))
 
 
+def cmd_fetch_data(store, args):
+    from .quality import fetch
+    fetch.fetch(args.only.split(",") if args.only else ("longbench", "mrcr"))
+
+
+def cmd_reconstruct(store, args):
+    from .quality import recall
+    found = [p for p in store.predictions(args.run) if p["test"] == args.test and p["sample_id"] == args.sample
+             and p["epoch"] == args.epoch]
+    if not found:
+        raise runs.RunError(f"run {args.run} has no sample {args.sample!r} of {args.test}")
+    target = found[0]["target"]
+    try:
+        messages = recall.rebuild(args.test, target)
+    except (KeyError, ValueError) as exc:
+        raise runs.RunError(f"can't rebuild {args.test} {args.sample}: {exc}") from None
+    text = json.dumps(messages, ensure_ascii=False, indent=1)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(text)
+    else:
+        print(text)
+    how = (f"seed {target['seed']}, {target['units']} units, depth {target['depth']:g}" if "seed" in target
+           else f"row {target['row']} of the fetched data")
+    print(f"{args.test} {args.sample}: {how}; {target['tokens']} tokens counted when built, "
+          f"{found[0]['input_tokens']} recorded by the server; sha256 matches", file=sys.stderr)
+
+
 def cmd_hwinfo(store, args):
     path, count = hwinfo.attach(store, args.run, args.file)
     print(f"{count} rows of {path} attached to run {args.run}")
@@ -378,6 +421,16 @@ def parser():
     c = command("rescore", cmd_rescore, "score a quality run's stored predictions again with the current scorer "
                                         "(no server, no model)")
     c.add_argument("run", type=int)
+    c = command("fetch-data", cmd_fetch_data, "download the recall tests' fixed data once (LongBench v1, openai/mrcr; "
+                                              "about 1.5 GB read, a few MB kept) into MODELBENCH_HOME/datasets")
+    c.add_argument("--only", help="longbench, mrcr or both, comma-separated (default both)")
+    c = command("reconstruct", cmd_reconstruct, "rebuild the exact prompt one recall sample sent, from its stored "
+                                                "seed and size (or its fetched row), checked against its hash")
+    c.add_argument("run", type=int)
+    c.add_argument("test")
+    c.add_argument("sample", help="the sample id, e.g. 12288@0.5#0")
+    c.add_argument("--epoch", type=int, default=1)
+    c.add_argument("--out", help="write the messages (JSON) to this file instead of printing them")
     c = command("hwinfo", cmd_hwinfo, "attach the HWiNFO rows (newest D:/temp/hwinfo*.CSV, read-only) that "
                                       "cover a run, and compare them with the app's telemetry")
     c.add_argument("run", type=int)

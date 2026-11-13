@@ -9,12 +9,14 @@ It takes the real servers' arguments (--port, --host; the rest are ignored) and 
 once, the first token after --ttft-ms, every further one --itl-ms later, `max_tokens` of them (the first --reasoning
 as reasoning_content); llama mode ends with a `timings` block, bmoe mode logs a `bmoe: answer:` line. Prompt tokens are
 the words of the messages. A whole answer to a request with `tools` calls the first tool with `{}` (arguments as a
-JSON string, as llama.cpp sends them), and answers in text once the last message is a tool result. --version prints a
+JSON string, as llama.cpp sends them), and answers in text once the last message is a tool result; without tools it
+answers a RULER needle's number when the last message holds one, else "ok". --version prints a
 version line and exits.
 """
 
 import argparse
 import json
+import re
 import sys
 import threading
 import time
@@ -86,7 +88,11 @@ def main():
                     "second)")
                 log("       eval time =      20.00 ms /     2 tokens (   10.00 ms per token,   100.00 tokens per "
                     "second)")
-                message, finish = {"role": "assistant", "content": "ok"}, "stop"
+                content = (body["messages"][-1].get("content") or "") if body["messages"] else ""
+                needle = re.search(r"special magic numbers? for [\w-]+ is: (\d+)", content)
+                message = {"role": "assistant", "content": needle.group(1) if needle else "ok"}
+                finish = "stop"
+                words = sum(len((m.get("content") or "").split()) for m in body["messages"])
                 if body.get("tools") and body["messages"][-1]["role"] != "tool":
                     name = body["tools"][0]["function"]["name"]
                     message = {"role": "assistant", "content": None, "tool_calls": [
@@ -96,7 +102,7 @@ def main():
                 self.reply(200, {"id": f"chatcmpl-{len(requests)}", "object": "chat.completion",
                                  "created": int(time.time()), "model": "fake",
                                  "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-                                 "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+                                 "usage": {"prompt_tokens": words, "completion_tokens": 2, "total_tokens": words + 2},
                                  "echo": body})
 
         def send(self, chunk):

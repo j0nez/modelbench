@@ -3,20 +3,25 @@ with `suite.rescore`, no server started.
 
 A prediction is what the model did: {answer, reasoning, finish_reason, error, calls} for one reply, plus {steps,
 termination, turns} for an agent loop, each step {name, arguments, result, error}. A target is what the sample asked
-(`datasets`): `ast` (BFCL's checker against its possible answers), `no_call`, or `agentdojo` (the calls replayed on a
-fresh copy of the suite's environment, then the task's own utility check).
+(`datasets`): `ast` (BFCL's checker against its possible answers), `no_call`, `agentdojo` (the calls replayed on a
+fresh copy of the suite's environment, then the task's own utility check), `ifeval` (IFBench's verifiers, loose with
+strict beside it), `contains` (RULER's string_match_all), `babilong`, `longbench` (its metric, 0..1) or `mrcr` (its
+difflib grader, 0..1). A graded score passes at PASS_AT or more. Every check reads the answer, never the reasoning.
 """
 
 from . import loops
 from .calls import parse_arguments
 from .vendor.bfcl.ast_checker import Language, ast_checker
 
-SCORER = "modelbench-1"  # stored with each score; bump it when a rule below changes
+SCORER = "modelbench-2"  # stored with each score; bump it when a rule below changes
 
 
 def _empty_stop(output):
     return (not output.get("calls") and not output.get("steps") and output.get("finish_reason") == "stop"
             and not (output.get("answer") or "").strip())
+
+
+PASS_AT = 0.5  # a graded score (LongBench F1, MRCR similarity, part of RULER's values) at or above it passes
 
 
 def _ast(target, output):
@@ -63,7 +68,70 @@ def _agentdojo(target, output):
     return bool(done), "the task's utility check holds" if done else "the task's utility check fails"
 
 
-CHECKS = {"ast": _ast, "no_call": _no_call, "agentdojo": _agentdojo}
+def _ifeval(target, output):
+    """IFBench's evaluation_lib: each instruction checked on the answer (strict) and on its eight loose variants
+    (first and/or last line dropped, `*` removed); the score is loose, prompt level."""
+    from .vendor.ifbench.instructions_registry import INSTRUCTION_DICT
+    response = output.get("answer") or ""
+    lines = response.split("\n")
+    variants = [response, "\n".join(lines[1:]).strip(), "\n".join(lines[:-1]).strip(),
+                "\n".join(lines[1:-1]).strip()]
+    variants += [v.replace("*", "") for v in variants]
+    found = []
+    for instruction_id, kwargs in zip(target["instruction_id_list"], target["kwargs"], strict=True):
+        instruction = INSTRUCTION_DICT[instruction_id](instruction_id)
+        instruction.build_description(**{k: v for k, v in (kwargs or {}).items() if v is not None})
+        if "prompt" in (instruction.get_instruction_args() or {}):
+            instruction.build_description(prompt=target["prompt"])
+
+        def follows(text, instruction=instruction):
+            try:
+                return bool(text.strip()) and bool(instruction.check_following(text))
+            except Exception:  # a verifier that chokes on an odd answer: not followed
+                return False
+        found.append({"id": instruction_id, "strict": follows(response), "loose": any(map(follows, variants))})
+    strict, loose = all(f["strict"] for f in found), all(f["loose"] for f in found)
+    failed = [f["id"] for f in found if not f["loose"]]
+    why = "every instruction followed" if loose else f"not followed: {', '.join(failed)}"
+    return float(loose), loose, why, {"strict": float(strict), "instructions": found}
+
+
+def _contains(target, output):
+    """RULER's string_match_all: the share of the answers found in the reply, case-insensitive."""
+    from .vendor.ruler.niah import string_match_all
+    value = string_match_all([output.get("answer") or ""], [target["answers"]]) / 100
+    return value, value >= 1.0, f"{round(value * len(target['answers']))} of {len(target['answers'])} found"
+
+
+def _babilong(target, output):
+    from .vendor.babilong import TASK_LABELS, compare_answers
+    passed = compare_answers(target["target"], output.get("answer") or "", target["question"],
+                             TASK_LABELS[target["task"]])
+    return float(passed), passed, f"{'names' if passed else 'does not name only'} {target['target']!r}"
+
+
+def _longbench(target, output):
+    from .vendor.longbench import scorer
+    value = float(scorer(target["task"], output.get("answer") or "", target["answers"], target.get("all_classes")))
+    return value, value >= PASS_AT, f"LongBench {target['task']} metric {value:.2f}"
+
+
+def _mrcr(target, output):
+    from .vendor.mrcr import grade
+    value = grade(output.get("answer") or "", target["answer"], target["prefix"])
+    why = f"similarity {value:.2f}" if value else f"does not start with {target['prefix']!r}"
+    return value, value >= PASS_AT, why
+
+
+def _binary(check):
+    def run(target, output):
+        passed, why = check(target, output)
+        return float(passed), passed, why
+    return run
+
+
+CHECKS = {"ast": _binary(_ast), "no_call": _binary(_no_call), "agentdojo": _binary(_agentdojo), "ifeval": _ifeval,
+          "contains": _contains, "babilong": _babilong, "longbench": _longbench, "mrcr": _mrcr}
 
 
 def metrics(output):
@@ -98,13 +166,15 @@ def _normalise(output):
 def score(target, output):
     """{value 0..1, passed, explanation, metrics, scorer} for one prediction."""
     output = _normalise(output)
+    extra = {}
     if output.get("error"):
-        passed, why = False, f"error: {output['error']}"
+        value, passed, why = 0.0, False, f"error: {output['error']}"
     elif output.get("parse_error"):
-        passed, why = False, f"unparseable call: {output['parse_error']}"
+        value, passed, why = 0.0, False, f"unparseable call: {output['parse_error']}"
     elif _empty_stop(output):
-        passed, why = False, "empty answer with finish_reason stop"
+        value, passed, why = 0.0, False, "empty answer with finish_reason stop"
     else:
-        passed, why = CHECKS[target["kind"]](target, output)
-    return {"value": 1.0 if passed else 0.0, "passed": passed, "explanation": why, "metrics": metrics(output),
-            "scorer": SCORER}
+        value, passed, why, *rest = CHECKS[target["kind"]](target, output)
+        extra = rest[0] if rest else {}
+    return {"value": round(float(value), 4), "passed": bool(passed), "explanation": why,
+            "metrics": {**metrics(output), **extra}, "scorer": SCORER}

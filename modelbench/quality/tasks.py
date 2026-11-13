@@ -16,6 +16,7 @@ import time
 from inspect_ai import Task
 from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import (
+    ChatMessageAssistant,
     ChatMessageSystem,
     ChatMessageTool,
     ChatMessageUser,
@@ -31,7 +32,7 @@ from ..speed import split_inline_reasoning
 from . import calls, datasets, scoring
 
 DEFAULTS = {"max_steps": 25, "max_errors": 10, "sample_time_limit_s": 900}
-ROLES = {"system": ChatMessageSystem, "user": ChatMessageUser}
+ROLES = {"system": ChatMessageSystem, "user": ChatMessageUser, "assistant": ChatMessageAssistant}
 
 
 def tool_infos(tools):

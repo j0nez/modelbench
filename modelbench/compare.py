@@ -255,8 +255,8 @@ def summary(comparison):
 
 def charts(store, runs):
     """What the charts draw, per run: tok/s by prompt tokens (p50), memory over time (seconds from the first tick
-    after the baseline), TTFT percentiles by prompt size, and per test the quality score, its samples and how many
-    passed."""
+    after the baseline), TTFT percentiles by prompt size, per test the quality score, its samples and how many
+    passed, and the recall score per (length, depth) for the heatmap."""
     by_context, memory, ttft, quality = [], [], [], []
     for run in runs:
         name = label(run)
@@ -273,7 +273,8 @@ def charts(store, runs):
             {"prompt": r["prompt_tokens"], **{k: (r.get("ttft_ms") or {}).get(k) for k in PERCENTILE_KEYS}}
             for r in rungs]})
         quality.append({"label": name, "tests": {t["test"]: {k: t.get(k) for k in ("score", "n", "passed")}
-                                                 for t in (run.get("result") or {}).get("tests") or []}})
+                                                 for t in (run.get("result") or {}).get("tests") or []},
+                        "depth_grid": (run.get("result") or {}).get("depth_grid") or []})
     return {"by_context": by_context, "memory": memory, "ttft": ttft, "quality": quality}
 
 

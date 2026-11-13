@@ -133,7 +133,7 @@ def test_the_app_shuts_down_cleanly(store, tmp_path):
     asyncio.run(serve_and_stop())
 
 
-def _quality_run(store, scores):
+def _quality_run(store, scores, depth_grid=None):
     model, server = store.model("qwen-moe")["id"], store.server("fake")["id"]
     tests = [{"test": "bfcl.simple", "n": len(scores), "score": sum(scores) / len(scores), "passed": sum(scores),
               "errors": 0, "loop_rate": 0.0, "text_loop_rate": 0.0, "terminations": {}, "turns": None,
@@ -141,7 +141,8 @@ def _quality_run(store, scores):
     run_id = store.new_run("suite", status="done", suite="quality", model_id=model, server_id=server, ctx=16384,
                            config={"tests": ["bfcl.simple"], "limit": len(scores)},
                            result={"tests": tests, "score": tests[0]["score"], "n": len(scores),
-                                   "logs": ["run-1/x_bfcl-simple.eval"]})
+                                   "logs": ["run-1/x_bfcl-simple.eval"],
+                                   **({"depth_grid": depth_grid} if depth_grid else {})})
     store.add_predictions(run_id, [
         {"test": "bfcl.simple", "sample_id": f"s{i}", "epoch": 1, "target": {"kind": "ast"}, "prediction": {},
          "input_tokens": 1, "output_tokens": 1, "time_s": 0.1, "error": None,
@@ -169,17 +170,36 @@ async def test_quality_runs_show_per_test_on_results_run_and_compare_pages(seede
     assert opened == [7575]
 
 
+async def test_recall_runs_show_the_depth_sweep_as_a_heatmap(seeded):
+    store, _ = seeded
+    grid = [{"length": n, "depth": d, "n": 2, "score": s} for n, row in ((4096, (1.0, 0.5, 1.0)),
+                                                                        (12288, (1.0, 0.0, 0.5)))
+            for d, s in zip((0.0, 0.5, 1.0), row, strict=True)]
+    base, other = _quality_run(store, [1, 1], grid), _quality_run(store, [1, 0], grid)
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/run/{base}")
+        await user.should_see("Recall by depth and length")
+        [chart] = [c for c in user.find(nicegui_ui.echart).elements if c.options["series"][0]["type"] == "heatmap"]
+        assert chart.options["series"][0]["data"] == [[0, 0, 100], [1, 0, 50], [2, 0, 100], [0, 1, 100], [1, 1, 0],
+                                                      [2, 1, 50]]
+        assert chart.options["yAxis"]["data"] == ["4,096", "12,288"]
+        await user.open(f"/compare/{base},{other}")
+        await user.should_see("Recall by depth and length")
+
+
 async def test_the_quality_suite_is_edited_with_its_own_fields(seeded):
     store, _ = seeded
     async with user_simulation(root=ui.root) as user:
         await user.open("/suites")
         user.find(marker="quality-limit").clear().type("5")
+        user.find(marker="quality-lengths").clear().type("4096, 8192")
         user.find(marker="quality-save").click()
         await user.should_see("quality saved")
         user.find(marker="quality-limit").clear().type("0")
         user.find(marker="quality-save").click()
         await user.should_see("not saved")
     assert store.suite("quality")["config"]["limit"] == 5
+    assert store.suite("quality")["config"]["lengths"] == [4096, 8192]
 
 
 async def test_a_running_run_shows_its_progress_timing_live_speed_and_stops(seeded):

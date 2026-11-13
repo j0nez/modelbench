@@ -7,6 +7,11 @@ the current scorer and no model.
 The sampler is the suite's own, the same on every server (repeat penalty and DRY sent as llama.cpp's own fields), or
 loop rates would rank samplers instead of models. A llama.cpp template that can't take tools (its `/props`
 `chat_template_caps`) is flagged `template-no-tools`: llama.cpp then drops `tools` silently.
+
+Recall tests are built once the server is up, at the suite's `lengths` in the server's own tokens (its /tokenize, or
+two calibration requests' recorded prompt tokens: `tokens-calibrated`), `per_cell` samples per length and depth; a
+length that doesn't fit the context with `max_tokens` beside it is skipped (`lengths-skipped`). The result's
+`depth_grid` is the score per (length, depth) over the depth-swept tests, the heatmap's data.
 """
 
 import re
@@ -17,11 +22,12 @@ from pathlib import Path
 from .. import config as app_config
 from .. import runs, telemetry
 from ..runs import RunError, Stopped
-from ..speed import check_sampler
+from ..speed import CTX_MARGIN, TokenCounter, check_sampler
 from ..store import Store
-from . import datasets, scoring, tasks
+from . import datasets, recall, scoring, tasks
 
-DEFAULTS = {"limit": 25, "max_tokens": 2048, "logprobs": False, **tasks.DEFAULTS}
+DEFAULTS = {"limit": 25, "max_tokens": 2048, "logprobs": False, "lengths": list(recall.LENGTHS),
+            "depths": list(recall.DEPTHS), "per_cell": 2, "recall_seed": 1234, **tasks.DEFAULTS}
 REQUEST_TIMEOUT_S = 1800  # one reply of a thinking model on a streamed MoE can take many minutes
 OPENAI_FIELDS = ("temperature", "top_p", "seed", "frequency_penalty", "presence_penalty")
 LLAMACPP_FIELDS = ("repeat_penalty", "dry_multiplier")  # not OpenAI's: sent in the request body as they are
@@ -39,9 +45,17 @@ def check_config(config):
     unknown = [t for t in tests if t not in datasets.tests()]
     if unknown:
         raise ValueError(f"tests: no test {', '.join(unknown)}; the tests are: {', '.join(datasets.tests())}")
-    for key in ("limit", "max_tokens", "max_steps", "max_errors", "sample_time_limit_s"):
+    for key in ("limit", "max_tokens", "max_steps", "max_errors", "sample_time_limit_s", "per_cell"):
         if key in config and not _whole(config[key]):
             raise ValueError(f"{key}: a whole number, 1 or more")
+    if "recall_seed" in config and not _whole(config["recall_seed"], 0):
+        raise ValueError("recall_seed: a whole number")
+    lengths, depths = config.get("lengths", [4096]), config.get("depths", [0.5])
+    if not lengths or not isinstance(lengths, list) or not all(_whole(n, 256) for n in lengths):
+        raise ValueError("lengths: one or more prompt sizes in tokens, 256 or more")
+    if not depths or not isinstance(depths, list) or not all(
+            isinstance(d, int | float) and not isinstance(d, bool) and 0 <= d <= 1 for d in depths):
+        raise ValueError("depths: one or more positions from 0 (the context's start) to 1 (its end)")
     check_sampler(config.get("sampler") or {})
     return config
 
@@ -75,13 +89,63 @@ def model_id(name):
     return "openai-api/modelbench/" + re.sub(r"[^A-Za-z0-9._-]", "_", name or "model")
 
 
+def prompt_tokens(adapter, text):
+    """The prompt tokens the server records for one chat request with `text` (a calibration request)."""
+    response = adapter.client.post(adapter.base_url + "/chat/completions", timeout=REQUEST_TIMEOUT_S, json={
+        "messages": [{"role": "user", "content": text}], "max_tokens": 1, "temperature": 0, "stream": False})
+    response.raise_for_status()
+    return (response.json().get("usage") or {}).get("prompt_tokens")
+
+
+def fitting_lengths(lengths, max_tokens, ctx):
+    """The lengths whose prompt fits the context with the reply beside it, and those that don't."""
+    fits = [n for n in lengths if n + max_tokens + CTX_MARGIN <= ctx]
+    return fits, [n for n in lengths if n not in fits]
+
+
+def server_ctx(info, launch_ctx):
+    """The context the server says it runs (llama.cpp's /props), else the one it was started with."""
+    n_ctx = ((info or {}).get("default_generation_settings") or {}).get("n_ctx") if isinstance(info, dict) else None
+    return n_ctx if isinstance(n_ctx, int) and n_ctx > 0 else launch_ctx
+
+
+def load_tests(suite, cfg, store, run_id):
+    """{test: samples} of the run, and the flags the loading earns: recall tests sized by the server's count."""
+    flags, sizing = set(), None
+    if any(datasets.is_sized(t) for t in cfg["tests"]):
+        ctx = server_ctx(suite.info, suite.launch.ctx)
+        lengths, skipped = fitting_lengths(cfg["lengths"], cfg["max_tokens"], ctx)
+        if not lengths:
+            raise ValueError(f"no recall length fits context {ctx} with {cfg['max_tokens']} reply tokens: start the "
+                             "server with a larger --ctx, or lower the suite's lengths or max_tokens")
+        if skipped:
+            suite.capture.event(f"recall lengths {skipped} skipped: with {cfg['max_tokens']} reply tokens they "
+                                f"don't fit context {ctx}")
+            flags.add("lengths-skipped")
+        counter = TokenCounter(suite.adapter.tokenize, lambda text: prompt_tokens(suite.adapter, text))
+        sizing = {"lengths": lengths, "depths": cfg["depths"], "per_cell": cfg["per_cell"],
+                  "seed": cfg["recall_seed"], "count": counter}
+    loaded = {}
+    for test in cfg["tests"]:
+        if suite.stop_reason():
+            raise Stopped(suite.stop_reason())
+        if datasets.is_sized(test):
+            store.set_progress(run_id, current=f"{test}: building prompts at {sizing['lengths']} tokens")
+            loaded[test] = datasets.load(test, sizing)
+        else:
+            loaded[test] = datasets.load(test)[:cfg["limit"]]
+    if sizing and sizing["count"].calibrated:
+        flags.add("tokens-calibrated")
+    return {t: s for t, s in loaded.items() if s}, flags
+
+
 def measure(store, run_id, suite):
     """Every test of the run through inspect against the run's server; the flags the run earns."""
     from inspect_ai import eval as inspect_eval
 
     cfg = {**DEFAULTS, **suite.config}
     settings = {k: cfg[k] for k in tasks.DEFAULTS}
-    loaded = {test: datasets.load(test)[:cfg["limit"]] for test in cfg["tests"]}
+    loaded, flags = load_tests(suite, cfg, store, run_id)
     done = 0
     store.set_progress(run_id, done=done, total=sum(map(len, loaded.values())), unit="samples")
 
@@ -105,7 +169,7 @@ def measure(store, run_id, suite):
     store.update_run(run_id, result={"logs": [Path(log.location).relative_to(logs_root()).as_posix() for log in logs]})
     if suite.stop_reason():
         raise Stopped(suite.stop_reason())
-    flags = template_flags(suite.info)
+    flags |= template_flags(suite.info)
     if any(p["error"] or p["prediction"].get("error") for p in store.predictions(run_id)):
         flags.add("sample-errors")
     return flags
@@ -140,8 +204,37 @@ def summarize(predictions):
             "text_loop_rate": _mean(float(_looped(m, "answer") or _looped(m, "reasoning")) for m in metrics),
             "terminations": dict(terminations), "turns": _mean(m.get("turns") for m in metrics),
             "output_tokens": _mean((p["output_tokens"] for p in group), 0), "time_s": _mean(p["time_s"] for p in group),
+            **_strict(metrics), **_by_length(group),
         })
-    return {"tests": out, "score": _mean(p["value"] for p in predictions), "n": len(predictions)}
+    return {"tests": out, "score": _mean(p["value"] for p in predictions), "n": len(predictions),
+            **({"depth_grid": grid} if (grid := depth_grid(predictions)) else {})}
+
+
+def _strict(metrics):
+    """IFEval's strict score beside the loose one, when the test has it."""
+    values = [m["strict"] for m in metrics if "strict" in m]
+    return {"strict": _mean(values)} if values else {}
+
+
+def _by_length(group):
+    """A recall test's score per length, with the mean prompt tokens the server recorded."""
+    cells = {}
+    for p in group:
+        if (p["target"] or {}).get("length"):
+            cells.setdefault(p["target"]["length"], []).append(p)
+    return {"by_length": [{"length": n, "n": len(ps), "score": _mean(p["value"] for p in ps),
+                           "prompt_tokens": _mean((p["input_tokens"] for p in ps), 0)}
+                          for n, ps in sorted(cells.items())]} if cells else {}
+
+
+def depth_grid(predictions):
+    """The score per (length, depth) over every depth-swept sample: [{length, depth, n, score}]."""
+    cells = {}
+    for p in predictions:
+        target = p["target"] or {}
+        if target.get("length") and target.get("depth") is not None:
+            cells.setdefault((target["length"], target["depth"]), []).append(p["value"])
+    return [{"length": n, "depth": d, "n": len(v), "score": _mean(v)} for (n, d), v in sorted(cells.items())]
 
 
 def conclude(store, run_id, finished):

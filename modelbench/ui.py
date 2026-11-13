@@ -607,6 +607,10 @@ def _quality_detail(r):
                  "output_tokens", "time_s")
         ui.table(columns=[{"name": f, "label": h, "field": f, "align": "left"} for f, h, _ in QUALITY_COLUMNS
                           if f in shown], rows=tests).props("dense flat")
+    if result.get("depth_grid"):
+        ui.label("Recall by depth and length").classes("text-lg mt-2")
+        ui.label(DEPTH_ABOUT).classes("text-sm text-gray-500 max-w-[60rem]")
+        _depth_heatmap("", result["depth_grid"]).classes("max-w-[40rem]")
     logs = result.get("logs") or []
     if logs:
         with ui.row().classes("items-center gap-2"):
@@ -786,7 +790,12 @@ QUALITY_ABOUT = ("The quality suite checks tool use: given a request and a list 
                  "call the right one with the right arguments, call several when asked, and call none when nothing "
                  "fits? Each test is a set of samples from public benchmarks (BFCL, xLAM, AgentDojo), the same first "
                  "N on every run, each passed or failed by a strict checker. The score is the share passed. It also "
-                 "watches for loops: a model repeating the same call or text over and over.")
+                 "watches for loops: a model repeating the same call or text over and over. The instructions "
+                 "suite (IFEval, IFBench) checks whether a reply keeps rules like \"no commas\" or \"exactly 3 "
+                 "bullet points\", by code. The recall suite hides facts in long prompts (4k, 12k and 24k tokens by "
+                 "the server's own count) at several depths and asks for them back; the depth sweep shows where in a "
+                 "long prompt the model loses track. Long documents (LongBench) and look-alike replies (MRCR) need "
+                 "`modelbench fetch-data` once.")
 
 
 def compare_page(ids: str = ""):
@@ -961,6 +970,33 @@ def _quality_section(tests, scores, names, result):
                         "text-base font-medium")
                     if cell.get("n"):
                         ui.label(f"{cell.get('passed') or 0:g} of {cell['n']} passed").classes("text-xs")
+    grids = [(name, q["depth_grid"]) for name, q in zip(names, scores, strict=True) if q.get("depth_grid")]
+    if grids:
+        _section("Recall by depth and length", DEPTH_ABOUT)
+        with ui.grid(columns=min(2, len(grids))).classes("w-full gap-4"):
+            for name, grid in grids:
+                _depth_heatmap(name, grid)
+
+
+DEPTH_ABOUT = ("The share of recall samples answered right, by prompt size (rows, in the server's tokens) and by where "
+               "the fact sat in the prompt (columns: 0 is the start, 1 the end), over every depth-swept recall test. "
+               "Green is all right, red none; a red middle column is the classic \"lost in the middle\".")
+
+
+def _depth_heatmap(title, grid):
+    """A run's recall score per (length, depth) as a heatmap, each cell's percent written in it."""
+    lengths, depths = sorted({c["length"] for c in grid}), sorted({c["depth"] for c in grid})
+    data = [[depths.index(c["depth"]), lengths.index(c["length"]), round(100 * c["score"])]
+            for c in grid if c["score"] is not None]
+    return _echart({
+        "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False, "toolbox": SAVE_PNG,
+        "tooltip": {"position": "top"}, "grid": {"left": 70, "right": 20, "top": 45, "bottom": 70},
+        "xAxis": {"type": "category", "name": "depth", "data": [f"{d:g}" for d in depths]},
+        "yAxis": {"type": "category", "name": "tokens", "data": [f"{n:,}" for n in lengths]},
+        "visualMap": {"min": 0, "max": 100, "orient": "horizontal", "left": "center", "bottom": 0,
+                      "text": ["100 %", "0 %"], "inRange": {"color": [f"rgb{c}" for _, c in SCORE_TINTS]}},
+        "series": [{"type": "heatmap", "data": data, "label": {"show": True, "formatter": "{@[2]} %"}}],
+    }).classes("w-full h-72")
 
 
 def _about_tests(run):
@@ -1510,7 +1546,11 @@ def _speed_suite_card(suite):
 
 
 QUALITY_NUMBERS = {"limit": "samples per test", "max_tokens": "tokens per reply", "max_steps": "agent: model turns",
-                   "max_errors": "agent: failed tool calls", "sample_time_limit_s": "agent: seconds per sample"}
+                   "max_errors": "agent: failed tool calls", "sample_time_limit_s": "agent: seconds per sample",
+                   "per_cell": "recall: samples per length and depth", "recall_seed": "recall: seed"}
+# recall: lists edited as comma-separated text -> (label, parse one item)
+QUALITY_LISTS = {"lengths": ("recall: prompt sizes (tokens)", int),
+                 "depths": ("recall: depths (0 start - 1 end)", float)}
 
 
 def _quality_suite_card(suite):
@@ -1522,6 +1562,9 @@ def _quality_suite_card(suite):
         numbers = {key: ui.input(label, value=str(cfg.get(key, quality_suite.DEFAULTS[key]))).classes("w-40").mark(
             f"{name}-{key}") for key, label in QUALITY_NUMBERS.items()}
         logprobs = ui.checkbox("logprobs (entropy)", value=cfg.get("logprobs", False))
+    with ui.row().classes("items-end gap-4"):
+        lists = {key: ui.input(label, value=", ".join(f"{v:g}" for v in cfg.get(key, quality_suite.DEFAULTS[key])))
+                 .classes("w-64").mark(f"{name}-{key}") for key, (label, _) in QUALITY_LISTS.items()}
     knobs = _sampler_inputs(name, cfg.get("sampler") or {})
     with ui.expansion("What each test checks", icon="help_outline").classes("w-full"):
         ui.label(QUALITY_ABOUT).classes("text-sm max-w-[60rem]")
@@ -1530,7 +1573,8 @@ def _quality_suite_card(suite):
     def save():
         try:
             new = {**cfg, "tests": list(tests.value or []), "logprobs": logprobs.value,
-                   **{k: int(w.value) for k, w in numbers.items()}, "sampler": _sampler_values(knobs)}
+                   **{k: int(w.value) for k, w in numbers.items()}, "sampler": _sampler_values(knobs),
+                   **{k: [QUALITY_LISTS[k][1](x) for x in w.value.split(",") if x.strip()] for k, w in lists.items()}}
         except ValueError as exc:
             _notify_error(f"not saved: {exc}")
             return
