@@ -1,5 +1,5 @@
 """The SQLite database: models, servers, settings, suites, runs, and per run its log lines, samples, telemetry and
-HWiNFO rows.
+HWiNFO rows, and its quality predictions with their scores.
 
 One connection per thread: the log writer opens its own (WAL mode lets it write while another connection reads).
 JSON columns (flags, command, provenance, summary, fields, config, result, ...) come back as Python objects.
@@ -152,12 +152,51 @@ MIGRATIONS = [
     -- the queue's order: a queued run's place, its id until the owner moves it
     ALTER TABLE runs ADD COLUMN queue_pos REAL;
     """,
+    """
+    -- suites.kind gains `quality` (ticket 05): SQLite changes a CHECK only by rebuilding the table
+    CREATE TABLE suites_new (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('speed', 'quality')),
+        config TEXT NOT NULL DEFAULT '{}',
+        notes TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO suites_new (id, name, kind, config, notes) SELECT id, name, kind, config, notes FROM suites;
+    DROP TABLE suites;
+    ALTER TABLE suites_new RENAME TO suites;
+    CREATE TABLE predictions (       -- what the model did on one quality sample; scored apart (cache, then rescore)
+        run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        test TEXT NOT NULL,          -- dataset.category[.variant]: bfcl.simple.text, agentdojo.banking, ...
+        sample_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL DEFAULT 1,
+        target TEXT NOT NULL,        -- JSON: what the sample asked, all a scorer needs
+        prediction TEXT NOT NULL,    -- JSON: calls or steps, answer, reasoning, finish reason, termination, error
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        time_s REAL,
+        error TEXT,                  -- the sample failed in inspect (a stop, a bug)
+        PRIMARY KEY (run_id, seq)
+    );
+    CREATE TABLE scores (
+        run_id INTEGER NOT NULL,
+        seq INTEGER NOT NULL,
+        value REAL NOT NULL,         -- 0..1
+        passed INTEGER NOT NULL,
+        explanation TEXT,
+        metrics TEXT,                -- JSON: loop report, text metrics, termination
+        scorer TEXT NOT NULL,        -- the scorer's version
+        PRIMARY KEY (run_id, seq),
+        FOREIGN KEY (run_id, seq) REFERENCES predictions (run_id, seq) ON DELETE CASCADE
+    );
+    CREATE INDEX predictions_test ON predictions (run_id, test);
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
-                "result", "itl_ms", "server_timings", "values"}
+                "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -513,3 +552,28 @@ class Store:
 
     def hwinfo(self, run_id):
         return self._select("hwinfo", run_id)
+
+    # quality predictions and their scores
+
+    def add_predictions(self, run_id, rows):
+        """Store quality samples (tasks.rows: test, sample_id, epoch, target, prediction, tokens, time_s, error, and
+        a `score`) after the run's earlier ones."""
+        seq = self.db.execute("SELECT COUNT(*) FROM predictions WHERE run_id = ?", (run_id,)).fetchone()[0]
+        numbered = list(enumerate(rows, start=seq))
+        self._insert("predictions", [{"run_id": run_id, "seq": i, **{k: v for k, v in r.items() if k != "score"}}
+                                     for i, r in numbered])
+        self.set_scores(run_id, [(i, r["score"]) for i, r in numbered], replace=False)
+
+    def set_scores(self, run_id, scores, replace=True):
+        """Store (seq, score) pairs, a score as scoring.score returns it; `replace` drops the run's old scores."""
+        if replace:
+            self.db.execute("DELETE FROM scores WHERE run_id = ?", (run_id,))
+        self._insert("scores", [{"run_id": run_id, "seq": seq, "value": s["value"], "passed": int(s["passed"]),
+                                 "explanation": s["explanation"], "metrics": s["metrics"], "scorer": s["scorer"]}
+                                for seq, s in scores])
+
+    def predictions(self, run_id):
+        """A run's quality samples in order, each with its score's columns (None when unscored)."""
+        return [_row(r) for r in self.db.execute(
+            "SELECT p.*, s.value, s.passed, s.explanation, s.metrics, s.scorer FROM predictions p LEFT JOIN scores s "
+            "ON s.run_id = p.run_id AND s.seq = p.seq WHERE p.run_id = ? ORDER BY p.seq", (run_id,))]

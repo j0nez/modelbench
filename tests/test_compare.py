@@ -176,3 +176,21 @@ def test_slots_read_both_flag_forms(seed):
     assert compare.slots({"command": ["llama-server.exe", "--parallel=4"]}) == 4
     assert compare.slots({"command": ["llama-server.exe", "-np", "2", "--parallel", "1"]}) == 1
     assert compare.slots({"command": None}) == 1
+
+
+def _pred(sample, value, looped=False, test="bfcl.simple"):
+    return {"test": test, "sample_id": sample, "epoch": 1, "value": value,
+            "metrics": {"loop": {"looped": looped}}}
+
+
+def test_quality_scores_are_paired_by_sample_and_a_gain_inside_the_noise_is_none():
+    base = [_pred(f"s{i}", 0.0, looped=i < 3) for i in range(6)]
+    better = [_pred(f"s{i}", 1.0 if i < 5 else 0.0) for i in range(6)]
+    noisy = [_pred(f"s{i}", 1.0 if i < 2 else 0.0) for i in range(6)]
+    by = {d["metric"]: d for d in compare.quality_deltas(base, better)}
+    assert by["score"]["test"] == "bfcl.simple" and by["score"]["pairs"] == 6
+    assert round(by["score"]["delta"], 3) == 0.833 and by["score"]["verdict"] == "better"
+    assert by["loop_rate"]["delta"] == -0.5 and by["loop_rate"]["verdict"] == "no difference"
+    assert {d["metric"]: d for d in compare.quality_deltas(base, noisy)}["score"]["verdict"] == "no difference"
+    # samples only one run has are left out; one pair is too few
+    assert compare.quality_deltas(base[:1], better[:1] + [_pred("x", 1.0)])[0]["verdict"] == "too few pairs"

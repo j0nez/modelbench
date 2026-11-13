@@ -74,6 +74,33 @@ def paired_deltas(base_samples, other_samples):
     return out
 
 
+# quality per sample -> (value, True when higher is better)
+QUALITY_METRICS = {"score": (lambda p: p["value"], True),
+                   "loop_rate": (lambda p: float(((p["metrics"] or {}).get("loop") or {}).get("looped", False)),
+                                 False)}
+
+
+def quality_deltas(base_predictions, other_predictions):
+    """Per quality test and metric (score, loop rate) the delta of `other` against `base`, samples paired by
+    (test, sample id, epoch), with the same paired t interval and verdict as the speed deltas."""
+    def keyed(predictions):
+        return {(p["test"], p["sample_id"], p["epoch"]): p for p in predictions if p["value"] is not None}
+
+    base, other = keyed(base_predictions), keyed(other_predictions)
+    keys = sorted(base.keys() & other.keys())
+    out = []
+    for test in dict.fromkeys(k[0] for k in keys):
+        for metric, (value, higher_better) in QUALITY_METRICS.items():
+            pairs = [(value(base[k]), value(other[k])) for k in keys if k[0] == test]
+            b, o = statistics.fmean(p[0] for p in pairs), statistics.fmean(p[1] for p in pairs)
+            if len(pairs) < 2:
+                out.append({**_delta(None, metric, b, o, verdict="too few pairs"), "test": test})
+                continue
+            ci = t_interval([p[1] - p[0] for p in pairs])
+            out.append({**_delta(None, metric, b, o, len(pairs), ci, _verdict(*ci, higher_better)), "test": test})
+    return out
+
+
 def _run_value(run, metric):
     if metric == "load_s":
         return run.get("ready_s")
@@ -133,7 +160,7 @@ def compare(store, base_id, other_ids):
     compared and why), notes, provenance (a row per field, with the fields that differ), charts}."""
     runs = {r["id"]: r for r in store.runs(ids=[base_id, *other_ids])}
     base = runs[base_id]
-    base_samples = store.samples(base_id)
+    base_samples, base_predictions = store.samples(base_id), store.predictions(base_id)
     others, apart, notes = [], [], []
     if "nonconforming" in (base.get("flags") or []):
         notes.append(f"the baseline #{base_id} is nonconforming: its prompt-cache requests are left out of the pairs")
@@ -145,7 +172,8 @@ def compare(store, base_id, other_ids):
         if run["ctx"] != base["ctx"]:
             notes.append(f"#{i} ran with context {run['ctx']}, the baseline with {base['ctx']}")
         others.append({"run": run, "label": label(run), "deltas": paired_deltas(base_samples, store.samples(i)),
-                       "run_deltas": run_deltas(base, run)})
+                       "run_deltas": run_deltas(base, run),
+                       "quality": quality_deltas(base_predictions, store.predictions(i))})
     shown = [base, *(o["run"] for o in others)]
     rows = [{"field": f, "values": [provenance(r)[f] for r in shown]} for f in PROVENANCE]
     return {"base": {"run": base, "label": label(base)}, "others": others, "apart": apart, "notes": notes,
@@ -155,8 +183,8 @@ def compare(store, base_id, other_ids):
 
 def charts(store, runs):
     """What the charts draw, per run: tok/s by prompt tokens (p50), memory over time (seconds from the first tick
-    after the baseline) and TTFT percentiles by prompt size."""
-    by_context, memory, ttft = [], [], []
+    after the baseline), TTFT percentiles by prompt size, and the quality score per test."""
+    by_context, memory, ttft, quality = [], [], [], []
     for run in runs:
         name = label(run)
         rungs = [r for r in (run.get("result") or {}).get("rungs") or [] if r.get("prompt_tokens")]
@@ -171,13 +199,15 @@ def charts(store, runs):
         ttft.append({"label": name, "rungs": [
             {"prompt": r["prompt_tokens"], **{k: (r.get("ttft_ms") or {}).get(k) for k in PERCENTILE_KEYS}}
             for r in rungs]})
-    return {"by_context": by_context, "memory": memory, "ttft": ttft}
+        quality.append({"label": name, "tests": {t["test"]: t["score"] for t in (run.get("result") or {}).get(
+            "tests") or []}})
+    return {"by_context": by_context, "memory": memory, "ttft": ttft, "quality": quality}
 
 
 # export
 
-CSV_COLUMNS = ("run", "label", "baseline", "prompt", "metric", "base", "other", "delta", "pct", "ci_low", "ci_high",
-               "pairs", "verdict")
+CSV_COLUMNS = ("run", "label", "baseline", "prompt", "test", "metric", "base", "other", "delta", "pct", "ci_low",
+               "ci_high", "pairs", "verdict")
 
 
 def _csv(columns, rows):
@@ -190,13 +220,15 @@ def _csv(columns, rows):
 
 
 def to_csv(comparison):
-    """The delta table: a row per compared run, prompt size and metric (memory and load as prompt-less rows)."""
+    """The delta table: a row per compared run, prompt size or quality test, and metric (memory and load as rows
+    without either)."""
     base_id = comparison["base"]["run"]["id"]
     rows = [{"run": o["run"]["id"], "label": o["label"], "baseline": base_id, "prompt": d["rung"],
-             "metric": d["metric"], "base": d["base"], "other": d["other"], "delta": d["delta"], "pct": d["pct"],
+             "test": d.get("test"), "metric": d["metric"], "base": d["base"], "other": d["other"],
+             "delta": d["delta"], "pct": d["pct"],
              "ci_low": d["ci"][0] if d["ci"] else None, "ci_high": d["ci"][1] if d["ci"] else None,
              "pairs": d["pairs"], "verdict": d["verdict"]}
-            for o in comparison["others"] for d in (*o["deltas"], *o["run_deltas"])]
+            for o in comparison["others"] for d in (*o["deltas"], *o["run_deltas"], *o["quality"])]
     return _csv(CSV_COLUMNS, rows)
 
 
@@ -205,9 +237,10 @@ def to_json(comparison):
 
 
 def run_json(store, run_id):
-    """A run with its samples and telemetry."""
+    """A run with its samples, quality predictions with their scores, and telemetry."""
     return json.dumps({"run": store.run(run_id), "samples": store.samples(run_id),
-                       "telemetry": store.telemetry(run_id)}, default=str, indent=1)
+                       "predictions": store.predictions(run_id), "telemetry": store.telemetry(run_id)}, default=str,
+                      indent=1)
 
 
 def run_csv(store, run_id):

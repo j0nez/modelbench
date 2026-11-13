@@ -5,6 +5,8 @@ once; `import_log` stores a log saved elsewhere; `reparse` re-reads a run's stor
 
 import subprocess
 import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -75,6 +77,10 @@ def provenance(store, server, model, argv, launch, info=None):
                        "version": server_version(argv)},
             "launch": {"ctx": launch.ctx, "host": launch.host, "port": launch.port, "flags": launch.flags},
             "info": info}
+
+
+class Stopped(RuntimeError):
+    """The memory guard or a cancel stopped a suite run between two requests."""
 
 
 class MemoryGuard(RuntimeError):
@@ -276,3 +282,78 @@ def reparse(store, run_id, family=None):
     store.set_parsed(run_id, parsed)
     store.update_run(run_id, family=family)
     return finalize(store, run_id)
+
+
+@dataclass
+class SuiteRun:
+    """What a suite's measuring step gets: the run's config, its started server and the sampler watching it."""
+    config: dict
+    launch: Launch
+    adapter: object
+    capture: LogCapture
+    sampler: telemetry.Sampler
+    info: dict | None
+
+    def stop_reason(self):
+        """Why the run must end now (the memory guard or a cancel), or None."""
+        return self.sampler.tripped[1] if self.sampler.tripped else None
+
+
+def execute_suite(store, run_id, measure, conclude, probe=None):
+    """Run a queued suite run end to end: telemetry baseline with the server stopped, start, ready, `measure`, stop,
+    provenance, result; its final status. `measure(suite: SuiteRun)` does the suite's requests and returns the flags
+    they earn; `conclude(store, run_id, finished_run)` returns the run's (result, flags). The memory guard
+    (telemetry.Sampler) stops the server from its own thread when RAM or commit reach their limit, which also ends a
+    request in flight. `probe` reads telemetry (default: this machine)."""
+    run = store.run(run_id)
+    config = run["config"]
+    server, model = store.server_by_id(run["server_id"]), store.model_by_id(run["model_id"])
+    argv = argv_of(server["exe"])
+    launch = Launch(Path(model["path"]), run["ctx"], server["host"], config.get("port") or server["port"],
+                    [*server["flags"], *config.get("flags", [])])
+    capture = LogCapture(store.path, run_id, run["family"])
+    adapter = make_adapter(server, argv, launch, capture)
+    store.update_run(run_id, status="running", started_at=time.time(), command=adapter.command())
+    own_probe = probe is None
+    probe = probe or telemetry.Probe()
+    sampler = telemetry.Sampler(store.path, run_id, probe.read, pid=lambda: adapter.pid,
+                                ram_limit_pct=store.setting("ram_limit_pct", 85),
+                                commit_limit_pct=store.setting("commit_limit_pct", 90),
+                                on_trip=lambda status: adapter.kill())
+    status, error, info, interrupted, flags = "failed", None, None, False, set()
+    try:
+        baseline = sampler.baseline(store)
+        store.update_run(run_id, baseline=baseline)
+        sampler.start()
+        adapter.ensure_loaded()
+        store.update_run(run_id, ready_s=adapter.wait_ready(store.setting("ready_timeout_s", 600)))
+        sampler.steady()
+        info = adapter.info()
+        flags = set(measure(SuiteRun(config, launch, adapter, capture, sampler, info)))
+        status = "done"
+    except (Busy, ServerExited, NotReady, Stopped, httpx.HTTPError, ValueError, OSError) as exc:
+        error = str(exc) or type(exc).__name__
+    except KeyboardInterrupt:
+        status, error, interrupted = "interrupted", "stopped by the owner", True
+    except BaseException as exc:  # a bug or a SystemExit: the run still says why it failed, and it still raises
+        error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        sampler.stopping()
+        code = adapter.stop()
+        sampler.stop()
+        capture.close()
+        if sampler.tripped:  # whatever the request in flight raised, the guard or the cancel is the reason
+            status, error = sampler.tripped
+        prov = provenance(store, server, model, argv, launch, info)
+        prov["gpu"] = probe.facts() if hasattr(probe, "facts") else None
+        if own_probe:
+            probe.close()
+        store.finish_run(run_id, status, exit_code=code, error=error, provenance=prov)
+        finished = finalize(store, run_id)
+        result, more = conclude(store, run_id, finished)
+        flags |= set(more)
+        store.update_run(run_id, result=result, flags=[*finished["flags"], *sorted(flags - set(finished["flags"]))])
+    if interrupted:
+        raise KeyboardInterrupt
+    return status

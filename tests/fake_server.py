@@ -8,7 +8,9 @@ It takes the real servers' arguments (--port, --host; the rest are ignored) and 
 /api/info (state loading, then ready). A chat request answers whole, or streamed when it asks: a role-only chunk at
 once, the first token after --ttft-ms, every further one --itl-ms later, `max_tokens` of them (the first --reasoning
 as reasoning_content); llama mode ends with a `timings` block, bmoe mode logs a `bmoe: answer:` line. Prompt tokens are
-the words of the messages. --version prints a version line and exits.
+the words of the messages. A whole answer to a request with `tools` calls the first tool with `{}` (arguments as a
+JSON string, as llama.cpp sends them), and answers in text once the last message is a tool result. --version prints a
+version line and exits.
 """
 
 import argparse
@@ -62,7 +64,8 @@ def main():
             if self.path == "/health":
                 self.reply(200, {"status": "ok"}) if loaded.is_set() else self.reply(503, {"message": "Loading model"})
             elif self.path == "/props":
-                self.reply(200, {"model_path": args.model, "total_slots": 1, "build_info": "b12248-3837bf0bc"})
+                self.reply(200, {"model_path": args.model, "total_slots": 1, "build_info": "b12248-3837bf0bc",
+                                 "chat_template_caps": {"supports_tools": True, "supports_tool_calls": True}})
             elif self.path == "/api/info":
                 self.reply(200, {"state": "ready" if loaded.is_set() else "loading", "calibrating": False,
                                  "model": {"path": args.model} if loaded.is_set() else None})
@@ -83,9 +86,18 @@ def main():
                     "second)")
                 log("       eval time =      20.00 ms /     2 tokens (   10.00 ms per token,   100.00 tokens per "
                     "second)")
-                self.reply(200, {"choices": [{"message": {"role": "assistant", "content": "ok"},
-                                              "finish_reason": "stop"}],
-                                 "usage": {"prompt_tokens": 5, "completion_tokens": 2}, "echo": body})
+                message, finish = {"role": "assistant", "content": "ok"}, "stop"
+                if body.get("tools") and body["messages"][-1]["role"] != "tool":
+                    name = body["tools"][0]["function"]["name"]
+                    message = {"role": "assistant", "content": None, "tool_calls": [
+                        {"id": f"call_{len(requests)}", "type": "function",
+                         "function": {"name": name, "arguments": "{}"}}]}
+                    finish = "tool_calls"
+                self.reply(200, {"id": f"chatcmpl-{len(requests)}", "object": "chat.completion",
+                                 "created": int(time.time()), "model": "fake",
+                                 "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                                 "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+                                 "echo": body})
 
         def send(self, chunk):
             self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")

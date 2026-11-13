@@ -21,9 +21,6 @@ from pathlib import Path
 import httpx
 
 from . import runs, telemetry
-from .adapters import Launch, NotReady, ServerExited, argv_of
-from .capture import LogCapture
-from .procs import Busy
 
 PERCENTILES = (50, 90, 95, 99)
 MIN_DECODE = 256  # shorter decodes on bmoe measure its expert cache warming up
@@ -34,8 +31,7 @@ PIECES = re.findall(r"\S+\s*", (Path(__file__).with_name("shakespeare.txt")).rea
 INSTRUCTION = "\n\nContinue the text above in the same style."
 
 
-class Stopped(RuntimeError):
-    """The memory guard or a cancel stopped the run between two requests."""
+Stopped = runs.Stopped
 
 
 SAMPLER_KEYS = {"temperature", "top_p", "seed", "repeat_penalty", "dry_multiplier", "frequency_penalty",
@@ -54,7 +50,12 @@ def check_config(config):
     for key in ("repetitions", "output_tokens"):
         if not _whole(config.get(key)) or config[key] < 1:
             raise ValueError(f"{key}: a whole number, 1 or more")
-    sampler = config.get("sampler") or {}
+    check_sampler(config.get("sampler") or {})
+    return {**config, "ladder": sorted(ladder)}
+
+
+def check_sampler(sampler):
+    """ValueError naming the first bad sampler setting: an unknown key, a seed that isn't whole, a negative value."""
     for key, value in sampler.items():
         if key not in SAMPLER_KEYS:
             raise ValueError(f"sampler: unknown setting {key!r}")
@@ -62,7 +63,6 @@ def check_config(config):
             raise ValueError("seed: a whole number")
         if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
             raise ValueError(f"{key}: a number, 0 or more")
-    return {**config, "ladder": sorted(ladder)}
 
 
 def corpus(words):
@@ -315,58 +315,16 @@ def summarize(samples, rows, baseline):
             "memory": telemetry.peaks(rows, baseline), "spill": evidence if spilled else None}
 
 
+def conclude(store, run_id, finished):
+    """The speed result of a finished run and the flags it earns."""
+    result = summarize(store.samples(run_id), store.telemetry(run_id), finished["baseline"])
+    flags = ({"spill"} if result["spill"] else set()) | ({"nonconforming"} if result["nonconforming"] else set())
+    return result, flags
+
+
 def execute(store, run_id, probe=None):
     """Run a queued speed-suite run: its final status. `probe` reads telemetry (default: this machine)."""
-    run = store.run(run_id)
-    config = run["config"]
-    server, model = store.server_by_id(run["server_id"]), store.model_by_id(run["model_id"])
-    argv = argv_of(server["exe"])
-    launch = Launch(Path(model["path"]), run["ctx"], server["host"], config.get("port") or server["port"],
-                    [*server["flags"], *config.get("flags", [])])
-    capture = LogCapture(store.path, run_id, run["family"])
-    adapter = runs.make_adapter(server, argv, launch, capture)
-    store.update_run(run_id, status="running", started_at=time.time(), command=adapter.command())
-    own_probe = probe is None
-    probe = probe or telemetry.Probe()
-    sampler = telemetry.Sampler(store.path, run_id, probe.read, pid=lambda: adapter.pid,
-                                ram_limit_pct=store.setting("ram_limit_pct", 85),
-                                commit_limit_pct=store.setting("commit_limit_pct", 90),
-                                on_trip=lambda status: adapter.kill())
-    status, error, info, interrupted, flags = "failed", None, None, False, set()
-    try:
-        baseline = sampler.baseline(store)
-        store.update_run(run_id, baseline=baseline)
-        sampler.start()
-        adapter.ensure_loaded()
-        store.update_run(run_id, ready_s=adapter.wait_ready(store.setting("ready_timeout_s", 600)))
-        sampler.steady()
-        info = adapter.info()
-        flags = run_ladder(store, run_id, adapter, capture, config, launch.ctx, sampler)
-        status = "done"
-    except (Busy, ServerExited, NotReady, Stopped, httpx.HTTPError, ValueError, OSError) as exc:
-        error = str(exc) or type(exc).__name__
-    except KeyboardInterrupt:
-        status, error, interrupted = "interrupted", "stopped by the owner", True
-    except BaseException as exc:  # a bug or a SystemExit: the run still says why it failed, and it still raises
-        error = f"{type(exc).__name__}: {exc}"
-        raise
-    finally:
-        sampler.stopping()
-        code = adapter.stop()
-        sampler.stop()
-        capture.close()
-        if sampler.tripped:  # whatever the request in flight raised, the guard or the cancel is the reason
-            status, error = sampler.tripped
-        provenance = runs.provenance(store, server, model, argv, launch, info)
-        provenance["gpu"] = probe.facts() if hasattr(probe, "facts") else None
-        if own_probe:
-            probe.close()
-        store.finish_run(run_id, status, exit_code=code, error=error, provenance=provenance)
-        finished = runs.finalize(store, run_id)
-        result = summarize(store.samples(run_id), store.telemetry(run_id), finished["baseline"])
-        flags |= {"spill"} if result["spill"] else set()
-        flags |= {"nonconforming"} if result["nonconforming"] else set()
-        store.update_run(run_id, result=result, flags=[*finished["flags"], *sorted(flags - set(finished["flags"]))])
-    if interrupted:
-        raise KeyboardInterrupt
-    return status
+    def measure(suite):
+        return run_ladder(store, run_id, suite.adapter, suite.capture, suite.config, suite.launch.ctx, suite.sampler)
+
+    return runs.execute_suite(store, run_id, measure, conclude, probe)

@@ -4,4 +4,4 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 # the app's database, run logs and exports (MODELBENCH_HOME defaults here)
-data/
+/data/

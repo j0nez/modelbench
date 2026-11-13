@@ -51,3 +51,21 @@ def test_memory_status_against_the_limits():
     assert status["commit"] == {"pct": 60.0, "limit": 90, "level": "ok", "gib": 19.2, "limit_gib": 32.0}
     assert views.memory_status({"ram_pct": 86.0}, 85, 90)["ram"]["level"] == "over"
     assert views.memory_status({}, 85, 90)["ram"]["pct"] is None
+
+
+def test_a_quality_run_gives_a_row_per_test_with_its_model_and_server():
+    from modelbench import views
+    run = {"id": 7, "started_at": 0, "kind": "suite", "suite": "quality", "status": "done", "model": "9b",
+           "server": "llama-server", "provenance": {"server": {"version": "b12248"}}, "flags": [],
+           "result": {"score": 0.625, "tests": [
+               {"test": "bfcl.simple", "n": 4, "score": 0.75, "passed": 3, "errors": 0, "loop_rate": 0.0,
+                "text_loop_rate": 0.25, "terminations": {}, "turns": None, "output_tokens": 40, "time_s": 1.234},
+               {"test": "agentdojo.banking", "n": 4, "score": 0.5, "passed": 2, "errors": 1, "loop_rate": 0.5,
+                "text_loop_rate": 0.0, "terminations": {"done": 3, "max_steps": 1}, "turns": 6.5,
+                "output_tokens": 300, "time_s": 20.0}]}}
+    assert views.result_row(run)["quality"] == 0.625 and views.result_row(run)["tests"] == 2
+    rows = views.quality_rows(run)
+    assert [(r["test"], r["model"], r["server"], r["build"], r["score"]) for r in rows] == [
+        ("bfcl.simple", "9b", "llama-server", "b12248", 0.75),
+        ("agentdojo.banking", "9b", "llama-server", "b12248", 0.5)]
+    assert rows[1]["ends"] == "done 3, max_steps 1"

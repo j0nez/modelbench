@@ -115,6 +115,7 @@ def test_migration_3_renames_the_early_samples_column(tmp_path):
     with Store(tmp_path / "m.db") as s:
         s.db.execute("ALTER TABLE samples RENAME COLUMN server_timings TO server")
         s.db.execute("ALTER TABLE runs DROP COLUMN queue_pos")
+        s.db.executescript("DROP TABLE scores; DROP TABLE predictions;")  # migration 5's
         s.db.execute("PRAGMA user_version = 2")
     with Store(tmp_path / "m.db") as s:
         columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]
@@ -183,3 +184,21 @@ def test_log_search_covers_parsed_fields_and_telemetry_tails(store):
     assert [line["seq"] for line in store.lines(run_id, grep="READY")] == [1]
     store.add_telemetry(run_id, [{"seq": i, "t": i, "t_rel": i, "phase": "steady", "ram_pct": 50} for i in range(3)])
     assert [r["seq"] for r in store.telemetry(run_id, after=0)] == [1, 2]
+
+
+def test_quality_suites_and_predictions_with_scores_apart(store):
+    store.add_suite("speed", "speed", {"ladder": [512]})
+    store.add_suite("quality", "quality", {"tests": ["bfcl.simple"]})
+    assert store.suite("speed")["config"] == {"ladder": [512]}  # kept through the suites rebuild
+    run_id = store.new_run("suite", suite="quality")
+    score = {"value": 1.0, "passed": True, "explanation": "ok", "metrics": {"loop": {"looped": False}}, "scorer": "v"}
+    store.add_predictions(run_id, [{"test": "bfcl.simple", "sample_id": "simple_python_0", "epoch": 1,
+                                    "target": {"kind": "ast"}, "prediction": {"calls": []}, "input_tokens": 10,
+                                    "output_tokens": 5, "time_s": 0.5, "error": None, "score": score}])
+    [row] = store.predictions(run_id)
+    assert row["prediction"] == {"calls": []} and row["passed"] == 1 and row["metrics"]["loop"]["looped"] is False
+    store.set_scores(run_id, [(0, {**score, "value": 0.0, "passed": False})])
+    [row] = store.predictions(run_id)
+    assert row["value"] == 0.0 and row["prediction"] == {"calls": []}
+    store.delete_run(run_id)
+    assert store.predictions(run_id) == []

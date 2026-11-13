@@ -12,6 +12,9 @@ from nicegui import run, ui
 
 from . import app, compare, config, speed, views, worker
 from .procs import Busy, running_model_servers
+from .quality import datasets as quality_tests
+from .quality import suite as quality_suite
+from .quality import viewer
 from .runs import ADAPTERS, RunError, Session
 
 REFRESH = 1.0  # seconds between two looks at a running run
@@ -25,6 +28,7 @@ SETTINGS = {
     "commit_limit_pct": "abort a run when commit reaches this % of the commit limit (RAM + page file)",
     "ready_timeout_s": "seconds a server may take from start to ready",
     "ui_port": "this app's port (not 8080/8081, 8765 or 9931); takes effect at the next start",
+    "inspect_view_port": "inspect view's port, where a quality run's page opens its logs",
     "brain_models_json": "the brain's model profiles, for Import",
     "hwinfo_pattern": "HWiNFO's CSV logs, newest first (read-only)",
 }
@@ -101,24 +105,54 @@ RESULT_COLUMNS = [
     ("model", "Model", 170), ("quant", "Quant", 80), ("server", "Server", 120), ("backend", "Backend", 85),
     ("ctx", "Ctx", 75), ("prompts", "Prompt tokens", 140), ("decode_tps", "Decode tok/s p50", 150),
     ("decode_first", "Decode (1st)", 105), ("prefill_tps", "Prefill tok/s p50", 150), ("ttft_ms", "TTFT ms p50", 140),
-    ("load_s", "Load s", 75), ("ram_pct", "RAM peak %", 100), ("ram_net_gib", "RAM +GiB", 90),
+    ("quality", "Quality score", 115), ("load_s", "Load s", 75), ("ram_pct", "RAM peak %", 100),
+    ("ram_net_gib", "RAM +GiB", 90),
     ("commit_pct", "Commit peak %", 115), ("commit_net_gib", "Commit +GiB", 105), ("vram_gib", "VRAM peak GiB", 115),
     ("spill", "Spill", 65), ("flags", "Run flags", 160), ("launch", "Launch flags", 260), ("build", "Build", 200),
     ("driver", "Driver", 80), ("sha256", "SHA-256", 90), ("error", "Error", 260),
 ]
 
 
+QUALITY_COLUMNS = [
+    ("id", "Run", 70), ("started", "Started", 130), ("test", "Test", 190), ("model", "Model", 170),
+    ("quant", "Quant", 80), ("server", "Server", 120), ("backend", "Backend", 85), ("ctx", "Ctx", 75),
+    ("n", "Samples", 85), ("score", "Score", 80), ("passed", "Passed", 80), ("errors", "Errors", 75),
+    ("loop_rate", "Loop rate", 90), ("text_loop_rate", "Text loop rate", 120), ("turns", "Turns", 75),
+    ("ends", "Ended by", 170), ("output_tokens", "Output tokens", 115), ("time_s", "s per sample", 105),
+    ("status", "Status", 90), ("flags", "Run flags", 160), ("launch", "Launch flags", 260), ("build", "Build", 200),
+    ("sha256", "SHA-256", 90),
+]
+
+
+def _grid_columns(columns):
+    return [{"field": f, "headerName": h, "width": w, "sortable": True, "filter": True, "resizable": True}
+            for f, h, w in columns]
+
+
+def _rows(runs):
+    """(a row per run, a row per quality test of each run)."""
+    return [views.result_row(r) for r in runs], [row for r in runs for row in views.quality_rows(r)]
+
+
 def results_page():
     ui.label("Results").classes("text-xl")
     with app.store() as s:
-        rows = [views.result_row(r) for r in s.runs(limit=1000)]
+        rows, test_rows = _rows(s.runs(limit=1000))
     search = ui.input("search").props("clearable dense").classes("w-80")
-    grid = ui.aggrid({
-        "columnDefs": [{"field": f, "headerName": h, "width": w, "sortable": True, "filter": True, "resizable": True}
-                       for f, h, w in RESULT_COLUMNS],
-        "rowData": rows, "rowSelection": {"mode": "multiRow", "enableClickSelection": False},
-    }).classes("w-full").style("height: 75vh")
-    search.on_value_change(lambda e: grid.run_grid_method("setGridOption", "quickFilterText", e.value or ""))
+    with ui.tabs() as tabs:
+        runs_tab, tests_tab = ui.tab("Runs"), ui.tab("Quality per test")
+    with ui.tab_panels(tabs, value=runs_tab).classes("w-full"):
+        with ui.tab_panel(runs_tab):
+            grid = ui.aggrid({
+                "columnDefs": _grid_columns(RESULT_COLUMNS),
+                "rowData": rows, "rowSelection": {"mode": "multiRow", "enableClickSelection": False},
+            }).classes("w-full").style("height: 70vh")
+        with ui.tab_panel(tests_tab):
+            tests_grid = ui.aggrid({"columnDefs": _grid_columns(QUALITY_COLUMNS), "rowData": test_rows}).classes(
+                "w-full").style("height: 70vh")
+            tests_grid.on("cellClicked", lambda e: ui.navigate.to(f"/run/{e.args['data']['id']}"))
+    search.on_value_change(lambda e: [g.run_grid_method("setGridOption", "quickFilterText", e.value or "")
+                                      for g in (grid, tests_grid)])
     grid.on("cellClicked", lambda e: e.args.get("colId") == SELECTION_COLUMN
             or ui.navigate.to(f"/run/{e.args['data']['id']}"))
 
@@ -133,8 +167,9 @@ def results_page():
 
     def refresh():  # runs finish and new ones start while the page is open
         with app.store() as s:
-            grid.options["rowData"] = [views.result_row(r) for r in s.runs(limit=1000)]
+            grid.options["rowData"], tests_grid.options["rowData"] = _rows(s.runs(limit=1000))
         grid.update()
+        tests_grid.update()
 
     ui.timer(5.0, refresh)
     ui.label("Click a run for its detail and full log.").classes("text-sm text-gray-500")
@@ -203,6 +238,7 @@ def run_page(run_id: str):
         for metric, c in ((r["result"] or {}).get("timing_check") or {}).items():
             ui.label(f"check {metric}: client {c['client']}, server {c['server']} ({c['diff_pct']:+} %)").classes(
                 "text-sm")
+        _quality_detail(r)
 
     header()
     with ui.row().classes("items-center gap-2"):
@@ -291,6 +327,37 @@ def run_page(run_id: str):
     timer = ui.timer(REFRESH, poll, immediate=True)
 
 
+def _quality_detail(r):
+    """A quality run's tests, and a button per .eval log that opens it in inspect view."""
+    result = r["result"] or {}
+    tests = views.quality_rows(r)
+    if tests:
+        ui.label(f"Quality: score {result.get('score')} over {result.get('n')} samples").classes("text-lg mt-2")
+        shown = ("test", "n", "score", "passed", "errors", "loop_rate", "text_loop_rate", "turns", "ends",
+                 "output_tokens", "time_s")
+        ui.table(columns=[{"name": f, "label": h, "field": f, "align": "left"} for f, h, _ in QUALITY_COLUMNS
+                          if f in shown], rows=tests).props("dense flat")
+    logs = result.get("logs") or []
+    if logs:
+        with ui.row().classes("items-center gap-2"):
+            ui.label("inspect view (conversation, tool calls and score per sample):").classes("text-sm")
+            names = (r["config"] or {}).get("tests") or []
+            for i, log in enumerate(logs):
+                ui.button(names[i] if i < len(names) else log, on_click=lambda log=log: _open_inspect(log)).props(
+                    "dense flat no-caps").mark(f"inspect-{i}")
+
+
+async def _open_inspect(log):
+    with app.store() as s:
+        port = s.setting("inspect_view_port", viewer.DEFAULT_PORT)
+    try:
+        await run.io_bound(viewer.ensure, port)
+    except RuntimeError as exc:
+        _notify_error(exc)
+        return
+    ui.navigate.to(viewer.url(port, log), new_tab=True)
+
+
 def _log_row(line):
     fields = line["fields"]
     return {"t_rel": round(line["t_rel"], 3), "stream": line["stream"], "kind": line["kind"] or "",
@@ -327,8 +394,19 @@ def _delta_row(name, d):
             "pairs": d["pairs"], "verdict": d["verdict"]}
 
 
-def _delta_table(rows):
-    table = ui.table(columns=[{"name": c, "label": c, "field": c, "align": "left"} for c in DELTA_COLUMNS],
+QUALITY_DELTA_COLUMNS = ("run", "test", "metric", "baseline", "this run", "delta", "95 % interval", "pairs",
+                         "verdict")
+
+
+def _quality_delta_row(name, d):
+    return {"run": name, "test": d["test"], "metric": d["metric"], "baseline": _num(d["base"], 3),
+            "this run": _num(d["other"], 3), "delta": _num(d["delta"], 3),
+            "95 % interval": f"{d['ci'][0]:+.3f} .. {d['ci'][1]:+.3f}" if d["ci"] else "-", "pairs": d["pairs"],
+            "verdict": d["verdict"]}
+
+
+def _delta_table(rows, columns=DELTA_COLUMNS):
+    table = ui.table(columns=[{"name": c, "label": c, "field": c, "align": "left"} for c in columns],
                      rows=rows).props("dense flat").classes("w-full")
     colours = ", ".join(f"{k}: '{v}'" for k, v in VERDICT_COLOURS.items())
     table.add_slot("body-cell-verdict", f"""<q-td :props="props">
@@ -359,7 +437,8 @@ def compare_page(ids: str = ""):
     dropped = chosen[MAX_OTHERS + 1:]
     chosen = chosen[:MAX_OTHERS + 1]
     with app.store() as s:
-        candidates = {r["id"]: compare.label(r) for r in s.runs(limit=1000) if (r["result"] or {}).get("rungs")}
+        candidates = {r["id"]: compare.label(r) for r in s.runs(limit=1000)
+                      if (r["result"] or {}).get("rungs") or (r["result"] or {}).get("tests")}
         known = {r["id"] for r in s.runs(ids=chosen)} if chosen else set()
     ui.label("Compare").classes("text-xl")
     with ui.row().classes("items-end gap-4"):
@@ -439,7 +518,18 @@ def compare_page(ids: str = ""):
             ui.label("Peaks and load time (one value per run: no interval)").classes("text-lg mt-4")
             _delta_table([_delta_row(o["label"], d) for o in result["others"] for d in o["run_deltas"]])
         with ui.tab_panel(quality):
-            ui.label("No quality scores yet: ticket 05 adds them.").classes("text-gray-500")
+            scores = result["charts"]["quality"]
+            tests = list(dict.fromkeys(t for q in scores for t in q["tests"]))
+            if not tests:
+                ui.label("None of these runs has quality scores: queue a quality suite run.").classes("text-gray-500")
+            else:
+                _overlay("Score per test", "", "score", [
+                    {"name": q["label"], "type": "bar", "data": [q["tests"].get(t) for t in tests]} for q in scores],
+                    x_type="category", categories=tests)
+                ui.label("Deltas against the baseline: samples paired by (test, sample, epoch); a delta whose "
+                         "interval holds 0 is no difference").classes("text-lg mt-4")
+                _delta_table([_quality_delta_row(o["label"], d) for o in result["others"] for d in o["quality"]],
+                             QUALITY_DELTA_COLUMNS)
 
 
 # the queue
@@ -461,6 +551,7 @@ def queue_page():
             ladder = ui.input("ladder (default: the suite's)", placeholder="512, 4096, 12288").classes("w-56")
             reps = ui.number("repetitions", format="%d").classes("w-28")
             out = ui.number("output tokens", format="%d").classes("w-32")
+            limit = ui.number("quality: samples per test", format="%d").classes("w-44")
         flags = ui.input("extra server flags for this run", placeholder="--n-cpu-moe 30").classes("w-full")
 
         def add():
@@ -470,7 +561,7 @@ def queue_page():
                         s, suite.value, server.value, model.value, ctx=_int(ctx.value),
                         flags=views.parse_flags(flags.value or ""),
                         ladder=[int(x) for x in ladder.value.replace(",", " ").split()] if ladder.value else None,
-                        repetitions=_int(reps.value), output_tokens=_int(out.value))
+                        repetitions=_int(reps.value), output_tokens=_int(out.value), limit=_int(limit.value))
             except (RunError, ValueError) as exc:
                 _notify_error(exc)
                 return
@@ -500,7 +591,9 @@ def queue_page():
             with ui.row().classes("items-center gap-2"):
                 ui.label(f"{place + 1}.")
                 ui.link(f"run {run_id}", f"/run/{run_id}")
-                ui.label(f"queued: {r['suite']} {r['model']} on {r['server']}, ladder {r['config'].get('ladder')}"
+                what = (f"{len(r['config']['tests'])} tests, {r['config'].get('limit')} samples each"
+                        if r["config"].get("tests") else f"ladder {r['config'].get('ladder')}")
+                ui.label(f"queued: {r['suite']} {r['model']} on {r['server']}, {what}"
                          + (f", flags {views.flags_text(r['config']['flags'])}" if r["config"].get("flags") else ""))
                 ui.button(icon="arrow_upward", on_click=lambda i=run_id: _move(i, -1)).props("flat dense")
                 ui.button(icon="arrow_downward", on_click=lambda i=run_id: _move(i, 1)).props("flat dense")
@@ -813,39 +906,84 @@ def suites_page():
     with app.store() as s:
         suites = s.suites()
     for suite in suites:
-        cfg = suite["config"]
-        sampler = cfg.get("sampler") or {}
-        name = suite["name"]
         with ui.card().classes("w-full"):
-            ui.label(f"{name} ({suite['kind']})").classes("font-bold")
-            with ui.row().classes("items-end gap-4"):
-                ladder = ui.input("ladder: prompt tokens", value=", ".join(str(n) for n in cfg.get("ladder", []))
-                                  ).classes("w-64").mark(f"{name}-ladder")
-                reps = ui.input("repetitions", value=str(cfg.get("repetitions", ""))).classes("w-28").mark(
-                    f"{name}-repetitions")
-                out = ui.input("output tokens (256+)", value=str(cfg.get("output_tokens", ""))).classes(
-                    "w-40").mark(f"{name}-output")
-                warm = ui.checkbox("warmup per prompt size", value=cfg.get("warmup", True))
-            ui.label("sampler, the same on every server").classes("text-sm mt-2")
-            with ui.row().classes("gap-4"):
-                knobs = {key: ui.input(key, value=str(sampler.get(key, ""))).classes("w-36").mark(f"{name}-{key}")
-                         for key in sorted(speed.SAMPLER_KEYS)}
+            ui.label(f"{suite['name']} ({suite['kind']})").classes("font-bold")
+            (_quality_suite_card if suite["kind"] == "quality" else _speed_suite_card)(suite)
 
-            def save(name=name, cfg=cfg, ladder=ladder, reps=reps, out=out, warm=warm, knobs=knobs):
-                try:
-                    new = {**cfg, "ladder": [int(x) for x in ladder.value.replace(",", " ").split()],
-                           "repetitions": int(reps.value), "output_tokens": int(out.value), "warmup": warm.value,
-                           "sampler": {k: _number(k, w.value) for k, w in knobs.items() if str(w.value).strip()}}
-                    new = speed.check_config(new)
-                except ValueError as exc:
-                    _notify_error(f"not saved: {exc}")
-                    return
-                with app.store() as s:
-                    s.update_suite(name, new)
-                ui.notify(f"{name} saved" + ("; under 256 output tokens a run is flagged short-decode"
-                                             if new["output_tokens"] < speed.MIN_DECODE else ""))
 
-            ui.button("Save", on_click=save).mark(f"{name}-save")
+def _sampler_inputs(name, sampler):
+    ui.label("sampler, the same on every server").classes("text-sm mt-2")
+    with ui.row().classes("gap-4"):
+        return {key: ui.input(key, value=str(sampler.get(key, ""))).classes("w-36").mark(f"{name}-{key}")
+                for key in sorted(speed.SAMPLER_KEYS)}
+
+
+def _sampler_values(knobs):
+    return {k: _number(k, w.value) for k, w in knobs.items() if str(w.value).strip()}
+
+
+def _save_suite(name, new, check, note=""):
+    try:
+        new = check(new)
+    except ValueError as exc:
+        _notify_error(f"not saved: {exc}")
+        return
+    with app.store() as s:
+        s.update_suite(name, new)
+    ui.notify(f"{name} saved" + note)
+
+
+def _speed_suite_card(suite):
+    cfg, name = suite["config"], suite["name"]
+    with ui.row().classes("items-end gap-4"):
+        ladder = ui.input("ladder: prompt tokens", value=", ".join(str(n) for n in cfg.get("ladder", []))
+                          ).classes("w-64").mark(f"{name}-ladder")
+        reps = ui.input("repetitions", value=str(cfg.get("repetitions", ""))).classes("w-28").mark(
+            f"{name}-repetitions")
+        out = ui.input("output tokens (256+)", value=str(cfg.get("output_tokens", ""))).classes(
+            "w-40").mark(f"{name}-output")
+        warm = ui.checkbox("warmup per prompt size", value=cfg.get("warmup", True))
+    knobs = _sampler_inputs(name, cfg.get("sampler") or {})
+
+    def save():
+        try:
+            new = {**cfg, "ladder": [int(x) for x in ladder.value.replace(",", " ").split()],
+                   "repetitions": int(reps.value), "output_tokens": int(out.value), "warmup": warm.value,
+                   "sampler": _sampler_values(knobs)}
+        except ValueError as exc:
+            _notify_error(f"not saved: {exc}")
+            return
+        _save_suite(name, new, speed.check_config, "; under 256 output tokens a run is flagged short-decode"
+                    if new["output_tokens"] < speed.MIN_DECODE else "")
+
+    ui.button("Save", on_click=save).mark(f"{name}-save")
+
+
+QUALITY_NUMBERS = {"limit": "samples per test", "max_tokens": "tokens per reply", "max_steps": "agent: model turns",
+                   "max_errors": "agent: failed tool calls", "sample_time_limit_s": "agent: seconds per sample"}
+
+
+def _quality_suite_card(suite):
+    cfg, name = suite["config"], suite["name"]
+    tests = ui.select(quality_tests.tests(), label="tests (.text: calls as JSON in the answer; .distract: 3 similar "
+                      "tools added)", multiple=True, value=cfg.get("tests", [])).props("use-chips").classes(
+        "w-full").mark(f"{name}-tests")
+    with ui.row().classes("items-end gap-4"):
+        numbers = {key: ui.input(label, value=str(cfg.get(key, quality_suite.DEFAULTS[key]))).classes("w-40").mark(
+            f"{name}-{key}") for key, label in QUALITY_NUMBERS.items()}
+        logprobs = ui.checkbox("logprobs (entropy)", value=cfg.get("logprobs", False))
+    knobs = _sampler_inputs(name, cfg.get("sampler") or {})
+
+    def save():
+        try:
+            new = {**cfg, "tests": list(tests.value or []), "logprobs": logprobs.value,
+                   **{k: int(w.value) for k, w in numbers.items()}, "sampler": _sampler_values(knobs)}
+        except ValueError as exc:
+            _notify_error(f"not saved: {exc}")
+            return
+        _save_suite(name, new, quality_suite.check_config)
+
+    ui.button("Save", on_click=save).mark(f"{name}-save")
 
 
 def _number(key, text):

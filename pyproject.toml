@@ -21,6 +21,15 @@ dependencies = [
     # nicegui: the UI, on FastAPI in the same process as the JSON API (it brings FastAPI and uvicorn): AG Grid for
     # the results and log tables, ECharts for the live telemetry, page updates over its websocket
     "nicegui>=4.0.0",
+    # inspect-ai: the quality suite's substrate (ticket 05): tasks, solvers and scorers run against the started
+    # server's base URL, a per-sample .eval log (messages, tool calls, score, tokens, timing), and inspect view, the
+    # viewer the run page opens those logs in
+    "inspect-ai>=0.3.289",
+    # openai: the client inspect's OpenAI-compatible provider talks to llama-server through
+    "openai>=3.50.0",
+    # agentdojo: four pure-Python tool suites (banking, slack, travel, workspace) with their environments and
+    # utility checks, the agent-loop tests' sandboxes; its pipeline and its LLM clients go unused
+    "agentdojo>=0.1.35",
 ]
 
 [project.scripts]

@@ -120,3 +120,52 @@ def test_the_app_shuts_down_cleanly(store, tmp_path):
             await user.should_see("Results")
 
     asyncio.run(serve_and_stop())
+
+
+def _quality_run(store, scores):
+    model, server = store.model("qwen-moe")["id"], store.server("fake")["id"]
+    tests = [{"test": "bfcl.simple", "n": len(scores), "score": sum(scores) / len(scores), "passed": sum(scores),
+              "errors": 0, "loop_rate": 0.0, "text_loop_rate": 0.0, "terminations": {}, "turns": None,
+              "output_tokens": 30, "time_s": 0.4}]
+    run_id = store.new_run("suite", status="done", suite="quality", model_id=model, server_id=server, ctx=16384,
+                           config={"tests": ["bfcl.simple"], "limit": len(scores)},
+                           result={"tests": tests, "score": tests[0]["score"], "n": len(scores),
+                                   "logs": ["run-1/x_bfcl-simple.eval"]})
+    store.add_predictions(run_id, [
+        {"test": "bfcl.simple", "sample_id": f"s{i}", "epoch": 1, "target": {"kind": "ast"}, "prediction": {},
+         "input_tokens": 1, "output_tokens": 1, "time_s": 0.1, "error": None,
+         "score": {"value": float(v), "passed": bool(v), "explanation": "", "metrics": {}, "scorer": "t"}}
+        for i, v in enumerate(scores)])
+    return run_id
+
+
+async def test_quality_runs_show_per_test_on_results_run_and_compare_pages(seeded, monkeypatch):
+    store, _ = seeded
+    base, other = _quality_run(store, [0, 0, 0, 1]), _quality_run(store, [1, 1, 1, 1])
+    opened = []
+    monkeypatch.setattr(ui.viewer, "ensure", lambda port: opened.append(port))
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/")
+        await user.should_see("Quality per test")
+        await user.open(f"/run/{other}")
+        await user.should_see("Quality: score 1.0 over 4 samples")
+        user.find(marker="inspect-0").click()
+        await user.open(f"/compare/{base},{other}")
+        await user.should_see("Quality")
+        rows = [row for table in user.find(nicegui_ui.table).elements for row in table.rows]
+        score = next(row for row in rows if row.get("test") == "bfcl.simple" and row["metric"] == "score")
+        assert (score["baseline"], score["this run"], score["pairs"]) == (0.25, 1.0, 4)
+    assert opened == [7575]
+
+
+async def test_the_quality_suite_is_edited_with_its_own_fields(seeded):
+    store, _ = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/suites")
+        user.find(marker="quality-limit").clear().type("5")
+        user.find(marker="quality-save").click()
+        await user.should_see("quality saved")
+        user.find(marker="quality-limit").clear().type("0")
+        user.find(marker="quality-save").click()
+        await user.should_see("not saved")
+    assert store.suite("quality")["config"]["limit"] == 5

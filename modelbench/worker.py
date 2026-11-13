@@ -12,9 +12,11 @@ import time
 import psutil
 
 from . import runs, speed
+from .quality import suite as quality
 from .runs import RunError
 
-EXECUTORS = {"speed": speed.execute}
+EXECUTORS = {"speed": speed.execute, "quality": quality.execute}
+REQUIRED = {"speed": ("ladder", "output_tokens", "repetitions"), "quality": ("tests",)}  # config keys a run needs
 CANCELLABLE = ("queued", "running")
 
 
@@ -60,7 +62,8 @@ def recover(store):
 
 
 def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, flags=(), **overrides):
-    """Queue a suite run: its id. `overrides` replace the suite's config keys (ladder, repetitions, ...)."""
+    """Queue a suite run: its id. `overrides` replace the suite's config keys (ladder, repetitions, tests, limit,
+    ...)."""
     suite = store.suite(suite_name)
     if suite is None:
         raise RunError(f"no suite {suite_name!r}; `modelbench suites` lists them")
@@ -70,9 +73,14 @@ def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, fla
         config["flags"] = list(flags)
     if port:
         config["port"] = port
-    for key in ("ladder", "output_tokens", "repetitions"):
+    for key in REQUIRED[suite["kind"]]:
         if key not in config:
             raise RunError(f"suite {suite_name!r} has no {key}")
+    if suite["kind"] == "quality":
+        try:
+            config = quality.check_config(config)
+        except ValueError as exc:
+            raise RunError(f"suite {suite_name!r}: {exc}") from exc
     return store.new_run("suite", status="queued", suite=suite_name, config=config, model_id=model["id"],
                          server_id=server["id"], family=runs.FAMILIES[server["kind"]],
                          ctx=ctx or model["ctx"] or runs.DEFAULT_CTX, queued_at=time.time())

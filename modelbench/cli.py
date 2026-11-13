@@ -7,6 +7,7 @@ import time
 
 from . import app, config, gguf, hwinfo, runs, worker
 from .procs import Busy
+from .quality import suite as quality
 from .store import Store
 
 EPILOG = ("run, check and bmoe-cli pass everything after a lone -- to the server or runner as flags; server-flags "
@@ -62,10 +63,28 @@ def _p(dist, key="p50", digits=1):
     return _fmt(dist and dist.get(key), digits)
 
 
+def _show_quality(run):
+    """A quality run's result: one line per test."""
+    result, cfg = run["result"], run["config"]
+    print(f"  suite    {run['suite']}: {len(cfg.get('tests', []))} tests, {cfg.get('limit')} samples each; score "
+          f"{_fmt(result.get('score'), 3)} over {result.get('n', 0)} samples")
+    print(f"  {'test':<28} {'n':>3} {'score':>6} {'errors':>6} {'loops':>6} {'text loops':>10} {'turns':>5}  ends")
+    for t in result.get("tests", []):
+        ends = ", ".join(f"{k} {v}" for k, v in t["terminations"].items())
+        print(f"  {t['test']:<28} {t['n']:>3} {_fmt(t['score'], 3):>6} {t['errors']:>6} {_fmt(t['loop_rate'], 2):>6} "
+              f"{_fmt(t['text_loop_rate'], 2):>10} {_fmt(t['turns']):>5}  {ends}")
+    if result.get("logs"):
+        print(f"  logs     {len(result['logs'])} .eval files in {quality.logs_root() / f'run-{run['id']}'} "
+              "(the run page opens them in inspect view)")
+
+
 def _show_result(store, run):
     """A suite run's result: one line per prompt size, then the timing check, memory and spill."""
     result = run["result"]
     config = run["config"]
+    if (store.suite(run["suite"]) or {}).get("kind") == "quality":
+        _show_quality(run)
+        return
     print(f"  suite    {run['suite']}: ladder {config.get('ladder')}, {config.get('output_tokens')} output tokens, "
           f"{config.get('repetitions')} repetitions" + (f", {result.get('failed')} failed requests"
                                                        if result.get("failed") else ""))
@@ -177,7 +196,8 @@ def cmd_reparse(store, args):
 
 def cmd_suites(store, args):
     for s in store.suites():
-        print(f"{s['name']:<14} {s['kind']:<6} {json.dumps(s['config'])}")
+        print(f"{s['name']:<14} {s['kind']:<7} {json.dumps(s['config'])}")
+    print(f"quality tests: {', '.join(quality.datasets.tests())}")
 
 
 def _drain(store):
@@ -192,7 +212,8 @@ def cmd_run(store, args):
     ladder = [int(x) for x in args.ladder.split(",")] if args.ladder else None
     run_id = worker.enqueue(store, args.suite, args.server, args.model, ctx=args.ctx, port=args.port,
                             flags=args.flags, ladder=ladder, repetitions=args.reps, output_tokens=args.output_tokens,
-                            warmup=False if args.no_warmup else None)
+                            warmup=False if args.no_warmup else None, limit=args.limit,
+                            tests=args.tests.split(",") if args.tests else None)
     print(f"queued run {run_id}")
     if args.queue_only:
         return
@@ -230,6 +251,11 @@ def cmd_result(store, args):
         print(json.dumps(run["result"], indent=2))
     else:
         _show_result(store, run)
+
+
+def cmd_rescore(store, args):
+    quality.rescore(store, args.run)
+    _show_quality(store.run(args.run))
 
 
 def cmd_hwinfo(store, args):
@@ -339,6 +365,8 @@ def parser():
     c.add_argument("--reps", type=int, help="repetitions per prompt size")
     c.add_argument("--output-tokens", type=int, help="tokens per decode (256+ for a valid decode measurement)")
     c.add_argument("--no-warmup", action="store_true")
+    c.add_argument("--tests", help="quality: test names, comma-separated (default: the suite's)")
+    c.add_argument("--limit", type=int, help="quality: samples per test")
     c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
     command("resume", cmd_resume, "run what is queued (after a restart, or runs queued with --queue-only)")
     command("queue", cmd_queue, "the worker, the running run and what waits")
@@ -347,6 +375,9 @@ def parser():
     c = command("result", cmd_result, "a suite run's percentiles, timing check, memory and spill")
     c.add_argument("run", type=int)
     c.add_argument("--json", action="store_true")
+    c = command("rescore", cmd_rescore, "score a quality run's stored predictions again with the current scorer "
+                                        "(no server, no model)")
+    c.add_argument("run", type=int)
     c = command("hwinfo", cmd_hwinfo, "attach the HWiNFO rows (newest D:/temp/hwinfo*.CSV, read-only) that "
                                       "cover a run, and compare them with the app's telemetry")
     c.add_argument("run", type=int)
