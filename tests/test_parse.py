@@ -74,8 +74,8 @@ def test_llama_server_9b():
     assert {(b["device"], b["what"], b["mib"]) for b in summary["buffer"]} == {
         ("CPU", "model", 545.62), ("CUDA0", "model", 4851.27), ("CUDA_Host", "output", 0.95),
         ("CUDA0", "KV", 408.0), ("CUDA0", "compute", 493.0), ("CUDA_Host", "compute", 56.01)}
-    assert summary["kv_cache"] == {"mib": 408.0, "cells": 24576, "layers": 8, "k_type": "q8_0", "k_mib": 204.0,
-                                   "v_type": "q8_0", "v_mib": 204.0}
+    assert summary["kv_cache"] == [{"mib": 408.0, "cells": 24576, "layers": 8, "k_type": "q8_0", "k_mib": 204.0,
+                                    "v_type": "q8_0", "v_mib": 204.0}]
     assert summary["context"]["n_ctx"] == 24576 and summary["context"]["flash_attn"] == "enabled"
     assert summary["model_info"]["n_layer"] == 32 and summary["model_info"]["file type"] == "Q4_K - Medium"
     assert summary["prompt_timing"] == {"ms": 164.39, "tokens": 21, "tps": 127.75}
@@ -85,6 +85,20 @@ def test_llama_server_9b():
     backend, evidence = detect_backend(parsed)
     assert backend == "CUDA"
     assert any("CUDA0 model buffer size" in e for e in evidence)
+
+
+def test_sliding_window_model_keeps_both_kv_caches():
+    # LFM and Gemma have a full cache and a small sliding-window one; the last line must not replace the first
+    lines = [
+        "0.36.301.146 I llama_kv_cache_iswa: creating non-SWA KV cache, size = 24576 cells",
+        "0.36.307.674 I llama_kv_cache: size =  153.00 MiB ( 24576 cells,   6 layers,  1/1 seqs), "
+        "K (q8_0):   76.50 MiB, V (q8_0):   76.50 MiB",
+        "0.36.309.071 I llama_kv_cache_iswa: creating     SWA KV cache, size = 768 cells",
+        "0.36.309.610 I llama_kv_cache: size =    3.98 MiB (   768 cells,   5 layers,  1/1 seqs), "
+        "K (q8_0):    1.99 MiB, V (q8_0):    1.99 MiB",
+    ]
+    summary = summarize(parse_lines(lines, "llamacpp"))
+    assert [(c["mib"], c["cells"], c["layers"]) for c in summary["kv_cache"]] == [(153.0, 24576, 6), (3.98, 768, 5)]
 
 
 def test_llama_server_moe_errors_and_expert_placement():

@@ -145,8 +145,9 @@ BMOE_RULES = [
 FAMILIES = {"llamacpp": LLAMACPP_RULES, "bmoe": BMOE_RULES + LLAMACPP_RULES}
 
 # Kinds that occur many times in one log and are kept as lists in a summary; every other kind merges its fields.
-LIST_KINDS = {"error", "devices", "device", "backend_loaded", "buffer", "bmoe_memory", "plan", "plan_device",
-              "ubatch_cache"}
+# kv_cache is one of them: a sliding-window model (LFM, Gemma) logs a full cache and a small window cache.
+LIST_KINDS = {"error", "devices", "device", "backend_loaded", "buffer", "kv_cache", "bmoe_memory", "plan",
+              "plan_device", "ubatch_cache"}
 
 
 # llama-server since about build 12000 starts each line with its uptime and a level: "0.07.977.541 I slot ...".

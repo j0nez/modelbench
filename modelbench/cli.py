@@ -47,7 +47,7 @@ def _show_run(store, run_id, as_json=False):
                 print(f"  error    {e['message']}")
         elif isinstance(fields, dict):
             print(f"  {kind:<8} " + ", ".join(f"{k} {v}" for k, v in fields.items()))
-        elif kind in ("ubatch_cache", "plan_device"):
+        elif kind in ("kv_cache", "ubatch_cache", "plan_device"):
             for f in fields:
                 print(f"  {kind:<8} " + ", ".join(f"{k} {v}" for k, v in f.items()))
     print(f"  log      {len(store.lines(run_id))} lines: modelbench log {run_id}")
