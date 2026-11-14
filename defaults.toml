@@ -60,8 +60,9 @@ hwinfo_pattern = "D:/temp/hwinfo*.CSV"
 kind = "speed"
 notes = """How fast a model reads a prompt and writes an answer, and what that costs in memory. Prompts of 512, \
 4,096 and 12,288 tokens, three times each; the model writes 256 tokens each time."""
-# Prompt sizes in real tokens (the server's /tokenize, else a calibration request); a size that doesn't fit the context
-# together with the output is skipped.
+# Prompt sizes in real tokens (the server's /tokenize, else a calibration request). Queueing raises a run's ctx to fit
+# the largest with the output beside it; with a ctx given for the run (--ctx, a ctx sweep) a size that doesn't fit is
+# skipped.
 ladder = [512, 4096, 12288]
 # 256+: shorter decodes on bmoe measure its cache warming up. Servers that can are asked to ignore EOS.
 output_tokens = 256
@@ -115,10 +116,11 @@ sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, d
 kind = "quality"
 notes = """Does the model find facts in a long prompt? Numbers, keys and facts hidden at 5 depths (start to end) \
 of prompts of 4k, 12k and 24k tokens, 8 tests, 2 samples per length and depth (240 in all). The heatmap shows where it \
-loses track. Thinking off, so a 9B should take roughly half an hour (an estimate); 24k needs --ctx 27000 or more."""
-# Long-context recall (ticket 06). Prompts are sized in the server's own tokens to each length; a length that doesn't
-# fit the run's context with max_tokens beside it is skipped (24576 needs --ctx 27000 or more: on an 8 GB card with a
-# 9B Q4 that means the q8_0 KV cache of the llama-server profile). The generated tests put the needle at each depth
+loses track. Thinking off, so a 9B should take roughly half an hour (an estimate); a run gets the context 24k needs."""
+# Long-context recall (ticket 06). Prompts are sized in the server's own tokens to each length. Queueing raises the
+# run's ctx to fit the longest with max_tokens beside it (24576 + 1024 + 64: 25856; on an 8 GB card with a 9B Q4 that
+# means the q8_0 KV cache of the llama-server profile); with a ctx given for the run, a length that doesn't fit is
+# skipped. The generated tests put the needle at each depth
 # (the heatmap); longbench.* and mrcr.* need `modelbench fetch-data` once, so they are selectable, not default.
 # ruler.niah_multikey_2, niah_multikey_3, niah_multivalue and helmet.json_kv are HELMET's recall_short set.
 tests = ["ruler.niah_single_2", "ruler.niah_multikey_2", "ruler.niah_multikey_3", "ruler.niah_multivalue",

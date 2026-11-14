@@ -125,7 +125,8 @@ def queue(store, profile_name, key, values, suites):
         sweep_id = store.add_sweep(profile, key, parsed, list(suites))
         for value, variant in zip(parsed, variants, strict=True):
             for name in suites:
-                profiles.enqueue_profile(store, name, variant, sweep=sweep_id, sweep_value=value)
+                profiles.enqueue_profile(store, name, variant, keep_ctx=sweepable.where == "ctx", sweep=sweep_id,
+                                         sweep_value=value)
     except BaseException:
         store.db.execute("ROLLBACK")
         raise

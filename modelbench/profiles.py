@@ -119,8 +119,9 @@ def enqueue(store, suite_name, profile_name, **overrides):
     return enqueue_profile(store, suite_name, _profile(store, profile_name), **overrides)
 
 
-def enqueue_profile(store, suite_name, profile, **overrides):
-    """`enqueue` with a profile's values as given (a row as `Store.profile` returns it, maybe changed: a sweep's)."""
+def enqueue_profile(store, suite_name, profile, keep_ctx=False, **overrides):
+    """`enqueue` with a profile's values as given (a row as `Store.profile` returns it, maybe changed: a sweep's).
+    A suite that needs more context than the profile's raises it, unless `keep_ctx` (a sweep over ctx)."""
     try:
         check(profile)
     except ValueError as exc:
@@ -135,8 +136,9 @@ def enqueue_profile(store, suite_name, profile, **overrides):
         config["thinking"] = profile["thinking"]
     if profile["system_prompt"]:
         config["system_prompt"] = profile["system_prompt"]
-    return worker.enqueue(store, suite_name, profile["server"], profile["model"], ctx=profile["ctx"],
-                          flags=flags(profile), **{**config, **{k: v for k, v in overrides.items() if v is not None}})
+    ctx = {"ctx": profile["ctx"]} if keep_ctx else {"profile_ctx": profile["ctx"]}
+    return worker.enqueue(store, suite_name, profile["server"], profile["model"], **ctx, flags=flags(profile),
+                          **{**config, **{k: v for k, v in overrides.items() if v is not None}})
 
 
 def import_brain(store, models_json, server_name):

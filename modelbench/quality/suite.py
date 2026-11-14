@@ -13,8 +13,9 @@ A llama.cpp template that can't take tools (its `/props` `chat_template_caps`) i
 llama.cpp then drops `tools` silently.
 
 Recall tests are built once the server is up, at the suite's `lengths` in the server's own tokens (its /tokenize, or
-two calibration requests' recorded prompt tokens: `tokens-calibrated`), `per_cell` samples per length and depth; a
-length that doesn't fit the context with `max_tokens` beside it is skipped (`lengths-skipped`). The result's
+two calibration requests' recorded prompt tokens: `tokens-calibrated`), `per_cell` samples per length and depth.
+Queueing raises the run's ctx to fit the longest (`needs_ctx`, worker.enqueue); with a ctx given for the run, a length
+that doesn't fit the context with `max_tokens` beside it is skipped (`lengths-skipped`). The result's
 `depth_grid` is the score per (length, depth) over the depth-swept tests, the heatmap's data.
 
 `thinking` off asks the server not to think (`chat_template_kwargs.enable_thinking = false`, llama.cpp's Jinja
@@ -115,6 +116,15 @@ def fitting_lengths(lengths, max_tokens, ctx):
     """The lengths whose prompt fits the context with the reply beside it, and those that don't."""
     fits = [n for n in lengths if n + max_tokens + CTX_MARGIN <= ctx]
     return fits, [n for n in lengths if n not in fits]
+
+
+def needs_ctx(config):
+    """The context the longest recall prompt needs with the reply beside it: (tokens, that prompt's length), or None
+    when no test is sized to a length (the fixed sets' prompts are short)."""
+    cfg = {**DEFAULTS, **config}
+    if not any(datasets.is_sized(t) for t in cfg.get("tests") or []):
+        return None
+    return max(cfg["lengths"]) + cfg["max_tokens"] + CTX_MARGIN, max(cfg["lengths"])
 
 
 def server_ctx(info, launch_ctx):

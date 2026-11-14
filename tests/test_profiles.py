@@ -140,3 +140,42 @@ def test_a_profile_with_a_bad_value_is_refused_at_queue_time(store):
     store.add_profile("hot", "fake", "9b", sampler={"temperature": 9})  # written past the form
     with pytest.raises(RunError, match="profile 'hot': temperature"):
         profiles.enqueue(store, "speed", "hot")
+
+
+def test_a_suite_that_needs_more_context_raises_the_runs_ctx_and_says_so(store):
+    store.add_model("9b", "D:/m.gguf", ctx=8192)
+    store.add_server("fake", "llamacpp", FAKE, port=1)
+    store.add_suite("recall", "quality", {"tests": ["ruler.niah_single_2"], "lengths": [4096, 24576],
+                                          "max_tokens": 1024})
+    store.add_profile("brain", "fake", "9b", ctx=24576)
+    run = store.run(profiles.enqueue(store, "recall", "brain"))
+    assert run["ctx"] == 25856  # 24576 + 1024 reply tokens + 64, rounded up to 256
+    assert views.ctx_note(run) == "ctx 25,856: raised from 24,576 for recall's 24k prompts"
+
+
+def test_a_raise_above_the_models_trained_context_is_refused(store, tmp_path):
+    from test_gguf import write_gguf
+    path = tmp_path / "m.gguf"
+    write_gguf(path, [("token_embd.weight", 64)], {"general.architecture": (8, "qwen35"),
+                                                   "qwen35.context_length": (4, 16384)})
+    store.add_model("small", str(path), ctx=8192)
+    store.add_server("fake", "llamacpp", FAKE, port=1)
+    store.add_suite("recall", "quality", {"tests": ["ruler.niah_single_2"], "lengths": [4096, 24576]})
+    store.add_suite("short", "quality", {"tests": ["ruler.niah_single_2"], "lengths": [12288], "max_tokens": 4000})
+    with pytest.raises(RunError, match="needs ctx 26,688 for its 24k prompts, above the 16,384 small was trained"):
+        worker.enqueue(store, "recall", "fake", "small")
+    assert store.run(worker.enqueue(store, "short", "fake", "small"))["ctx"] == 16384  # rounded, held to 16k
+
+
+def test_a_ctx_given_for_the_run_is_kept(store):
+    store.add_model("9b", "D:/m.gguf", ctx=4096)
+    store.add_server("fake", "llamacpp", FAKE, port=1)
+    store.add_suite("speed", "speed", {"ladder": [512, 12288], "output_tokens": 256, "repetitions": 1})
+    store.add_profile("brain", "fake", "9b")
+    assert store.run(worker.enqueue(store, "speed", "fake", "9b"))["ctx"] == 12800  # the model's 4096, raised
+    kept = store.run(worker.enqueue(store, "speed", "fake", "9b", ctx=8192))
+    assert kept["ctx"] == 8192  # 12288 is skipped, as asked, and the run says so
+    assert views.ctx_note(kept) == "ctx 8,192: given for the run, too small for speed's 12k prompts (skipped)"
+    from modelbench import sweeps
+    sweeps.queue(store, "brain", "ctx", ["8k", "16k"], ["speed"])
+    assert [store.run(i)["ctx"] for i in store.queued()][-2:] == [8192, 16384]

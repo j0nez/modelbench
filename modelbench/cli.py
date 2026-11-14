@@ -257,6 +257,7 @@ def cmd_reparse(store, args):
 def cmd_suites(store, args):
     for s in store.suites():
         print(f"{s['name']:<14} {s['kind']:<7} {s['notes']}")
+        print(f"{'':<22} {views.ctx_need(s)}")
         print(f"{'':<22} {json.dumps(s['config'])}")
     print(f"quality tests: {', '.join(quality.datasets.tests())}")
 
@@ -300,7 +301,7 @@ def cmd_run(store, args):
     else:
         run_id = worker.enqueue(store, args.suite, args.server, args.model, ctx=args.ctx, flags=args.flags,
                                 **overrides)
-    print(f"queued run {run_id}")
+    print(f"queued run {run_id}" + (f": {note}" if (note := views.ctx_note(store.run(run_id))) else ""))
     if args.queue_only:
         return
     for ran in _drain(store):

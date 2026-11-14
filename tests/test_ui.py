@@ -55,6 +55,22 @@ async def test_every_page_builds(seeded):
         await user.should_see("ram_limit_pct")
 
 
+async def test_a_raised_ctx_shows_in_the_queue_and_the_run_and_the_suite_says_its_need(seeded):
+    from modelbench import worker
+    store, _ = seeded
+    run_id = worker.enqueue(store, "recall", "fake", "qwen-moe")  # the model's 16k, the recall suite's 24k prompts
+    note = "ctx 25,856: raised from 16,384 for recall's 24k prompts"
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/queue")
+        await user.should_see(note, retries=20)
+        await user.open(f"/run/{run_id}")
+        await user.should_see(note)
+        await user.open("/suites")
+        await user.should_see("context: needs 25,664 tokens for its 24k prompts and the reply: a run with less gets "
+                              "25,856, unless a ctx is given for it")
+        await user.should_see("context: no need of its own (its prompts are short)")
+
+
 async def test_a_suite_edit_is_checked_and_saved(seeded):
     store, _ = seeded
     async with user_simulation(root=ui.root) as user:

@@ -47,6 +47,15 @@ def check_config(config):
     return {**config, "ladder": sorted(ladder)}
 
 
+def needs_ctx(config):
+    """The context the ladder's longest prompt needs with the output beside it: (tokens, that prompt's size), or None
+    without a ladder."""
+    ladder = config.get("ladder")
+    if not ladder or not config.get("output_tokens"):
+        return None
+    return max(ladder) + config["output_tokens"] + CTX_MARGIN, max(ladder)
+
+
 def corpus(words):
     """The first `words` words of the corpus, cycled: the same bytes for the same length, on every server."""
     return "".join(PIECES[i % len(PIECES)] for i in range(words)).rstrip()

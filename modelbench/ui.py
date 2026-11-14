@@ -454,7 +454,8 @@ def run_page(run_id: str):
             ui.button("CSV", icon="download", on_click=lambda: _export_run(
                 compare.run_csv, run_id, f"modelbench-run-{run_id}.csv")).props("flat dense")
         ui.label(f"{row['model'] or '-'} {row['quant'] or ''} on {row['server'] or '-'}"
-                 f"{' (' + row['backend'] + ')' if row['backend'] else ''}, ctx {row['ctx'] or '-'}").classes(
+                 f"{' (' + row['backend'] + ')' if row['backend'] else ''}, "
+                 f"{views.ctx_note(r) or 'ctx ' + str(row['ctx'] or '-')}").classes(
             "text-gray-700")
         if r["error"]:
             ui.label(r["error"]).classes("text-negative")
@@ -1147,7 +1148,8 @@ def queue_page():
                         if r["config"].get("tests") else f"ladder {r['config'].get('ladder')}")
                 profile = f" (profile {r['config']['profile']})" if r["config"].get("profile") else ""
                 ui.label(f"queued: {r['suite']} {r['model']} on {r['server']}{profile}, {what}"
-                         + (f", flags {views.flags_text(r['config']['flags'])}" if r["config"].get("flags") else ""))
+                         + (f", flags {views.flags_text(r['config']['flags'])}" if r["config"].get("flags") else "")
+                         + (f", {note}" if (note := views.ctx_note(r)) else ""))
                 ui.button(icon="arrow_upward", on_click=lambda i=run_id: _move(i, -1)).props("flat dense")
                 ui.button(icon="arrow_downward", on_click=lambda i=run_id: _move(i, 1)).props("flat dense")
                 ui.button("Cancel", on_click=lambda i=run_id: _cancel(i)).props("flat dense color=negative")
@@ -1625,6 +1627,7 @@ def suites_page():
                             "flat dense").mark(f"{name}-{label.lower()}")
                 notes = ui.textarea("description: what this suite checks and how long it takes",
                                     value=suite["notes"]).props("autogrow").classes("w-full").mark(f"{name}-notes")
+                ui.label(views.ctx_need(suite)).classes("text-sm text-gray-600").mark(f"{name}-ctx")
                 (_quality_suite_card if suite["kind"] == "quality" else _speed_suite_card)(suite, notes)
 
     cards()

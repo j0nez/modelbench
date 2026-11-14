@@ -7,6 +7,8 @@ import shlex
 import subprocess
 import time
 
+from . import worker
+
 NEAR_POINTS = 5  # a reading this close under its limit shows as near
 
 
@@ -33,6 +35,26 @@ def machine_label(prov):
 def sampler_note(config):
     """`sampler: profile X` when a run's sampler is its profile's, not its suite's (profiles.enqueue); else None."""
     return f"sampler: profile {config.get('profile')}" if config.get("profile_sampler") else None
+
+
+def ctx_note(run):
+    """`ctx 25,856: raised from 24,576 for recall's 24k prompts` when queueing raised the run's ctx, or what a ctx
+    given for the run is too small for (worker.enqueue); else None."""
+    config = run.get("config") or {}
+    if raised := config.get("ctx_raised"):
+        return f"ctx {run['ctx']:,}: raised from {raised['from']:,} for {raised['for']}"
+    if short := config.get("ctx_short"):
+        return f"ctx {run['ctx']:,}: given for the run, too small for {short} (skipped)"
+    return None
+
+
+def ctx_need(suite):
+    """What context a suite needs, in words (worker.needs_ctx)."""
+    need = worker.needs_ctx(suite["kind"], suite["config"])
+    if need is None:
+        return "context: no need of its own (its prompts are short)"
+    return (f"context: needs {need[0]:,} tokens for its {worker.tokens_text(need[1])} prompts and the reply: a run "
+            f"with less gets {worker.rounded_ctx(need[0]):,}, unless a ctx is given for it")
 
 
 def result_row(run):

@@ -117,9 +117,9 @@ def test_profiles_list_and_queue_a_run(home, capsys):
     out = capsys.readouterr().out
     assert "9b-brain" in out and "llama-server" in out and "--flash-attn on" in out and "top_k 20" in out
     main(["run", "speed", "--profile", "9b-brain", "--queue-only"])
-    assert "queued run 1" in capsys.readouterr().out
+    assert "queued run 1: ctx 12,800: raised from 8,192 for speed's 12k prompts" in capsys.readouterr().out
     with Store(home / "modelbench.db") as store:
         run = store.run(1)
-    assert run["config"]["profile"] == "9b-brain" and run["ctx"] == 8192
+    assert run["config"]["profile"] == "9b-brain" and run["ctx"] == 12800
     with pytest.raises(SystemExit, match="--model and --server"):
         main(["run", "speed", "--queue-only"])

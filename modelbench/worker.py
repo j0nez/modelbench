@@ -6,18 +6,21 @@ the next worker takes the lock over and marks that run `interrupted`; queued run
 when a worker drains the queue again.
 """
 
+import math
 import os
 import time
 
 import psutil
 
-from . import runs, speed
+from . import gguf, runs, speed
 from .quality import suite as quality
 from .runs import RunError
 
 EXECUTORS = {"speed": speed.execute, "quality": quality.execute}
 REQUIRED = {"speed": ("ladder", "output_tokens", "repetitions"), "quality": ("tests",)}  # config keys a run needs
 CANCELLABLE = ("queued", "running")
+NEEDS_CTX = {"speed": speed.needs_ctx, "quality": quality.needs_ctx}  # (tokens, longest prompt) or None
+CTX_STEP = 256  # a raised ctx is rounded up to this
 
 
 def _me():
@@ -61,9 +64,46 @@ def recover(store):
     return [] if worker(store) else store.mark_interrupted()
 
 
-def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, flags=(), **overrides):
+def tokens_text(n):
+    """A prompt size as the owner says it: `24k`, else `5,000`."""
+    return f"{n // 1024}k" if n % 1024 == 0 else f"{n:,}"
+
+
+def needs_ctx(kind, config):
+    """The context a suite's config needs, as (tokens, its longest prompt), or None."""
+    return NEEDS_CTX[kind](config)
+
+
+def rounded_ctx(tokens):
+    """The ctx a raise to `tokens` gives: rounded up to CTX_STEP."""
+    return math.ceil(tokens / CTX_STEP) * CTX_STEP
+
+
+def _fit_ctx(suite_name, kind, config, model, ctx, given):
+    """The run's ctx and config. A `given` ctx is kept, and one too small for the suite recorded as
+    `config.ctx_short`; else `ctx` is raised to what the suite needs (rounded_ctx, at most the GGUF's trained context),
+    the raise recorded as `config.ctx_raised`; RunError when the need is above the trained context."""
+    need = needs_ctx(kind, config)
+    if need is None or need[0] <= ctx:
+        return ctx, config
+    tokens, longest = need
+    why = f"{suite_name}'s {tokens_text(longest)} prompts"
+    if given:
+        return ctx, {**config, "ctx_short": why}
+    trained = gguf.trained_ctx(model["path"])
+    if trained and tokens > trained:
+        what = "ladder or output_tokens" if kind == "speed" else "lengths or max_tokens"
+        raise RunError(f"suite {suite_name!r} needs ctx {tokens:,} for its {tokens_text(longest)} prompts, above the "
+                       f"{trained:,} {model['name']} was trained for: lower the suite's {what}")
+    raised = min(rounded_ctx(tokens), trained) if trained else rounded_ctx(tokens)
+    return raised, {**config, "ctx_raised": {"from": ctx, "for": why}}
+
+
+def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, flags=(), profile_ctx=None,
+            **overrides):
     """Queue a suite run: its id. `overrides` replace the suite's config keys (ladder, repetitions, tests, limit,
-    ...)."""
+    ...). `ctx` is the run's as given (a suite's longer prompts are then skipped); without it the run takes the
+    profile's (`profile_ctx`), the model's or the default, raised to what the suite needs (`needs_ctx`)."""
     suite = store.suite(suite_name)
     if suite is None:
         raise RunError(f"no suite {suite_name!r}; `modelbench suites` lists them")
@@ -85,9 +125,11 @@ def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, fla
             raise RunError(f"suite {suite_name!r}: limit counts samples of the fixed-set tests, and every test here "
                            "is a generated recall test: a shorter run takes per_cell 1, fewer lengths or depths, or "
                            "fewer tests")
+    ctx, config = _fit_ctx(suite_name, suite["kind"], config, model,
+                           ctx or profile_ctx or model["ctx"] or runs.DEFAULT_CTX, given=bool(ctx))
     return store.new_run("suite", status="queued", suite=suite_name, config=config, model_id=model["id"],
                          server_id=server["id"], family=runs.FAMILIES[server["kind"]],
-                         ctx=ctx or model["ctx"] or runs.DEFAULT_CTX, queued_at=time.time())
+                         ctx=ctx, queued_at=time.time())
 
 
 def drain(store, probe=None, stop=lambda: False):

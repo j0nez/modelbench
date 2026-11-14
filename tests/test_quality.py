@@ -104,7 +104,7 @@ def test_a_recall_run_sizes_prompts_by_the_servers_count_and_sweeps_depth(store,
                                           "limit": 2, "max_tokens": 256, "lengths": [300, 900, 5000],
                                           "depths": [0.0, 1.0], "per_cell": 1})
     store.add_server("fake", "llamacpp", FAKE, port=free_port, flags=["--mode", "llamacpp", "--load-seconds", "0.1"])
-    run_id = worker.enqueue(store, "recall", "fake", "9b")
+    run_id = worker.enqueue(store, "recall", "fake", "9b", ctx=4096)  # given: kept, not raised to the suite's need
     worker.drain(store, probe=FakeProbe())
     run = store.run(run_id)
     assert run["status"] == "done", run["error"]
