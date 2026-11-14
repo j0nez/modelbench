@@ -6,7 +6,7 @@ import psutil
 import pytest
 from conftest import FAKE, FakeProbe
 
-from modelbench import speed, telemetry, worker
+from modelbench import chat, speed, telemetry, worker
 from modelbench.adapters import Launch, LlamaServer, argv_of
 from modelbench.capture import LogCapture
 from modelbench.store import Store
@@ -59,7 +59,7 @@ def test_percentiles_and_prompt_fitting():
     assert tokens == 512 and speed.words_of(text) == 512 and text == speed.corpus(512)
     counter = speed.TokenCounter(lambda text: None, lambda text: round(1.3 * speed.words_of(text) + 12))
     assert counter(speed.corpus(1000)) == 1300 and counter.fit == (1.3, 12) and counter.calibrated
-    assert speed.split_inline_reasoning("", "<think>hmm</think> 42") == ("hmm", "42")
+    assert chat.split_inline_reasoning("", "<think>hmm</think> 42") == ("hmm", "42")
 
 
 def test_spill_check():

@@ -119,6 +119,8 @@ def test_migration_3_renames_the_early_samples_column(tmp_path):
         s.db.execute("ALTER TABLE runs DROP COLUMN progress")  # migration 6's
         for column in ("cpu_pct", "cpu_temp_c", "cpu_power_w", "cpu_clock_mhz"):
             s.db.execute(f"ALTER TABLE telemetry DROP COLUMN {column}")
+        s.db.execute("ALTER TABLE models DROP COLUMN served_as")  # migration 8's
+        s.db.execute("DROP TABLE bench_rows")
         s.db.execute("PRAGMA user_version = 2")
     with Store(tmp_path / "m.db") as s:
         columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]
@@ -234,12 +236,45 @@ def test_the_tool_use_suite_takes_its_new_name_and_recall_stops_thinking(tmp_pat
         s.add_suite("recall", "quality", {"tests": ["ruler.niah_single_1"]})
         s.add_suite("instructions", "quality", {"tests": ["ifeval.classic"], "thinking": "on"})
         run_id = s.new_run("suite", suite="quality")
-        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")
+        s.db.execute("ALTER TABLE models DROP COLUMN served_as")  # the step after it
+        s.db.execute("DROP TABLE bench_rows")
+        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 2}")
     with Store(tmp_path / "m.db") as s:
         assert s.suite("quality") is None and s.suite("tool-use")["config"] == {"tests": ["bfcl.simple"]}
         assert s.run(run_id)["suite"] == "tool-use"
         assert s.suite("recall")["config"]["thinking"] == "off"
         assert s.suite("instructions")["config"]["thinking"] == "on"  # the owner's choice stays
+
+
+def test_the_servers_table_takes_the_new_kinds_and_keeps_its_runs(tmp_path):
+    """Ticket 07's migration rebuilds `servers` for its CHECK: ids, rows and the runs that refer to them stay."""
+    with Store(tmp_path / "m.db") as s:
+        server = s.add_server("llama", "llamacpp", "D:/llama-server.exe", port=8090, flags=["-ngl", "99"])
+        run_id = s.new_run("check", server_id=server["id"])
+        s.db.execute("ALTER TABLE models DROP COLUMN served_as")
+        s.db.execute("DROP TABLE bench_rows")
+        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")
+    with Store(tmp_path / "m.db") as s:
+        assert s.server("llama") == {**server}
+        assert s.run(run_id)["server_id"] == server["id"]
+        for kind in ("ollama", "lmstudio", "lemonade", "llama-bench"):
+            s.add_server(kind, kind, "x.exe")
+        assert s.db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert s.db.execute("PRAGMA foreign_key_check").fetchall() == []
+        model = s.update_model(s.add_model("9b", tmp_path / "9B-Q4_K_M.gguf")["name"], served_as={"ollama": "b:9b"})
+        assert model["served_as"] == {"ollama": "b:9b"}
+
+
+def test_bench_rows_by_run_and_by_model(store, tmp_path):
+    model = store.add_model("9b", tmp_path / "9B-Q4_K_M.gguf")
+    first, second = store.new_run("bench", model_id=model["id"]), store.new_run("bench", model_id=model["id"])
+    row = {"model_id": model["id"], "quant": "Q4_K_M", "ngl": 99, "fa": 1, "ub": 512, "n_prompt": 512, "n_gen": 0,
+           "avg_ts": 1500.0, "stddev_ts": 10.0, "raw": {"avg_ts": 1500.0}}
+    store.add_bench_rows(first, [row])
+    store.add_bench_rows(second, [row, {**row, "n_prompt": 0, "n_gen": 128, "avg_ts": 40.0}])
+    assert [r["n_gen"] for r in store.bench_rows(run_id=second)] == [0, 128]
+    assert [r["run_id"] for r in store.bench_rows(model_id=model["id"])] == [second, second, first]
+    assert store.bench_rows(run_id=first)[0]["raw"] == {"avg_ts": 1500.0}
 
 
 def test_defaults_describe_the_suites_the_owner_left_undescribed(store):

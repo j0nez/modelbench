@@ -11,21 +11,18 @@ stop, result. The memory guard (telemetry.Sampler) stops the server from its own
 their limit, which also ends a request in flight.
 """
 
-import json
 import re
 import secrets
 import statistics
 import time
 from pathlib import Path
 
-import httpx
-
 from . import runs, telemetry
+from .chat import split_inline_reasoning
 
 PERCENTILES = (50, 90, 95, 99)
 MIN_DECODE = 256  # shorter decodes on bmoe measure its expert cache warming up
 CTX_MARGIN = 64   # tokens the chat template and the random prefix add around a prompt
-REQUEST_TIMEOUT = httpx.Timeout(30.0, read=1800.0)  # a 12k prefill on a streamed MoE can take many minutes
 
 PIECES = re.findall(r"\S+\s*", (Path(__file__).with_name("shakespeare.txt")).read_text(encoding="utf-8"))
 INSTRUCTION = "\n\nContinue the text above in the same style."
@@ -133,90 +130,18 @@ def distribution(values):
     return out
 
 
-# the streaming client
-
-REASONING_FIELDS = ("reasoning_content", "reasoning", "thinking")
-
-
-def stream_chat(client, url, body):
-    """POST a streamed chat request; every chunk's arrival time (perf_counter seconds) and what it carried."""
-    t0 = time.perf_counter()
-    times, reasoning, answer = [], [], []
-    reasoning_chunks, in_think = 0, False
-    finish = usage = timings = None
-    with client.stream("POST", url, json=body, timeout=REQUEST_TIMEOUT) as response:
-        if response.status_code >= 400:
-            response.read()
-            raise httpx.HTTPStatusError(f"{response.status_code} from {url}: {response.text[:300]}",
-                                        request=response.request, response=response)
-        for line in response.iter_lines():
-            now = time.perf_counter()
-            if not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                break
-            chunk = json.loads(data)
-            usage = chunk.get("usage") or usage
-            timings = chunk.get("timings") or timings
-            for choice in chunk.get("choices") or []:
-                delta = choice.get("delta") or {}
-                think = next((delta[f] for f in REASONING_FIELDS if delta.get(f)), "")
-                content = delta.get("content") or ""
-                if think or content:
-                    times.append(now)
-                    if think:
-                        reasoning.append(think)
-                    if content:
-                        answer.append(content)
-                    # a model that writes <think> inline: its tags arrive as content
-                    if "<think>" in content:
-                        in_think = True
-                    if think or in_think:
-                        reasoning_chunks += 1
-                    if "</think>" in content:
-                        in_think = False
-                finish = choice.get("finish_reason") or finish
-    return {"t0": t0, "end": time.perf_counter(), "times": times, "reasoning": "".join(reasoning),
-            "answer": "".join(answer), "reasoning_chunks": reasoning_chunks, "finish_reason": finish,
-            "usage": usage, "timings": timings}
-
-
-def split_inline_reasoning(reasoning, answer):
-    """Move a `<think>...</think>` block written inline in the answer into the reasoning."""
-    match = re.search(r"<think>(.*?)(?:</think>|$)", answer, re.DOTALL)
-    if not match:
-        return reasoning, answer
-    return (reasoning + match.group(1)).strip(), (answer[:match.start()] + answer[match.end():]).strip()
-
-
-def server_numbers(timings, logged):
-    """The server's own view of a request, as {prompt_tokens, prefill_tps, output_tokens, decode_tps, cache_n}: from
-    llama.cpp's `timings`, else from a summary line in its log (bmoe-server's `bmoe: answer:`)."""
-    if timings:
-        return {"prompt_tokens": timings.get("prompt_n"), "prefill_tps": timings.get("prompt_per_second"),
-                "output_tokens": timings.get("predicted_n"), "decode_tps": timings.get("predicted_per_second"),
-                "cache_n": timings.get("cache_n")}
-    if logged:
-        prefill = logged["prompt_tokens"] / logged["prefill_s"] if logged.get("prefill_s") else logged.get(
-            "prefill_tps")
-        return {"prompt_tokens": logged.get("prompt_tokens"), "prefill_tps": prefill,
-                "output_tokens": logged.get("tokens"), "decode_tps": logged.get("tps"), "cache_n": None}
-    return None
-
-
 def measure(adapter, capture, content, max_tokens, sampler=None):
     """One streamed request: a sample row (without its rung, rep and warmup columns)."""
     body = {"messages": [{"role": "user", "content": content}], "max_tokens": max_tokens, "stream": True,
-            **(sampler or {}), **adapter.request_extra()}
+            **(sampler or {}), **adapter.model_fields(), **adapter.request_extra()}
     kind = adapter.timings_kind
     before = capture.seen(kind)[0] if kind else 0
     sent = time.time()
-    s = stream_chat(adapter.client, adapter.base_url + "/chat/completions", body)
+    s = adapter.stream(body)
     logged = None
     if kind and capture.wait_for(lambda: capture.seen(kind)[0] > before, timeout=5):
         logged = capture.seen(kind)[1]
-    server = server_numbers(s["timings"], logged)
+    server = adapter.server_numbers(s, logged)
     usage = s["usage"] or {}
     times, t0 = s["times"], s["t0"]
     prompt_tokens = usage.get("prompt_tokens") or (server or {}).get("prompt_tokens")
@@ -312,7 +237,7 @@ def summarize(samples, rows, baseline):
             "itl_ms": distribution(gap for s in group for gap in s["itl_ms"] or []),
         })
     check = {}
-    for metric in ("prefill_tps", "decode_tps"):
+    for metric in ("ttft_ms", "prefill_tps", "decode_tps"):  # TTFT only where the server measures it (Lemonade)
         client = _median(s[metric] for s in measured if s["server_timings"])
         server = _median((s["server_timings"] or {}).get(metric) for s in measured)
         if client and server:

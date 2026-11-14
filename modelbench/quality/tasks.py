@@ -8,7 +8,8 @@ until the model answers without a call (`done`) or a ceiling ends it: `max_steps
 recursion_limit 25), `max_errors` (failed tool calls, τ²), `timeout` (the sample's seconds, checked between turns: one
 reply is bounded by the request timeout instead), `max_tokens` (a reply cut
 at its token limit), `error` (the request failed). Reasoning (a reasoning field or `<think>` written inline) is kept
-apart from the answer.
+apart from the answer. An answer holding LM Studio's `[TOOL_REQUEST]` fallback is a malformed call (`parse_error`), not
+a plain answer.
 """
 
 import time
@@ -27,8 +28,8 @@ from inspect_ai.scorer import Score, mean, scorer, stderr
 from inspect_ai.solver import solver
 from inspect_ai.tool import ToolInfo, ToolParams
 
+from ..chat import split_inline_reasoning, tool_request_in
 from ..runs import Stopped
-from ..speed import split_inline_reasoning
 from . import calls, datasets, scoring
 
 DEFAULTS = {"max_steps": 25, "max_errors": 10, "sample_time_limit_s": 900}
@@ -96,7 +97,8 @@ def one_reply(text_handler, stop=None, progress=None):
             else:
                 prediction["calls"] = [{"name": c.function, "arguments": c.arguments} for c in message.tool_calls or []]
                 errors = [f"{c.function}: {c.parse_error}" for c in message.tool_calls or [] if c.parse_error]
-                prediction["parse_error"] = "; ".join(errors) or None
+                prediction["parse_error"] = "; ".join(errors) or (
+                    None if message.tool_calls else tool_request_in(prediction["answer"]))
         state.store.set("prediction", prediction)
         _report(progress, state, True)
         return state
@@ -157,7 +159,7 @@ def agent_loop(settings, stop=None, progress=None):
                 termination = "max_errors"
         state.store.set("prediction", {"steps": steps, "answer": answer, "reasoning": "\n\n".join(reasoning),
                                        "finish_reason": finish, "error": error, "termination": termination,
-                                       "turns": turns})
+                                       "turns": turns, "parse_error": tool_request_in(answer)})
         _report(progress, state, True)
         return state
 

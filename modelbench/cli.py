@@ -10,8 +10,8 @@ from .procs import Busy
 from .quality import suite as quality
 from .store import Store
 
-EPILOG = ("run, check and bmoe-cli pass everything after a lone -- to the server or runner as flags; server-flags "
-          "stores them as the server's own. MODELBENCH_HOME "
+EPILOG = ("run, check, bmoe-cli and bench pass everything after a lone -- to the server or runner as flags; "
+          "server-flags stores them as the server's own. MODELBENCH_HOME "
           "sets where the database lives (default: data/ in the repo).")
 
 
@@ -53,6 +53,18 @@ def _show_run(store, run_id, as_json=False):
     print(f"  log      {len(store.lines(run_id))} lines: modelbench log {run_id}")
     if run["kind"] == "suite":
         _show_result(store, run)
+    if run["kind"] == "bench":
+        _show_bench(store.bench_rows(run_id=run_id))
+
+
+def _show_bench(rows):
+    """llama-bench rows as its own table: pp512 / tg128 per offload."""
+    for r in rows:
+        test = "+".join(([f"pp{r['n_prompt']}"] if r["n_prompt"] else []) + ([f"tg{r['n_gen']}"] if r["n_gen"]
+                                                                            else [])) or "-"
+        ngl, fa, ub = (str(r[k]) for k in ("ngl", "fa", "ub"))  # None when a build doesn't write the field
+        print(f"  bench    {r['quant'] or '-':<8} ngl {ngl:<3} fa {fa:<2} ub {ub:<5} {test:<12} "
+              f"{_fmt(r['avg_ts'], 2):>9} ± {_fmt(r['stddev_ts'], 2)} tok/s")
 
 
 def _fmt(value, digits=1):
@@ -160,6 +172,15 @@ def cmd_add_model(store, args):
     print(f"added {m['name']} ({m['quant'] or 'quant unknown'}, {m['size_bytes'] or 0} bytes)")
 
 
+def cmd_served_as(store, args):
+    model = store.model(args.model)
+    if model is None:
+        raise runs.RunError(f"no model {args.model!r}; `modelbench models` lists them")
+    served = {k: v for k, v in {**model["served_as"], args.kind: args.name}.items() if v}
+    store.update_model(args.model, served_as=served)
+    print(f"{args.model} on {args.kind}: {args.name or model['name'] + ' (its own name)'}")
+
+
 def cmd_hash(store, args):
     print(store.hash_model(args.model))
 
@@ -188,6 +209,10 @@ def cmd_bmoe_cli(store, args):
     run_id = runs.cli_run(store, args.server, args.model, args.prompt, n_predict=args.n, ctx=args.ctx,
                           flags=args.flags)
     _show_run(store, run_id)
+
+
+def cmd_bench(store, args):
+    _show_run(store, runs.bench(store, args.server, args.model, flags=args.flags))
 
 
 def cmd_import_log(store, args):
@@ -364,6 +389,11 @@ def parser():
     c.add_argument("name")
     c.add_argument("path")
     c.add_argument("--ctx", type=int)
+    c = command("served-as", cmd_served_as, "what a server that serves many models (ollama, lmstudio, lemonade) "
+                                            "calls a model: its Ollama tag, LM Studio key or Lemonade name")
+    c.add_argument("model")
+    c.add_argument("kind", choices=[k for k, cls in runs.ADAPTERS.items() if cls.serves_many])
+    c.add_argument("name", nargs="?", default="", help="leave out to use the model's own name")
     c = command("hash", cmd_hash, "SHA-256 a model's file (a 15 GB file takes a minute)")
     c.add_argument("model")
     command("servers", cmd_servers, "list the servers and runners")
@@ -385,6 +415,12 @@ def parser():
     c.add_argument("-n", type=int, default=256, help="tokens to generate (default 256: 32 is mostly cache warm-up)")
     c.add_argument("--ctx", type=int)
     c.add_argument("--server", default="bmoe-cli")
+
+    c = command("bench", cmd_bench, "run llama-bench once on a model and store its rows as the model's reference "
+                                    "rows; flags after -- (-p 512,4096 -n 128 -ngl 99 -fa on -ub 512 -r 3) "
+                                    "(loads a real model: owner's call)")
+    c.add_argument("model")
+    c.add_argument("--server", default="llama-bench")
 
     c = command("import-log", cmd_import_log, "store a saved log as a run, parsed")
     c.add_argument("file")
@@ -459,7 +495,7 @@ def parser():
 
 
 def main(argv=None):
-    """Everything after a lone `--` goes to the server or runner as flags (`run`, `check` and `bmoe-cli`)."""
+    """Everything after a lone `--` goes to the server or runner as flags (`run`, `check`, `bmoe-cli`, `bench`)."""
     sys.stdout.reconfigure(errors="replace")  # log lines may hold characters the console's code page lacks
     argv = list(sys.argv[1:] if argv is None else argv)
     flags = argv[argv.index("--") + 1:] if "--" in argv else []

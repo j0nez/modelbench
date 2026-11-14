@@ -20,7 +20,7 @@ def test_init_import_and_show(home, capsys, tmp_path):
     main(["import-models", str(models)])
     main(["import-log", str(FIXTURES / "bmoe-cli-run-a.log"), "--family", "bmoe", "--model", "9b"])
     out = capsys.readouterr().out
-    assert "3 servers" in out and "added 1: 9b" in out
+    assert "5 servers" in out and "added 1: 9b" in out
     assert "backend  undetermined" in out and "flags    imported, backend-unknown" in out
     assert "ttft_s 15.562" in out
     main(["log", "1", "--kind", "prefill", "--parsed"])
@@ -84,3 +84,23 @@ def test_server_flags(home, capsys):
     assert "--load-mode none --cache-ram 0" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="no server 'nope'"):
         main(["server-flags", "nope", "--", "-x"])
+
+
+def test_served_as_and_a_bench_run(home, capsys, monkeypatch):
+    from modelbench import procs
+    monkeypatch.setattr(procs, "running_model_servers", lambda: [])
+    main(["add-model", "9b", "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf"])
+    main(["served-as", "9b", "ollama", "brain-9b"])
+    assert "9b on ollama: brain-9b" in capsys.readouterr().out
+    from modelbench.store import Store
+    with Store(home / "modelbench.db") as store:
+        assert store.model("9b")["served_as"] == {"ollama": "brain-9b"}
+        store.add_server("fake-bench", "llama-bench", FAKE, flags=["--mode", "llama-bench"])
+    main(["served-as", "9b", "ollama"])
+    with Store(home / "modelbench.db") as store:
+        assert store.model("9b")["served_as"] == {}
+    capsys.readouterr()
+    main(["bench", "9b", "--server", "fake-bench", "--", "-p", "512", "-n", "128", "-ngl", "99"])
+    out = capsys.readouterr().out
+    assert "run 1 (bench): done" in out
+    assert "Q4_K_M   ngl 99  fa -1 ub 512   pp512" in out and "tg128" in out

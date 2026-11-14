@@ -1,8 +1,10 @@
 """A run from start to stored result: its row, its captured log, its provenance, and what its log says (summary,
 backend, flags). `check` starts a server, waits until it is ready, warms it up and stops it; `cli_run` runs bmoe-cli
-once; `import_log` stores a log saved elsewhere; `reparse` re-reads a run's stored lines with the current parsers.
+once; `bench` runs llama-bench once and stores its reference rows; `import_log` stores a log saved elsewhere; `reparse`
+re-reads a run's stored lines with the current parsers.
 """
 
+import json
 import subprocess
 import threading
 import time
@@ -12,14 +14,31 @@ from pathlib import Path
 import httpx
 
 from . import config, hwinfo, procs, telemetry
-from .adapters import NO_WINDOW, BmoeServer, Launch, LlamaServer, NotReady, ServerExited, argv_of, run_bmoe_cli
+from .adapters import (
+    NO_WINDOW,
+    BmoeServer,
+    Launch,
+    LemonadeServer,
+    LlamaServer,
+    LmStudioServer,
+    NotReady,
+    OllamaServer,
+    ServerExited,
+    argv_of,
+    bmoe_cli_command,
+    llama_bench_command,
+    run_cli,
+)
 from .capture import LogCapture
 from .parse import detect_backend, parse_line, summarize
 from .procs import Busy
 from .store import Store
 
-ADAPTERS = {"llamacpp": LlamaServer, "bmoe-server": BmoeServer}
-FAMILIES = {"llamacpp": "llamacpp", "bmoe-server": "bmoe", "bmoe-cli": "bmoe"}
+ADAPTERS = {"llamacpp": LlamaServer, "bmoe-server": BmoeServer, "ollama": OllamaServer, "lmstudio": LmStudioServer,
+            "lemonade": LemonadeServer}
+FAMILIES = {"llamacpp": "llamacpp", "bmoe-server": "bmoe", "bmoe-cli": "bmoe", "ollama": "llamacpp",
+            "lmstudio": "llamacpp", "lemonade": "llamacpp", "llama-bench": "llamacpp"}
+VERSION_ARGS = {"lmstudio": ["version"]}  # `lms version`; the others take --version
 CHECK_PROMPT = "Name three primary colours, one word each."
 DEFAULT_CTX = 4096
 DERIVED_FLAGS = {"backend-unknown", "log-errors"}
@@ -29,11 +48,11 @@ class RunError(RuntimeError):
     """A run can't start: an unknown model or server, or a server of the wrong kind."""
 
 
-def server_version(argv):
+def server_version(argv, kind=None):
     """The first line `<exe> --version` prints (both streams), or None."""
     try:
-        done = subprocess.run([*argv, "--version"], capture_output=True, text=True, timeout=30,
-                              creationflags=NO_WINDOW, encoding="utf-8", errors="replace")
+        done = subprocess.run([*argv, *VERSION_ARGS.get(kind, ["--version"])], capture_output=True, text=True,
+                              timeout=30, creationflags=NO_WINDOW, encoding="utf-8", errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None
     lines = [line.strip() for line in (done.stdout + "\n" + done.stderr).splitlines() if line.strip()]
@@ -65,16 +84,26 @@ def resolve(store, server_name, model_name, kinds):
     return server, model
 
 
-def make_adapter(server, argv, launch, capture):
-    """The adapter for a server row (bmoe-server gets the app's own settings folder)."""
-    extra = (config.home() / "bmoe-data",) if server["kind"] == "bmoe-server" else ()
-    return ADAPTERS[server["kind"]](argv, launch, capture, *extra)
+def served_name(model, kind):
+    """What a server of `kind` that serves many models calls `model`: its `served_as` entry, else the model's name."""
+    return (model.get("served_as") or {}).get(kind) or model["name"]
+
+
+def make_adapter(server, model, argv, launch, capture):
+    """The adapter for a server row: bmoe-server gets the app's own settings folder, a server that serves many models
+    the model's name there."""
+    kind, cls = server["kind"], ADAPTERS[server["kind"]]
+    if kind == "bmoe-server":
+        return cls(argv, launch, capture, config.home() / "bmoe-data")
+    if cls.serves_many:
+        return cls(argv, launch, capture, served_name(model, kind))
+    return cls(argv, launch, capture)
 
 
 def provenance(store, server, model, argv, launch, info=None):
     return {"model": store.model_provenance(model),
             "server": {"name": server["name"], "kind": server["kind"], "exe": server["exe"],
-                       "version": server_version(argv)},
+                       "version": server_version(argv, server["kind"])},
             "launch": {"ctx": launch.ctx, "host": launch.host, "port": launch.port, "flags": launch.flags},
             "info": info}
 
@@ -109,7 +138,7 @@ class Session:
     @property
     def running(self):
         """Whether the server process is alive (loading or ready)."""
-        return self.adapter is not None and self.adapter.proc is not None and self.adapter.proc.poll() is None
+        return self.adapter is not None and self.adapter.alive()
 
     @property
     def loading(self):
@@ -132,7 +161,7 @@ class Session:
             self.run_id = store.new_run(self.kind, family=family, model_id=self.model["id"],
                                         server_id=self.server["id"], ctx=self.launch.ctx)
             self.capture = LogCapture(self.db_path, self.run_id, family)
-            self.adapter = make_adapter(self.server, self.argv, self.launch, self.capture)
+            self.adapter = make_adapter(self.server, self.model, self.argv, self.launch, self.capture)
             store.update_run(self.run_id, command=self.adapter.command())
             timeout = timeout or store.setting("ready_timeout_s", 600)
             if self.watch:
@@ -146,7 +175,7 @@ class Session:
                                                  on_trip=lambda status: adapter.kill())
         try:
             if self.sampler:
-                procs.refuse_if_busy(self.launch.host, self.launch.port)  # before a baseline that would be wasted
+                self.adapter.refuse_if_busy()  # before a baseline that would be wasted
                 with Store(self.db_path) as store:
                     store.update_run(self.run_id, baseline=self.sampler.baseline(store))
                 self.sampler.start()
@@ -229,13 +258,13 @@ def cli_run(store, server_name, model_name, prompt, n_predict=256, ctx=None, fla
     server, model = resolve(store, server_name, model_name, ("bmoe-cli",))
     argv = argv_of(server["exe"])
     launch = Launch(Path(model["path"]), ctx or model["ctx"] or DEFAULT_CTX, flags=[*server["flags"], *flags])
+    command = bmoe_cli_command(argv, launch, prompt, n_predict)
     run_id = store.new_run("cli", family="bmoe", model_id=model["id"], server_id=server["id"], ctx=launch.ctx,
-                           command=[*argv, "-m", str(launch.model), "--ctx-size", str(launch.ctx), "-n",
-                                    str(n_predict), "-p", prompt, *launch.flags])
+                           command=command)
     capture = LogCapture(store.path, run_id, "bmoe")
     status, code, error = "failed", None, None
     try:
-        code = run_bmoe_cli(argv, launch, prompt, n_predict, capture)
+        code = run_cli(command, "bmoe-cli", capture)
         status = "done" if code == 0 else "failed"
         error = None if code == 0 else f"bmoe-cli exited with code {code}"
     except Busy:
@@ -251,6 +280,87 @@ def cli_run(store, server_name, model_name, prompt, n_predict=256, ctx=None, fla
             store.finish_run(run_id, status, exit_code=code, error=error,
                              provenance=provenance(store, server, model, argv, launch))
             finalize(store, run_id)
+    return run_id
+
+
+FA = {"on": 1, "off": 0, "auto": -1, "true": 1, "false": 0}
+
+
+def _flash_attn(value):
+    """llama-bench's flash_attn as 1 on, 0 off, -1 auto (a bool in older builds, a number or a word in newer)."""
+    if isinstance(value, bool | int):
+        return int(value)
+    return FA.get(str(value).strip().lower())
+
+
+def bench_rows(records, model):
+    """llama-bench's JSON records as bench_rows columns: the model, its quant and the offload they ran with."""
+    return [{"model_id": model["id"], "quant": model["quant"], "ngl": r.get("n_gpu_layers"),
+             "fa": _flash_attn(r.get("flash_attn")), "ub": r.get("n_ubatch"), "n_prompt": r.get("n_prompt"),
+             "n_gen": r.get("n_gen"), "avg_ts": r.get("avg_ts"), "stddev_ts": r.get("stddev_ts"), "raw": r}
+            for r in records]
+
+
+def bench(store, server_name, model_name, flags=(), probe=None):
+    """Run llama-bench once on a model with `flags` (`-p 512,4096 -n 128 -ngl 99 -fa on -ub 512 -r 3`): its JSON
+    rows stored as the model's reference rows; the run's id. In-process numbers, no HTTP: the row a server's speed run
+    is read against. Busy (no run kept) when another model server runs. The memory guard watches it like a suite run
+    and stops it when RAM or commit reach their limit."""
+    server, model = resolve(store, server_name, model_name, ("llama-bench",))
+    argv = argv_of(server["exe"])
+    command = llama_bench_command(argv, model["path"], [*server["flags"], *flags])
+    procs.refuse_if_busy()  # before a baseline that would be wasted
+    run_id = store.new_run("bench", family="llamacpp", model_id=model["id"], server_id=server["id"], command=command)
+    capture = LogCapture(store.path, run_id, "llamacpp")
+    own_probe = probe is None
+    probe = probe or telemetry.Probe(hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))
+    running = {}
+    sampler = telemetry.Sampler(store.path, run_id, probe.read, pid=lambda: running.get("pid"),
+                                ram_limit_pct=store.setting("ram_limit_pct", 85),
+                                commit_limit_pct=store.setting("commit_limit_pct", 90),
+                                on_trip=lambda status: running.get("proc") and procs.stop_tree(running["proc"], 5))
+    status, code, error, rows = "failed", None, None, []
+    try:
+        store.update_run(run_id, baseline=sampler.baseline(store))
+        sampler.start()
+        sampler.steady()
+        code = run_cli(command, "llama-bench", capture,
+                       started=lambda proc: running.update(proc=proc, pid=proc.pid))
+        if code != 0:
+            error = f"llama-bench exited with code {code}"
+        else:
+            capture.close()  # every stdout line stored
+            out = "\n".join(line["text"] for line in store.lines(run_id)
+                            if line["source"] == "llama-bench" and line["stream"] == "stdout")
+            try:
+                rows = bench_rows(json.loads(out[out.index("["):]), model)
+                status = "done"
+            except ValueError as exc:
+                error = f"llama-bench's output is not its JSON: {exc}"
+    except Busy:
+        sampler.stop()
+        capture.close()
+        store.delete_run(run_id)
+        raise
+    except KeyboardInterrupt:
+        status, error = "interrupted", "stopped by the owner"
+        raise
+    finally:
+        if store.run(run_id):
+            sampler.stopping()
+            sampler.stop()
+            capture.close()
+            if sampler.tripped:
+                status, error = sampler.tripped
+            store.add_bench_rows(run_id, rows if status == "done" else [])
+            prov = provenance(store, server, model, argv, Launch(Path(model["path"]), None, flags=list(flags)))
+            prov["gpu"] = probe.facts() if hasattr(probe, "facts") else None
+            if own_probe:
+                probe.close()
+            store.finish_run(run_id, status, exit_code=code, error=error, provenance=prov)
+            finalize(store, run_id)
+            store.update_run(run_id, result={"rows": len(rows), "memory": telemetry.peaks(
+                store.telemetry(run_id), store.run(run_id)["baseline"])})
     return run_id
 
 
@@ -313,7 +423,7 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
     launch = Launch(Path(model["path"]), run["ctx"], server["host"], config.get("port") or server["port"],
                     [*server["flags"], *config.get("flags", [])])
     capture = LogCapture(store.path, run_id, run["family"])
-    adapter = make_adapter(server, argv, launch, capture)
+    adapter = make_adapter(server, model, argv, launch, capture)
     store.update_run(run_id, status="running", started_at=time.time(), command=adapter.command())
     own_probe = probe is None
     probe = probe or telemetry.Probe(hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))

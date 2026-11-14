@@ -217,12 +217,50 @@ MIGRATIONS = [
     ALTER TABLE telemetry ADD COLUMN cpu_clock_mhz REAL;
     """,
     _renamed_suites,
+    """
+    -- servers.kind gains the servers of ticket 07 (a CHECK changes only by rebuilding the table; runs refer to its ids,
+    -- which stay)
+    CREATE TABLE servers_new (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('llamacpp', 'bmoe-server', 'bmoe-cli', 'ollama', 'lmstudio', 'lemonade',
+                                           'llama-bench')),
+        exe TEXT NOT NULL,          -- for Ollama its ollama.exe, for LM Studio its lms CLI (the app uses, never starts)
+        host TEXT NOT NULL DEFAULT '127.0.0.1',
+        port INTEGER,               -- NULL for a CLI runner
+        flags TEXT NOT NULL DEFAULT '[]',   -- JSON list, added to every start
+        notes TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO servers_new (id, name, kind, exe, host, port, flags, notes)
+        SELECT id, name, kind, exe, host, port, flags, notes FROM servers;
+    DROP TABLE servers;
+    ALTER TABLE servers_new RENAME TO servers;
+    -- what a server that serves many models calls this one, by server kind: {"ollama": "brain-9b:latest", ...}; a
+    -- kind not listed uses the model's own name
+    ALTER TABLE models ADD COLUMN served_as TEXT NOT NULL DEFAULT '{}';
+    CREATE TABLE bench_rows (        -- llama-bench's in-process numbers: the reference row per model x quant x offload
+        run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        model_id INTEGER REFERENCES models(id),
+        quant TEXT,
+        ngl INTEGER,                 -- -ngl: layers on the GPU
+        fa INTEGER,                  -- -fa: flash attention, 1 on, 0 off, -1 auto
+        ub INTEGER,                  -- -ub: the micro-batch
+        n_prompt INTEGER,            -- a prefill test (pp) when > 0 and n_gen is 0
+        n_gen INTEGER,               -- a decode test (tg)
+        avg_ts REAL,                 -- tokens per second, mean over the repetitions
+        stddev_ts REAL,
+        raw TEXT NOT NULL,           -- JSON: the row as llama-bench wrote it
+        PRIMARY KEY (run_id, seq)
+    );
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
-                "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress"}
+                "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress",
+                "served_as", "raw"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -281,7 +319,14 @@ class Store:
                 self.db.execute(f"PRAGMA user_version = {number}")
                 self.db.execute("COMMIT")
             else:
-                self.db.executescript(f"BEGIN; {step}; PRAGMA user_version = {number}; COMMIT;")
+                # foreign keys off around the step: a table rebuild drops a table others refer to
+                self.db.execute("PRAGMA foreign_keys = OFF")
+                try:
+                    self.db.executescript(f"BEGIN; {step}; PRAGMA user_version = {number}; COMMIT;")
+                finally:
+                    if self.db.in_transaction:
+                        self.db.rollback()
+                    self.db.execute("PRAGMA foreign_keys = ON")
 
     # models
 
@@ -324,7 +369,8 @@ class Store:
         return digest.hexdigest()
 
     def update_model(self, name, /, **values):
-        """Change a model's name, path, ctx or notes; the row. A new path reads the file again and drops the hash."""
+        """Change a model's name, path, ctx, notes or served_as; the row. A new path reads the file again and drops the
+        hash."""
         model = self.model(name)
         if "path" in values and str(values["path"]) != model["path"]:
             values["path"] = str(values["path"])
@@ -601,6 +647,15 @@ class Store:
 
     def samples(self, run_id):
         return self._select("samples", run_id)
+
+    def add_bench_rows(self, run_id, rows):
+        """llama-bench rows of a run, each a dict of the bench_rows columns but run_id and seq."""
+        self._insert("bench_rows", [{"run_id": run_id, "seq": i, **row} for i, row in enumerate(rows)])
+
+    def bench_rows(self, run_id=None, model_id=None):
+        """llama-bench rows, of one run or of every run of one model, newest run first."""
+        sql = "SELECT * FROM bench_rows WHERE run_id = COALESCE(?, run_id) AND model_id IS COALESCE(?, model_id)"
+        return [_row(r) for r in self.db.execute(sql + " ORDER BY run_id DESC, seq", (run_id, model_id))]
 
     def add_telemetry(self, run_id, rows):
         """Sampler ticks, each with its own `seq`."""

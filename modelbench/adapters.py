@@ -1,15 +1,20 @@
-"""Server adapters: start a model server as the app's own child process, wait until its weights are resident, warm it
-up, and stop it, with every line it writes captured into the run's log.
+"""Server adapters: get a model loaded on a server, wait until its weights are resident, warm it up, measure through
+it, and put things back, with every line the server writes captured into the run's log.
 
-The contract (research area 5): ensure_loaded → wait_ready → warmup → measure. llama.cpp and bmoe serve one model per
-process, so ensure_loaded starts the process; servers that load models on request (Ollama, LM Studio; ticket 07) do
-it with an API call instead. "Ready" means weights resident, never "port open". Load time is start to ready, reported
-apart from any request's TTFT. `measure` is `speed.measure`, through `base_url`, `request_extra` and `tokenize`.
+The contract (research area 5): ensure_loaded → wait_ready → warmup → measure → stop. "Ready" means weights resident,
+never "port open"; load time is start to ready, reported apart from any request's TTFT. `measure` is `speed.measure`,
+through `stream`, `server_numbers`, `request_extra`, `model_fields` and `tokenize`.
+
+Two ways in. llama.cpp, bmoe and Lemonade run as the app's own child process (`ManagedServer`): ensure_loaded starts
+it, stop ends it and everything under it. Ollama and LM Studio are the owner's running apps (`OwnerServer`): used only
+when the owner chooses them, a model loaded by an API call or `lms load`, their logs tailed for the run, and at stop
+only a model the app loaded itself is unloaded; the server process is never touched.
 """
 
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +22,8 @@ from pathlib import Path
 import httpx
 
 from . import procs
+from .capture import LogTail
+from .chat import openai_from_ollama, stream_chat, stream_ollama
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 READY_EVERY = 0.25  # seconds between two readiness probes
@@ -32,6 +39,10 @@ class ServerExited(RuntimeError):
 
 class NotReady(RuntimeError):
     """The server didn't report ready in time."""
+
+
+class LoadFailed(NotReady):
+    """The server is up but refused or failed to load the model."""
 
 
 @dataclass
@@ -90,6 +101,17 @@ class ManagedServer:
         """What the server says about itself and its model, for the run's provenance."""
         raise NotImplementedError
 
+    # Servers that serve many models (Ollama, LM Studio, Lemonade) take the name they know the model by as their last
+    # constructor argument (`served`) and send it as every request's `model`. None for a one-model process.
+    serves_many = False
+    served = None
+    # What the server can do beyond the common surface, recorded in the run's provenance.
+    features = ()
+
+    def model_fields(self):
+        """The `model` field a request carries on servers that serve many models."""
+        return {"model": self.served} if self.served else {}
+
     def warmup_extra(self):
         return {}
 
@@ -105,16 +127,56 @@ class ManagedServer:
         """How many tokens `text` is to this server's model, or None when the server can't say."""
         return None
 
+    def stream(self, body):
+        """One streamed chat request (an OpenAI body): what came back and when (`chat.stream_chat`'s shape)."""
+        return stream_chat(self.client, self.base_url + "/chat/completions", body)
+
+    def chat(self, body):
+        """One whole chat request (an OpenAI body): the OpenAI-shaped reply."""
+        response = self.client.post(self.base_url + "/chat/completions", json=body)
+        response.raise_for_status()
+        return response.json()
+
+    def server_numbers(self, streamed, logged):
+        """The server's own view of a request, as {prompt_tokens, prefill_tps, output_tokens, decode_tps, cache_n}:
+        from llama.cpp's `timings`, else from a summary line in its log (bmoe-server's `bmoe: answer:`)."""
+        timings = streamed["timings"]
+        if timings:
+            return {"prompt_tokens": timings.get("prompt_n"), "prefill_tps": timings.get("prompt_per_second"),
+                    "output_tokens": timings.get("predicted_n"), "decode_tps": timings.get("predicted_per_second"),
+                    "cache_n": timings.get("cache_n")}
+        if logged:
+            prefill = logged["prompt_tokens"] / logged["prefill_s"] if logged.get("prefill_s") else logged.get(
+                "prefill_tps")
+            return {"prompt_tokens": logged.get("prompt_tokens"), "prefill_tps": prefill,
+                    "output_tokens": logged.get("tokens"), "decode_tps": logged.get("tps"), "cache_n": None}
+        return None
+
+    def alive(self):
+        """Whether the server still serves the run (loading or ready)."""
+        return self.proc is not None and self.proc.poll() is None
+
+    def check_alive(self):
+        """Raise ServerExited when the process has ended."""
+        code = self.proc.poll()
+        if code is not None:
+            self.capture.event(f"exited with code {code} while loading")
+            raise ServerExited(code)
+
     def kill(self):
         """Stop the process tree now, from any thread (the memory guard); `stop` still closes up afterwards."""
         if self.proc is not None:
             self.capture.event("killed")
             procs.stop_tree(self.proc, timeout=5)
 
+    def refuse_if_busy(self):
+        """Busy when another model server runs or the port is taken."""
+        procs.refuse_if_busy(self.launch.host, self.launch.port)
+
     def ensure_loaded(self):
         """Start the server with the model, its output captured; Busy when another model server runs or the port
         is taken."""
-        procs.refuse_if_busy(self.launch.host, self.launch.port)
+        self.refuse_if_busy()
         command = self.command()
         self.capture.event("start: " + subprocess.list2cmdline(command))
         self.started = time.monotonic()
@@ -125,10 +187,7 @@ class ManagedServer:
         """Seconds from start to ready. ServerExited when the process ends first, NotReady after `timeout`."""
         deadline = self.started + timeout
         while True:
-            code = self.proc.poll()
-            if code is not None:
-                self.capture.event(f"exited with code {code} while loading")
-                raise ServerExited(code)
+            self.check_alive()
             try:
                 if self.ready():
                     load = time.monotonic() - self.started
@@ -145,11 +204,8 @@ class ManagedServer:
         """One chat request with the run's prompt shape, whose numbers are discarded: it pays for template prefill,
         KV allocation and graph capture so the first measured request doesn't."""
         self.capture.event("warmup")
-        body = {"messages": messages, "max_tokens": max_tokens, "temperature": 0, "seed": 0, "stream": False,
-                **self.warmup_extra()}
-        response = self.client.post(self.base_url + "/chat/completions", json=body)
-        response.raise_for_status()
-        return response.json()
+        return self.chat({"messages": messages, "max_tokens": max_tokens, "temperature": 0, "seed": 0,
+                          "stream": False, **self.model_fields(), **self.warmup_extra()})
 
     def stop(self):
         """Stop the server and everything it started; its exit code."""
@@ -219,14 +275,355 @@ class BmoeServer(ManagedServer):
         return self.client.get(self.root + "/api/info", timeout=2).json()
 
 
-def run_bmoe_cli(exe, launch, prompt, n_predict, capture):
-    """Run bmoe-cli once on `prompt`, its output captured; its exit code. Busy when another model server runs."""
+def _background(target):
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    return thread
+
+
+def _answer_error(response):
+    """The error text of a failed HTTP answer: its JSON `error` when it has one."""
+    try:
+        detail = response.json().get("error")
+    except ValueError:
+        detail = None
+    return f"{response.status_code}: {detail or response.text[:300]}"
+
+
+class LemonadeServer(ManagedServer):
+    """Lemonade (`lemond`) as the app's child process: started on its own port, the model loaded with `POST /v1/load`
+    at the run's context, ready when `/v1/health` lists it in `all_models_loaded`. `/v1/stats` gives the
+    backend-measured TTFT of the last request, the only server that reports one; it is stored beside the client's."""
+    kind = "lemonade"
+    family = "llamacpp"  # it serves a GGUF through its bundled llama-server, whose lines land in its log
+    source = "lemond"
+    features = ("logprobs",)
+    serves_many = True
+
+    def __init__(self, exe, launch, capture, served):
+        super().__init__(exe, launch, capture)
+        self.served = served
+        self.load_error = None
+        self._loading = None
+
+    def command(self):
+        launch = self.launch
+        return [*self.exe, "--host", launch.host, "--port", str(launch.port), *launch.flags]
+
+    def health(self):
+        return self.client.get(self.root + "/v1/health", timeout=2).json()
+
+    def check_alive(self):
+        super().check_alive()
+        if self.load_error:
+            self.capture.event(f"load failed: {self.load_error}")
+            raise LoadFailed(f"Lemonade did not load {self.served}: {self.load_error}")
+
+    def ready(self):
+        loaded = self.health().get("all_models_loaded") or []
+        if self._loading is None:  # the server answers: ask for the model
+            self._loading = _background(self._load)
+        return any(m.get("model_name") == self.served for m in loaded)
+
+    def _load(self):
+        self.capture.event(f"load {self.served} with ctx_size {self.launch.ctx}")
+        try:
+            response = self.client.post(self.root + "/v1/load", json={"model_name": self.served,
+                                                                      "ctx_size": self.launch.ctx},
+                                        timeout=httpx.Timeout(10.0, read=None))
+            if response.status_code >= 400:
+                self.load_error = _answer_error(response)
+        except httpx.HTTPError as exc:
+            self.load_error = str(exc) or type(exc).__name__
+
+    def info(self):
+        return {"health": self.health(), "features": list(self.features)}
+
+    def request_extra(self):
+        return {"stream_options": {"include_usage": True}}
+
+    def server_numbers(self, streamed, logged):
+        """Lemonade's `/v1/stats` for the last request: TTFT and decode tok/s measured by the backend, prompt tokens
+        with the cached ones (`cache_tokens`) and those it processed (`input_tokens`)."""
+        try:
+            stats = self.client.get(self.root + "/v1/stats", timeout=5).json()
+        except (httpx.HTTPError, ValueError):
+            return super().server_numbers(streamed, logged)
+        ttft, processed = stats.get("time_to_first_token"), stats.get("input_tokens")
+        return {"prompt_tokens": stats.get("prompt_tokens"),
+                "prefill_tps": processed / ttft if processed and ttft else None,
+                "output_tokens": stats.get("output_tokens"), "decode_tps": stats.get("tokens_per_second"),
+                "cache_n": stats.get("cache_tokens"), "ttft_ms": ttft * 1000 if ttft is not None else None}
+
+
+class OwnerServer(ManagedServer):
+    """A server the owner runs and the app only uses (Ollama, LM Studio). ensure_loaded refuses while another model
+    server process runs, finds the server (NotReady when it isn't up: the app never starts it), starts tailing its
+    log, and loads the model unless it is already loaded; `stop` unloads only a model the app loaded and leaves the
+    server running. `pid` is the process listening on its port, for telemetry; it is never stopped."""
+    LOAD_TTL_S = 900  # a model the app loads unloads itself this long after its last request, should the app die
+    serves_many = True
+
+    def __init__(self, exe, launch, capture, served):
+        super().__init__(exe, launch, capture)
+        self.served = served
+        self.loaded_by_app = False
+        self.load_error = None
+        self._pid = None
+        self._done = self._unloaded = False
+
+    @property
+    def pid(self):
+        return self._pid
+
+    def command(self):
+        return None  # the owner started it
+
+    def loaded(self):
+        """Whether the model is resident on the server."""
+        raise NotImplementedError
+
+    def load(self):
+        """Start loading the model without waiting for it; a failure lands in `load_error`."""
+        raise NotImplementedError
+
+    def unload(self):
+        raise NotImplementedError
+
+    def start_logs(self):
+        pass
+
+    def stop_logs(self):
+        pass
+
+    def ready(self):
+        return self.loaded()
+
+    def alive(self):
+        return self.started is not None and not self._done
+
+    def check_alive(self):
+        if self.load_error:
+            self.capture.event(f"load failed: {self.load_error}")
+            raise LoadFailed(f"{self.kind} did not load {self.served}: {self.load_error}")
+
+    def refuse_if_busy(self):
+        procs.refuse_if_busy()  # its own port is taken by design: only other model servers are in the way
+
+    def ensure_loaded(self):
+        self.refuse_if_busy()
+        self.started = time.monotonic()
+        try:
+            already = self.loaded()
+        except (httpx.HTTPError, ValueError) as exc:
+            self.capture.event(f"{self.kind} does not answer at {self.root}")
+            raise NotReady(f"{self.kind} is not running at {self.root}: start it yourself first; the app never "
+                           "starts or stops it") from exc
+        self._pid = procs.listening_pid(self.launch.host, self.launch.port)
+        self.start_logs()
+        if already:
+            self.capture.event(f"{self.served} is already loaded: the app uses it and leaves it loaded")
+        else:
+            self.loaded_by_app = True
+            self.capture.event(f"load {self.served} with context {self.launch.ctx}")
+            self.load()
+
+    def _unload_once(self):
+        if self.loaded_by_app and not self._unloaded:
+            self._unloaded = True
+            self.capture.event(f"unload {self.served}")
+            try:
+                self.unload()
+            except (httpx.HTTPError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                self.capture.event(f"unload failed: {exc}")
+
+    def kill(self):
+        """The memory guard: unload the model if the app loaded it (the server itself is the owner's)."""
+        if self.started is not None:
+            self.capture.event("killed")
+            self._unload_once()
+
+    def stop(self):
+        if self.started is None or self._done:
+            return None
+        self._done = True
+        self.capture.event("stop")
+        self._unload_once()
+        self.stop_logs()
+        self.client.close()
+        return None
+
+
+OLLAMA_OPTIONS = {"max_tokens": "num_predict", "temperature": "temperature", "top_p": "top_p", "seed": "seed",
+                  "repeat_penalty": "repeat_penalty", "frequency_penalty": "frequency_penalty",
+                  "presence_penalty": "presence_penalty"}
+
+
+def ollama_log():
+    return Path(os.environ.get("LOCALAPPDATA", "")) / "Ollama" / "server.log"
+
+
+class OllamaServer(OwnerServer):
+    """Ollama, driven on its native `/api/chat` (its `/v1` drops `keep_alive`, `options` and the timings): the
+    context pinned with `options.num_ctx` on every request, loaded and kept with `keep_alive`, ready when `/api/ps`
+    lists the model, the server's own numbers from the final stream object in nanoseconds. Its `server.log` (under
+    %LOCALAPPDATA%/Ollama) is tailed for the run."""
+    kind = "ollama"
+    family = "llamacpp"  # its runner is llama.cpp's engine and logs as one
+    source = "ollama"
+    KEEP_ALIVE = f"{OwnerServer.LOAD_TTL_S}s"
+
+    def __init__(self, exe, launch, capture, served, log_path=None):
+        super().__init__(exe, launch, capture, served)
+        self.log_path = Path(log_path) if log_path else ollama_log()
+        self.tail = None
+
+    def _is_ours(self, name):
+        def full(n):
+            return n if ":" in n else f"{n}:latest"
+        return bool(name) and full(name) == full(self.served)
+
+    def _ps(self):
+        return self.client.get(self.root + "/api/ps", timeout=5).json().get("models") or []
+
+    def _ours(self):
+        return next((m for m in self._ps() if self._is_ours(m.get("name")) or self._is_ours(m.get("model"))), None)
+
+    def loaded(self):
+        return self._ours() is not None
+
+    def _generate(self, keep_alive, timeout):
+        return self.client.post(self.root + "/api/generate", timeout=timeout, json={
+            "model": self.served, "keep_alive": keep_alive, "options": {"num_ctx": self.launch.ctx}})
+
+    def load(self):
+        def run():
+            try:
+                response = self._generate(self.KEEP_ALIVE, httpx.Timeout(10.0, read=None))
+                if response.status_code >= 400:
+                    self.load_error = _answer_error(response)
+            except httpx.HTTPError as exc:
+                self.load_error = str(exc) or type(exc).__name__
+        _background(run)
+
+    def unload(self):
+        self._generate(0, 60).raise_for_status()
+
+    def start_logs(self):
+        if self.log_path.is_file():
+            self.tail = LogTail(self.log_path, self.capture, self.source)
+        else:
+            self.capture.event(f"no Ollama log at {self.log_path}: the run has the app's lines only")
+
+    def stop_logs(self):
+        if self.tail:
+            self.tail.stop()
+
+    def info(self):
+        return {"version": self.client.get(self.root + "/api/version", timeout=5).json().get("version"),
+                "ps": self._ours()}
+
+    def native(self, body):
+        """An OpenAI chat body as Ollama's native one: sampler and length into `options`, beside `num_ctx`;
+        `chat_template_kwargs.enable_thinking` as `think`."""
+        options = {"num_ctx": self.launch.ctx}
+        options.update({OLLAMA_OPTIONS[k]: v for k, v in body.items() if k in OLLAMA_OPTIONS})
+        out = {"model": self.served, "messages": body["messages"], "stream": bool(body.get("stream")),
+               "keep_alive": self.KEEP_ALIVE, "options": options}
+        thinking = (body.get("chat_template_kwargs") or {}).get("enable_thinking")
+        if thinking is not None:  # llama.cpp's template switch is Ollama's `think`
+            out["think"] = bool(thinking)
+        if body.get("tools"):
+            out["tools"] = body["tools"]
+        return out
+
+    def stream(self, body):
+        return stream_ollama(self.client, self.root + "/api/chat", self.native(body))
+
+    def chat(self, body):
+        response = self.client.post(self.root + "/api/chat", json=self.native({**body, "stream": False}))
+        response.raise_for_status()
+        return openai_from_ollama(response.json())
+
+    def server_numbers(self, streamed, logged):
+        """Ollama's final object: `prompt_eval_count` counts only the prompt tokens it evaluated (a cached prefix is
+        already subtracted), so prefill tok/s is over those; durations are nanoseconds; `load_duration` is a load
+        inside this request (about 0 once the model is resident)."""
+        t = streamed["timings"]
+        if not t:
+            return None
+
+        def rate(count, ns):
+            return count / (ns / 1e9) if count and ns else None
+        return {"prompt_tokens": t.get("prompt_eval_count"),
+                "prefill_tps": rate(t.get("prompt_eval_count"), t.get("prompt_eval_duration")),
+                "output_tokens": t.get("eval_count"), "decode_tps": rate(t.get("eval_count"), t.get("eval_duration")),
+                "cache_n": None, "load_ms": (t.get("load_duration") or 0) / 1e6}
+
+
+class LmStudioServer(OwnerServer):
+    """LM Studio through its `lms` CLI (the server row's executable) and its API: `/api/v0/models` `state` for
+    loaded, `lms load --ttl --context-length` to load (the server row's flags added), `lms unload` afterwards,
+    `lms log stream` captured for the run. Its reasoning lands inline in `<think>` unless the owner's split toggle is
+    on; both read the same client-side."""
+    kind = "lmstudio"
+    family = "llamacpp"  # its llama.cpp engine's lines reach `lms log stream`
+    source = "lms"
+
+    def __init__(self, exe, launch, capture, served):
+        super().__init__(exe, launch, capture, served)
+        self.loader = self.logs = None
+
+    def _entry(self):
+        models = self.client.get(self.root + "/api/v0/models", timeout=5).json().get("data") or []
+        return next((m for m in models if m.get("id") == self.served), None)
+
+    def loaded(self):
+        return (self._entry() or {}).get("state") == "loaded"
+
+    def load(self):
+        command = [*self.exe, "load", self.served, "--context-length", str(self.launch.ctx), "--ttl",
+                   str(self.LOAD_TTL_S), *self.launch.flags]
+        self.capture.event("start: " + subprocess.list2cmdline(command))
+        self.loader = _popen(command)
+        self.capture.attach(self.loader, "lms load")
+
+    def check_alive(self):
+        code = self.loader.poll() if self.loader else None
+        if code and not self.load_error:
+            self.load_error = f"lms load exited with code {code}"
+        super().check_alive()
+
+    def unload(self):
+        proc = _popen([*self.exe, "unload", self.served])
+        self.capture.attach(proc, "lms unload")
+        proc.wait(60)
+
+    def start_logs(self):
+        self.logs = _popen([*self.exe, "log", "stream"])
+        self.capture.attach(self.logs, "lms log")
+
+    def stop_logs(self):
+        for proc in (self.logs, self.loader):
+            if proc is not None and proc.poll() is None:
+                procs.stop_tree(proc, timeout=5)
+
+    def info(self):
+        return self._entry()
+
+    def request_extra(self):
+        return {"stream_options": {"include_usage": True}}
+
+
+def run_cli(command, source, capture, started=None):
+    """Run a command-line runner once (bmoe-cli, llama-bench), its output captured; its exit code. Busy when another
+    model server runs. `started(proc)` hears of the process once it runs (the memory guard's target)."""
     procs.refuse_if_busy()
-    command = [*exe, "-m", str(launch.model), "--ctx-size", str(launch.ctx), "-n", str(n_predict), "-p", prompt,
-               *launch.flags]
     capture.event("start: " + subprocess.list2cmdline(command))
     proc = _popen(command)
-    capture.attach(proc, "bmoe-cli")
+    capture.attach(proc, source)
+    if started:
+        started(proc)
     try:
         code = proc.wait()
     except BaseException:  # Ctrl+C: don't leave the model loaded
@@ -235,3 +632,13 @@ def run_bmoe_cli(exe, launch, prompt, n_predict, capture):
         raise
     capture.event(f"exited with code {code}")
     return code
+
+
+def bmoe_cli_command(exe, launch, prompt, n_predict):
+    return [*exe, "-m", str(launch.model), "--ctx-size", str(launch.ctx), "-n", str(n_predict), "-p", prompt,
+            *launch.flags]
+
+
+def llama_bench_command(exe, model, flags):
+    """llama-bench on `model` with the run's flags (`-p`, `-n`, `-ngl`, `-fa`, `-ub`, `-r`, ...), JSON on stdout."""
+    return [*exe, "-m", str(model), *flags, "-o", "json"]

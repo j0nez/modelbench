@@ -29,6 +29,20 @@ kind = "bmoe-cli"
 exe = "D:/downloads/bmoe-cli-v0.42.0-windows-x86_64/bmoe-cli.exe"
 flags = ["--auto", "--plan-explain", "--ubatch", "512", "--cache-mb", "4000", "--chatml", "--no-think"]
 
+[servers.llama-bench]
+kind = "llama-bench"
+exe = "D:/llama/llama-bench.exe"
+# The reference row per model x quant x offload (`modelbench bench <model> -- -p 512,4096 -n 256`): the llama-server
+# row's offload, flash attention and KV cache, no memory map (the 9B's mapped copy filled RAM, run 8), 3 repetitions.
+flags = ["-lm", "none", "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-r", "3"]
+
+[servers.lmstudio]
+kind = "lmstudio"
+# LM Studio's `lms` CLI: the app loads and unloads a model with it and streams its log; LM Studio itself is the
+# owner's to start (its server on its default port 1234). A model's LM Studio key: `modelbench served-as`.
+exe = "C:/Users/user/.lmstudio/bin/lms.exe"
+port = 1234
+
 [settings]
 # Abort a run above these (ticket 02). pc.md: 90 % Physical Memory Load is the limit; commit limit = RAM + page file.
 ram_limit_pct = 85

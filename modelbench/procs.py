@@ -10,8 +10,10 @@ import psutil
 
 # Image names of the model servers and runners the app manages; one of these running means the GPU and RAM are
 # taken, whoever started it.
-MODEL_PROCESSES = {"llama-server.exe", "bmoe-server.exe", "bmoe-cli.exe", "llama-bench.exe",
-                   "llama-server", "bmoe-server", "bmoe-cli", "llama-bench"}
+# Ollama and LM Studio aren't here: they idle in the tray with no model loaded, and the app uses them only when the
+# owner chooses them.
+MODEL_PROCESSES = {"llama-server.exe", "bmoe-server.exe", "bmoe-cli.exe", "llama-bench.exe", "lemond.exe",
+                   "llama-server", "bmoe-server", "bmoe-cli", "llama-bench", "lemond"}
 
 
 class Busy(RuntimeError):
@@ -35,6 +37,18 @@ def port_taken(host, port):
         return True
     except OSError:
         return False
+
+
+def listening_pid(host, port):
+    """The pid of the process listening on `port` (a server the owner runs, for telemetry), or None."""
+    try:
+        for conn in psutil.net_connections(kind="tcp"):
+            listening = conn.status == psutil.CONN_LISTEN and conn.laddr and conn.laddr.port == port
+            if listening and conn.pid and conn.laddr.ip in (host, "0.0.0.0", "::"):
+                return conn.pid
+    except (psutil.AccessDenied, OSError):
+        pass
+    return None
 
 
 def refuse_if_busy(host=None, port=None):

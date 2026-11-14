@@ -102,3 +102,51 @@ class LogCapture:
     def _parse(self, text):
         parsed = parse_line(text, self.family) if self.family else None
         return parsed if parsed else (None, None)
+
+
+class LogTail:
+    """The lines a file the app doesn't own gets while a run lasts (Ollama's server.log), into `capture`: read from its
+    size at the start, every `every` seconds, opened read-only and shared each time so the server keeps writing. A
+    file that shrank was rotated: reading restarts at its top."""
+
+    def __init__(self, path, capture, source, every=0.25):
+        self.path, self.capture, self.source, self.every = path, capture, source, every
+        try:
+            self._pos = path.stat().st_size
+        except OSError:
+            self._pos = 0
+        self._partial = b""
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name=f"tail-{source}", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        """Read what is left and stop."""
+        self._stop.set()
+        self._thread.join(5)
+
+    def _run(self):
+        while True:
+            stopping = self._stop.wait(self.every)
+            self._read()
+            if stopping:
+                if self._partial:
+                    self._emit(self._partial)
+                return
+
+    def _read(self):
+        try:
+            if self.path.stat().st_size < self._pos:
+                self._pos, self._partial = 0, b""
+            with open(self.path, "rb") as f:
+                f.seek(self._pos)
+                data = f.read()
+        except OSError:
+            return
+        self._pos += len(data)
+        *lines, self._partial = (self._partial + data).split(b"\n")
+        for line in lines:
+            self._emit(line)
+
+    def _emit(self, raw):
+        self.capture.add(self.source, "log", raw.rstrip(b"\r").decode("utf-8", errors="replace"))

@@ -95,14 +95,17 @@ def logs_root():
 
 
 def model_id(name):
-    """The model as inspect names it: `openai-api/<service>/<model>`, any OpenAI-compatible server."""
-    return "openai-api/modelbench/" + re.sub(r"[^A-Za-z0-9._-]", "_", name or "model")
+    """The model as inspect names it: `openai-api/<service>/<model>`, any OpenAI-compatible server. The name is what
+    the request's `model` says, so a server that serves many models gets its own name for it (`qwen3:8b`,
+    `qwen/qwen3-8b`)."""
+    return "openai-api/modelbench/" + re.sub(r"[^A-Za-z0-9._:/-]", "_", name or "model")
 
 
 def prompt_tokens(adapter, text):
     """The prompt tokens the server records for one chat request with `text` (a calibration request)."""
     response = adapter.client.post(adapter.base_url + "/chat/completions", timeout=REQUEST_TIMEOUT_S, json={
-        "messages": [{"role": "user", "content": text}], "max_tokens": 1, "temperature": 0, "stream": False})
+        "messages": [{"role": "user", "content": text}], "max_tokens": 1, "temperature": 0, "stream": False,
+        **adapter.model_fields()})
     response.raise_for_status()
     return (response.json().get("usage") or {}).get("prompt_tokens")
 
@@ -171,7 +174,8 @@ def measure(store, run_id, suite):
         built.append(tasks.build(test, samples, settings, stop=suite.stop_reason, progress=progress))
     log_dir = logs_root() / f"run-{run_id}"
     model = store.model_by_id(store.run(run_id)["model_id"])
-    logs = inspect_eval(built, model=model_id(model and model["name"]), model_base_url=suite.adapter.base_url,
+    served = suite.adapter.served or (model and model["name"])
+    logs = inspect_eval(built, model=model_id(served), model_base_url=suite.adapter.base_url,
                         model_args={"api_key": "none"}, display="none", log_dir=str(log_dir), max_tasks=1,
                         max_samples=1, fail_on_error=False, retry_on_error=0, **generate_args(cfg))
     for log in logs:
