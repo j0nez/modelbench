@@ -166,6 +166,7 @@ def _serve(port, open_window=_open_or_say):
     from nicegui import app, ui
 
     from . import ui as pages
+    from .quality import viewer
 
     with store() as s:
         s.import_defaults(config.load_defaults())  # settings added since this database was made
@@ -176,7 +177,7 @@ def _serve(port, open_window=_open_or_say):
     app.on_startup(lambda: open_window(f"http://{HOST}:{port}/"))
     app.on_shutdown(queue.stop)
     app.on_shutdown(pages.SESSIONS.stop_all)
-    app.on_shutdown(pages.viewer.stop)
+    app.on_shutdown(viewer.stop)
     app.on_shutdown(pages.MONITOR.stop)
     ui.run(pages.root, host=HOST, port=port, title="modelbench", reload=False, show=False,
            show_welcome_message=False, favicon="📊")

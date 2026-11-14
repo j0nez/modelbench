@@ -7,7 +7,9 @@ from conftest import FAKE, FakeProbe
 from nicegui import ui as nicegui_ui
 from nicegui.testing import user_simulation
 
-from modelbench import config, ui
+from modelbench import config, telemetry, ui
+from modelbench.quality import viewer
+from modelbench.ui import system
 
 pytestmark = pytest.mark.anyio
 
@@ -173,7 +175,7 @@ async def test_quality_runs_show_per_test_on_results_run_and_compare_pages(seede
     store, _ = seeded
     base, other = _quality_run(store, [0, 0, 0, 1]), _quality_run(store, [1, 1, 1, 1])
     opened = []
-    monkeypatch.setattr(ui.viewer, "ensure", lambda port: opened.append(port))
+    monkeypatch.setattr(viewer, "ensure", lambda port: opened.append(port))
     async with user_simulation(root=ui.root) as user:
         await user.open("/")
         await user.should_see("Quality per test")
@@ -265,8 +267,8 @@ async def test_the_results_page_filters_runs(seeded):
 
 
 async def test_the_system_page_shows_the_machine_live(monkeypatch):
-    monitor = ui.telemetry.Monitor(probe=lambda: FakeProbe(), every=0.05)
-    monkeypatch.setattr(ui, "MONITOR", monitor)
+    monitor = telemetry.Monitor(probe=lambda: FakeProbe(), every=0.05)
+    monkeypatch.setattr(system, "MONITOR", monitor)
     try:
         async with user_simulation(root=ui.root) as user:
             await user.open("/system")
