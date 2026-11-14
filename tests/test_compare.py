@@ -209,7 +209,7 @@ def test_the_summary_says_each_run_against_the_baseline_in_words():
     run = [compare._delta(None, "gpu_used_mib", 4096.0, 5120.0)]
     base, other = [_pred(f"s{i}", 0.0, test=t) for t in ("a", "b") for i in range(3)], \
         [_pred(f"s{i}", 1.0, test=t) for t in ("a", "b") for i in range(3)]
-    overall = compare.quality_deltas(compare._pooled(base), compare._pooled(other))
+    overall = compare.quality_deltas(compare.pooled(base), compare.pooled(other))
     assert [d["pairs"] for d in overall if d["metric"] == "score"] == [6]  # the same sample id in two tests: two pairs
     [summary] = compare.summary({"others": [{"label": "#2", "deltas": deltas, "run_deltas": run,
                                              "quality_overall": overall}]})

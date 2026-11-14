@@ -103,7 +103,7 @@ def quality_deltas(base_predictions, other_predictions):
     return out
 
 
-def _pooled(predictions):
+def pooled(predictions):
     """Every test's predictions as one test, "all tests": the overall score's pairs."""
     return [{**p, "test": "all tests", "sample_id": f"{p['test']}/{p['sample_id']}"} for p in predictions]
 
@@ -184,7 +184,7 @@ def compare(store, base_id, other_ids):
         others.append({"run": run, "label": label(run), "deltas": paired_deltas(base_samples, store.samples(i)),
                        "run_deltas": run_deltas(base, run),
                        "quality": quality_deltas(base_predictions, other_predictions := store.predictions(i)),
-                       "quality_overall": quality_deltas(_pooled(base_predictions), _pooled(other_predictions))})
+                       "quality_overall": quality_deltas(pooled(base_predictions), pooled(other_predictions))})
     shown = [base, *(o["run"] for o in others)]
     rows = [{"field": f, "values": [provenance(r)[f] for r in shown]} for f in PROVENANCE]
     return {"base": {"run": base, "label": label(base)}, "others": others, "apart": apart, "notes": notes,

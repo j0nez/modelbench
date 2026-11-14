@@ -1,5 +1,7 @@
 """Each page builds and shows what the database holds, in NiceGUI's in-process user simulation (no browser)."""
 
+import asyncio
+
 import pytest
 from conftest import FAKE, FakeProbe
 from nicegui import ui as nicegui_ui
@@ -405,3 +407,45 @@ async def test_the_sweep_page_shows_each_value_marks_the_best_and_saves_it(profi
         user.find(marker="sweep-save").click()
         await user.should_see("moe-brain-n_cpu_moe-20 saved")
     assert store.profile("moe-brain-n_cpu_moe-20")["start"] == {"flash_attn": "on", "n_cpu_moe": 20}
+
+
+async def test_the_overview_ranks_this_machines_configs_and_says_which_lead_is_real(seeded):
+    store, _ = seeded
+    store.add_model("9b", "D:/models/Qwen3.5-9B-Q4_K_M.gguf", ctx=8192)
+    speed = store.suite("speed")["config"]
+
+    def done(model, decode, machine="16 GB 2x8 @2133", profile="fast"):
+        run_id = store.new_run("suite", status="done", suite="speed", model_id=store.model(model)["id"],
+                               server_id=store.server("fake")["id"], ctx=8192,
+                               config={**speed, "profile": profile}, provenance={"machine": {"label": machine}},
+                               result={"rungs": [{"rung": 4096, "prompt_tokens": 4100, "decode_tps": {"p50": decode},
+                                                  "prefill_tps": {"p50": 900.0}}],
+                                       "memory": {"gpu_used_mib": 6000.0}})
+        for rep, d in enumerate((decode - 1, decode, decode + 1)):
+            store.add_sample(run_id, {"rung": 4096, "rep": rep, "t": float(rep), "decode_tps": d,
+                                      "prefill_tps": 900.0})
+        return run_id
+
+    done("qwen-moe", 20.0)
+    fast = done("9b", 50.0)
+    done("9b", 60.0, machine="32 GB 4x8 @2133")
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/overview")
+        table = user.find(marker="overview-table").elements.pop()
+        # this machine only, by default: the unlabelled seeded run and the other machine's are filtered out
+        assert [(r["model"], r["decode"], r["machine"]) for r in table.rows] == [
+            ("9b", 50.0, "16 GB 2x8 @2133"), ("qwen-moe", 20.0, "16 GB 2x8 @2133")]
+        assert table.rows[0]["balanced"] == 100.0 and table.rows[0]["frontier"] == "on the frontier"
+        assert {r["id"] for r in table.rows[0]["runs"]} == {fast}
+        await user.should_see("a real lead")
+        await user.should_see("9b · fast: 50.0 tok/s, +30.0 tok/s (150 %) over qwen-moe · fast")
+        user.find(marker="overview-machine").elements.pop().value = []  # every machine; another one is labelled
+        for _ in range(50):
+            machines = {r["machine"] for t in user.find(marker="overview-table").elements for r in t.rows}
+            if "32 GB 4x8 @2133 (other machine)" in machines:
+                break
+            await asyncio.sleep(0.02)
+        assert "32 GB 4x8 @2133 (other machine)" in machines
+        user.find(marker="overview-weight-speed").elements.pop().value = 0.0
+        user.find(marker="overview-weight-speed").trigger("change")  # the weights are kept on release
+    assert store.setting("overview_weights")["speed"] == 0.0
