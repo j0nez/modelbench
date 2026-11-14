@@ -1,7 +1,11 @@
 
 
+import json
+from pathlib import Path
+
 import pytest
 from conftest import FAKE, FIXTURES, FakeProbe
+from test_gguf import write_gguf
 
 from modelbench import procs, runs
 
@@ -130,3 +134,48 @@ def test_the_memory_guard_stops_a_session(fake_servers, no_other_servers):
     run = store.run(session.run_id)
     assert run["status"] == "aborted-memory" and "RAM at 90.0 %" in run["error"]
     assert [r for r in store.telemetry(session.run_id) if r["phase"] == "loading"]
+
+
+@pytest.fixture
+def templated(fake_servers, tmp_path):
+    """A model whose GGUF header carries a chat template, and a fake llama-server that records its argv."""
+    store, _ = fake_servers
+    path = tmp_path / "Tiny-Q4_K_M.gguf"
+    write_gguf(path, [("token_embd.weight", 64)], {"general.architecture": (8, "qwen35"),
+                                                     "tokenizer.chat_template": (8, "{{ messages[0]['content'] }}")})
+    store.add_model("tiny", str(path), ctx=4096)
+    record = tmp_path / "record.jsonl"
+    store.add_server("fake-rec", "llamacpp", FAKE, port=store.server("fake-llama")["port"],
+                     flags=["--mode", "llamacpp", "--record", str(record)])
+    return store, record
+
+
+def test_a_session_with_a_system_prompt_starts_on_the_wrapped_template(templated, no_other_servers, tmp_path):
+    store, record = templated
+    session = runs.Session(store.path, "fake-rec", "tiny", system_prompt="You are Ada.", watch=False)
+    session.start(timeout=20)
+    session.stop()
+    argv = json.loads(record.read_text(encoding="utf-8").splitlines()[0])["argv"]
+    template = Path(argv[argv.index("--chat-template-file") + 1])
+    assert "--jinja" in argv and template == tmp_path / "runs" / str(session.run_id) / "chat_template.jinja"
+    text = template.read_text(encoding="utf-8")
+    assert "You are Ada." in text and text.endswith("{{ messages[0]['content'] }}")
+    assert store.run(session.run_id)["provenance"]["system_prompt"] == {"text": "You are Ada.",
+                                                                        "template_file": str(template)}
+
+
+def test_a_system_prompt_is_refused_where_it_cannot_apply(templated, no_other_servers, tmp_path):
+    store, _ = templated
+    with pytest.raises(runs.RunError, match="only on llama.cpp"):
+        runs.Session(store.path, "fake-bmoe", "tiny", system_prompt="You are Ada.")
+    bare = tmp_path / "Bare-Q4_K_M.gguf"
+    write_gguf(bare, [("token_embd.weight", 64)], {"general.architecture": (8, "qwen35")})
+    store.add_model("bare", str(bare))
+    with pytest.raises(runs.RunError, match="has no chat template"):
+        runs.Session(store.path, "fake-rec", "bare", system_prompt="You are Ada.")
+    with pytest.raises(runs.RunError, match="can't read the chat template"):
+        runs.Session(store.path, "fake-rec", "9b", system_prompt="You are Ada.")
+    with pytest.raises(runs.RunError, match="--chat-template-file"):
+        runs.Session(store.path, "fake-rec", "tiny", flags=["--chat-template-file", "x.jinja"],
+                     system_prompt="You are Ada.")
+    assert store.runs() == []

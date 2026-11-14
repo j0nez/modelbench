@@ -5,6 +5,7 @@ re-reads a run's stored lines with the current parsers.
 """
 
 import json
+import shutil
 import subprocess
 import threading
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config, hwinfo, machine, procs, telemetry
+from . import chat_template, config, hwinfo, machine, procs, telemetry
 from .adapters import (
     NO_WINDOW,
     BmoeServer,
@@ -121,16 +122,31 @@ class Session:
     the owner's own use from the UI, `check` for a check) with its log. A `watch`ed session is sampled like a suite
     run: a baseline before the start, telemetry every tick, and the memory guard, which stops the server when RAM or
     commit reach their limit. Each call opens its own database connection, so start and stop may come from different
-    threads."""
+    threads.
+
+    A `system_prompt` (llama.cpp only: the server has no flag for it) goes to every client that sends none: the
+    model's chat template wrapped with it (`chat_template`) is written to the run's folder and the server starts with
+    `--jinja --chat-template-file` it."""
 
     def __init__(self, db_path, server_name, model_name, ctx=None, port=None, flags=(), kind="serve", watch=True,
-                 probe=None):
+                 probe=None, system_prompt=None):
         self.db_path, self.kind, self.watch, self.probe = db_path, kind, watch, probe
         with Store(db_path) as store:
             self.server, self.model = resolve(store, server_name, model_name, ADAPTERS)
         self.argv = argv_of(self.server["exe"])
         self.launch = Launch(Path(self.model["path"]), ctx or self.model["ctx"] or DEFAULT_CTX, self.server["host"],
                              port or self.server["port"], [*self.server["flags"], *flags])
+        self.system_prompt, self.template, self.template_file = system_prompt or None, None, None
+        if self.system_prompt:
+            if self.server["kind"] != "llamacpp":
+                raise RunError("a server's system prompt works only on llama.cpp (through its chat template); "
+                               f"{server_name} is a {self.server['kind']}")
+            if own := [f for f in self.launch.flags if f in chat_template.FLAGS]:
+                raise RunError(f"the system prompt brings its own chat template: drop {own[0]} from the flags")
+            try:
+                self.template = chat_template.for_model(self.launch.model, self.system_prompt)
+            except ValueError as exc:
+                raise RunError(str(exc)) from exc
         self.run_id = self.adapter = self.capture = self.info = self.sampler = None
         self._own_probe = False
         self._stop_lock = threading.Lock()
@@ -161,6 +177,11 @@ class Session:
             self.run_id = store.new_run(self.kind, family=family, model_id=self.model["id"],
                                         server_id=self.server["id"], ctx=self.launch.ctx)
             self.capture = LogCapture(self.db_path, self.run_id, family)
+            if self.template:
+                self.template_file = config.run_dir(self.run_id) / chat_template.FILE
+                self.template_file.parent.mkdir(parents=True, exist_ok=True)
+                self.template_file.write_text(self.template, encoding="utf-8", newline="")
+                self.launch.flags = [*self.launch.flags, "--jinja", "--chat-template-file", str(self.template_file)]
             self.adapter = make_adapter(self.server, self.model, self.argv, self.launch, self.capture)
             store.update_run(self.run_id, command=self.adapter.command())
             timeout = timeout or store.setting("ready_timeout_s", 600)
@@ -189,7 +210,9 @@ class Session:
             self.capture.close()
             with Store(self.db_path) as store:
                 store.delete_run(self.run_id)
-            self.adapter = self.run_id = None
+            if self.template_file:
+                shutil.rmtree(self.template_file.parent, ignore_errors=True)
+            self.adapter = self.run_id = self.template_file = None
             raise
         except KeyboardInterrupt:
             self.stop("interrupted", "stopped by the owner")
@@ -227,6 +250,8 @@ class Session:
             prov = provenance(store, self.server, self.model, self.argv, self.launch, self.info)
             if self.sampler and hasattr(self.probe, "facts"):
                 prov["gpu"] = self.probe.facts()
+            if self.template_file:
+                prov["system_prompt"] = {"text": self.system_prompt, "template_file": str(self.template_file)}
             store.finish_run(self.run_id, status, exit_code=code, error=error, provenance=prov)
             finalize(store, self.run_id)
 

@@ -47,9 +47,9 @@ class Sessions:
         with self._lock:
             return any(s.running for s in self.by_server.values())
 
-    def start(self, server_name, model_name, ctx=None, flags=()):
+    def start(self, server_name, model_name, ctx=None, flags=(), system_prompt=None):
         """Start and wait until ready (on a thread: it may take minutes); Busy or the start's error otherwise."""
-        session = Session(config.db_path(), server_name, model_name, ctx=ctx, flags=flags)
+        session = Session(config.db_path(), server_name, model_name, ctx=ctx, flags=flags, system_prompt=system_prompt)
         with self._lock:
             if server_name in self.by_server:
                 raise Busy(f"{server_name} is already running from here")
@@ -1441,6 +1441,7 @@ def servers_page():
                         ui.button("Stop", on_click=lambda n=srv["name"]: stop(n)).props("color=negative")
                     else:
                         own = {p["name"]: p for p in saved if p["server"] == srv["name"]}
+                        form = {}  # this server's system prompt box, made below the row
                         profile = ui.select({"": "none", **{n: n for n in own}}, label="profile", value="").classes(
                             "w-48").mark(f"profile-{srv['name']}")
                         model = ui.select(models, label="model", with_input=True).classes("w-64").mark(
@@ -1448,16 +1449,29 @@ def servers_page():
                         ctx = ui.number("ctx", format="%d").classes("w-28").mark(f"ctx-{srv['name']}")
                         extra = ui.input("extra flags").classes("w-64").mark(f"extra-{srv['name']}")
 
-                        def fill(e, own=own, model=model, ctx=ctx, extra=extra):  # the profile's model, ctx, flags
+                        def fill(e, own=own, model=model, ctx=ctx, extra=extra, form=form):  # the profile's values
                             if e.value in own:
                                 p = own[e.value]
                                 model.value, ctx.value = p["model"], p["ctx"]
                                 extra.value = views.flags_text(profiles.flags(p))
+                                if "system" in form:
+                                    form["system"].value = p["system_prompt"]
                         profile.on_value_change(fill)
-                        ui.button("Start", on_click=lambda n=srv["name"], m=model, c=ctx, e=extra:
-                                  start(n, m.value, c.value, e.value)).mark(f"start-{srv['name']}")
+                        ui.button("Start", on_click=lambda n=srv["name"], m=model, c=ctx, e=extra, form=form:
+                                  start(n, m.value, c.value, e.value, form["system"].value if form else None)
+                                  ).mark(f"start-{srv['name']}")
+                if session:
+                    continue
+                if srv["kind"] == "llamacpp":
+                    form["system"] = ui.textarea("system prompt: for every client that sends none (through the "
+                                                 "model's chat template)").props("autogrow").classes("w-full").mark(
+                        f"system-{srv['name']}")
+                else:
+                    ui.label("A system prompt reaches only modelbench's own requests here (a profile's, in its runs): "
+                             "this server has no chat template to carry it to other clients.").classes(
+                        "text-xs text-gray-500").mark(f"system-note-{srv['name']}")
 
-    async def start(server_name, model_name, ctx, extra):
+    async def start(server_name, model_name, ctx, extra, system_prompt=None):
         if not model_name:
             _notify_error("choose a model first")
             return
@@ -1465,7 +1479,7 @@ def servers_page():
         ui.notify(f"starting {server_name} with {model_name}…")
         client = ui.context.client  # the refresh below deletes the Start button this handler runs under
         task = asyncio.create_task(run.io_bound(SESSIONS.start, server_name, model_name, _int(ctx),
-                                                views.parse_flags(extra or "")))
+                                                views.parse_flags(extra or ""), (system_prompt or "").strip()))
         await asyncio.sleep(0.5)  # registered and loading: the page shows it with its Stop button
         listing.refresh()
         with client:

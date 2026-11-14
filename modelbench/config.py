@@ -17,6 +17,11 @@ def db_path():
     return home() / "modelbench.db"
 
 
+def run_dir(run_id):
+    """A run's own files (a server's chat template)."""
+    return home() / "runs" / str(run_id)
+
+
 def load_defaults(path=DEFAULTS):
     """{"servers": {name: {...}}, "settings": {key: value}, "suites": {name: {...}}} from defaults.toml."""
     with open(path, "rb") as f:

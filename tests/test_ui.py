@@ -355,3 +355,14 @@ async def test_the_servers_page_starts_from_a_profile(profiled):
         assert user.find(marker="model-fake").elements.pop().value == "qwen-moe"
         assert user.find(marker="ctx-fake").elements.pop().value == 8192
         assert user.find(marker="extra-fake").elements.pop().value == "--n-cpu-moe 30 --flash-attn on --no-warmup"
+        assert user.find(marker="system-fake").elements.pop().value == "Be brief."
+
+
+async def test_the_servers_page_says_where_a_system_prompt_applies(profiled, no_other_servers):
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/servers")
+        await user.should_see(marker="system-note-bmoe-server")  # bmoe has no chat template to carry it
+        user.find(marker="profile-fake").elements.pop().value = "moe-brain"
+        user.find(marker="start-fake").click()  # the prompt reaches the start, which reads the model's template
+        await user.should_see("can't read the chat template", retries=50)
+    assert not ui.SESSIONS.any_running()

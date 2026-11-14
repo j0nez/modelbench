@@ -52,6 +52,9 @@ dev = [
     "pytest>=8.3",
     # ruff: the linter
     "ruff>=0.8",
+    # jinja2 (already installed through inspect-ai and nicegui): renders a server's wrapped chat template in tests, as
+    # Hugging Face renders templates
+    "jinja2>=3.1",
 ]
 
 [build-system]
