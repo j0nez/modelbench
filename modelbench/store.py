@@ -283,13 +283,26 @@ MIGRATIONS = [
         notes TEXT NOT NULL DEFAULT ''
     );
     """,
+    """
+    -- ticket 16: one setting of a base profile over several values; each run of it has config.sweep (this id) and
+    -- config.sweep_value
+    CREATE TABLE sweeps (
+        id INTEGER PRIMARY KEY,
+        created_at REAL NOT NULL,
+        profile TEXT NOT NULL,       -- the base profile's name when the sweep was queued
+        base TEXT NOT NULL,          -- JSON: the base profile's values then (a later edit doesn't change the sweep)
+        setting TEXT NOT NULL,       -- sweeps.settings(): ctx, a start setting, kv_cache or a sampler key
+        "values" TEXT NOT NULL,      -- JSON list, in the order queued
+        suites TEXT NOT NULL         -- JSON list
+    );
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
                 "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress",
-                "served_as", "raw", "start", "sampler"}
+                "served_as", "raw", "start", "sampler", "base", "suites"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -610,6 +623,28 @@ class Store:
 
     def profiles(self):
         return [_row(r) for r in self.db.execute(self.PROFILE_SQL + " ORDER BY profiles.name")]
+
+    # sweeps
+
+    def add_sweep(self, profile, setting, values, suites):
+        """A new sweep of `profile` (a row as `profile()` returns it, kept as its base): its id."""
+        return self.db.execute('INSERT INTO sweeps (created_at, profile, base, setting, "values", suites) '
+                               "VALUES (?, ?, ?, ?, ?, ?)",
+                               (time.time(), profile["name"], json.dumps(profile), setting, json.dumps(values),
+                                json.dumps(suites))).lastrowid
+
+    def sweep(self, sweep_id):
+        """A sweep with its base profile's values, values and suites, or None."""
+        return _row(self.db.execute("SELECT * FROM sweeps WHERE id = ?", (sweep_id,)).fetchone())
+
+    def sweeps(self):
+        """Every sweep, newest first."""
+        return [_row(r) for r in self.db.execute("SELECT * FROM sweeps ORDER BY id DESC")]
+
+    def runs_of_sweep(self, sweep_id):
+        """The ids of a sweep's runs, in the order they were queued."""
+        return [r[0] for r in self.db.execute(
+            "SELECT id FROM runs WHERE json_extract(config, '$.sweep') = ? ORDER BY id", (sweep_id,))]
 
     # runs and their logs
 

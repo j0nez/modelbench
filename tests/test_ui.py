@@ -366,3 +366,42 @@ async def test_the_servers_page_says_where_a_system_prompt_applies(profiled, no_
         user.find(marker="start-fake").click()  # the prompt reaches the start, which reads the model's template
         await user.should_see("can't read the chat template", retries=50)
     assert not ui.SESSIONS.any_running()
+
+
+async def test_the_sweep_form_offers_the_settings_presets_and_queues_the_runs(profiled):
+    store, _ = profiled
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/profiles")
+        await user.should_see("Sweep: one setting over several values")
+        user.find(marker="sweep-setting").elements.pop().value = "n_cpu_moe"
+        assert user.find(marker="sweep-values").elements.pop().value == "20, 26, 32"
+        await user.should_see("-ncmoe 20,26,32")  # speed only: llama-bench's path
+        user.find(marker="sweep-values").elements.pop().value = "20, 32"
+        user.find(marker="sweep-suites").elements.pop().value = ["speed", "tool-use"]
+        user.find(marker="sweep-add").click()
+        await user.should_see("queued 4 runs")
+        await user.should_see(marker="sweep-link")
+    [sweep] = store.sweeps()
+    runs = [store.run(i) for i in store.runs_of_sweep(sweep["id"])]
+    assert [(r["config"]["sweep_value"], r["suite"]) for r in runs] == [
+        (20, "speed"), (20, "tool-use"), (32, "speed"), (32, "tool-use")]
+
+
+async def test_the_sweep_page_shows_each_value_marks_the_best_and_saves_it(profiled):
+    from modelbench import sweeps
+    store, _ = profiled
+    sweep_id = sweeps.queue(store, "moe-brain", "n_cpu_moe", ["20", "32"], ["speed"])
+    fits, too_big = store.runs_of_sweep(sweep_id)
+    store.finish_run(fits, "done", result={"memory": {"gpu_used_mib": 7000.0}})
+    for rep, d in enumerate((30.0, 31.0, 29.0)):
+        store.add_sample(fits, {"rung": 512, "rep": rep, "t": float(rep), "decode_tps": d, "prefill_tps": 300.0})
+    store.finish_run(too_big, "aborted-memory", error="RAM at 90.0 % reached the 85 % limit")
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/sweep/{sweep_id}")
+        await user.should_see("decode tok/s: 20, the only value that ran")
+        rows = user.find(marker="sweep-table").elements.pop().rows
+        assert [(r["value"], r["state"]) for r in rows] == [("20", "done"), ("32", "doesn't fit")]
+        assert rows[0]["decode tok/s"] == "30.0 ±2.5 ★ best" and "RAM at 90.0 %" in rows[1]["note"]
+        user.find(marker="sweep-save").click()
+        await user.should_see("moe-brain-n_cpu_moe-20 saved")
+    assert store.profile("moe-brain-n_cpu_moe-20")["start"] == {"flash_attn": "on", "n_cpu_moe": 20}

@@ -116,11 +116,15 @@ def _profile(store, name):
 def enqueue(store, suite_name, profile_name, **overrides):
     """Queue `suite_name` with the profile's server, model, ctx, flags, sampler, thinking and system prompt: the run's
     id. `overrides` (not None) replace config keys as worker.enqueue's do."""
-    profile = _profile(store, profile_name)
+    return enqueue_profile(store, suite_name, _profile(store, profile_name), **overrides)
+
+
+def enqueue_profile(store, suite_name, profile, **overrides):
+    """`enqueue` with a profile's values as given (a row as `Store.profile` returns it, maybe changed: a sweep's)."""
     try:
         check(profile)
     except ValueError as exc:
-        raise RunError(f"profile {profile_name!r}: {exc}") from exc
+        raise RunError(f"profile {profile['name']!r}: {exc}") from exc
     suite = store.suite(suite_name)
     if suite is None:
         raise RunError(f"no suite {suite_name!r}; `modelbench suites` lists them")

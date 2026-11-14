@@ -29,7 +29,7 @@ MEMORY_SERIES = {"ram_used_mib": "RAM used", "commit_mib": "Commit", "gpu_used_m
 PERCENTILE_KEYS = ("p50", "p90", "p95", "p99")
 
 
-def _measured(samples):
+def measured(samples):
     """{(rung, rep): sample} of the requests that count: no warmup, no error, no prompt cache."""
     return {(s["rung"], s["rep"]): s for s in samples if not s["warmup"] and not s["error"] and not s["nonconforming"]}
 
@@ -57,7 +57,7 @@ def _delta(rung, metric, base, other, pairs=1, ci=None, verdict="one value"):
 def paired_deltas(base_samples, other_samples):
     """Per (prompt size, metric) the paired delta of `other` against `base`: base and other means over the pairs,
     delta, %, the interval, the number of pairs and the verdict."""
-    base, other = _measured(base_samples), _measured(other_samples)
+    base, other = measured(base_samples), measured(other_samples)
     keys = sorted(base.keys() & other.keys())
     out = []
     for rung in sorted({k[0] for k in keys}):

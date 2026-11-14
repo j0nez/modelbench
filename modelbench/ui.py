@@ -12,7 +12,7 @@ import threading
 
 from nicegui import run, ui
 
-from . import app, compare, config, gguf, hwinfo, profiles, request, speed, telemetry, views, worker
+from . import app, compare, config, gguf, hwinfo, profiles, request, speed, sweeps, telemetry, views, worker
 from .procs import Busy, running_model_servers
 from .quality import datasets as quality_tests
 from .quality import suite as quality_suite
@@ -132,7 +132,8 @@ def root():
     _nav(dark)
     ui.sub_pages({"/": results_page, "/run/{run_id}": run_page, "/compare": compare_page,
                   "/compare/{ids}": compare_page, "/queue": queue_page, "/system": system_page, "/models": models_page,
-                  "/servers": servers_page, "/profiles": profiles_page, "/suites": suites_page,
+                  "/servers": servers_page, "/profiles": profiles_page, "/sweep/{sweep_id}": sweep_page,
+                  "/suites": suites_page,
                   "/settings": settings_page}).classes("w-full")
 
 
@@ -1942,6 +1943,203 @@ def profiles_page():
         ui.button("Import from brain", on_click=import_brain).props("flat").tooltip(
             "a profile per model of the brain's models.json, with its ctx; type the sampling values in")
     cards()
+    _sweep_form()
+
+
+# sweeps
+
+SWEEP_ABOUT = ("A sweep runs one setting of a profile over several values, each with the chosen suites, to find the "
+               "best value. One setting at a time on purpose: two at once multiply the runs and hide which one "
+               "helped. Runs queue value by value, in the order typed.")
+SWEEP_METRICS = {"decode_tps": ("decode tok/s", 1), "prefill_tps": ("prefill tok/s", 0), "score": ("quality score", 3),
+                 "vram_mib": ("VRAM peak GiB", 1), "ram_mib": ("RAM peak GiB", 1), "commit_mib": ("commit peak GiB", 1)}
+SWEEP_COLUMNS = ("value", "state", "runs", *(label for label, _ in SWEEP_METRICS.values()), "note")
+SWEEP_VERDICTS = {"best": "the best, apart from the rest", "too few repetitions to tell": "too few repetitions to tell",
+                  "only one value": "the only value that ran"}
+
+
+def _sweep_title(sweep):
+    values = ", ".join(map(str, sweep["values"]))
+    return f"#{sweep['id']} {sweep['profile']}: {sweep['setting']} {values} · {', '.join(sweep['suites'])}"
+
+
+def _values(text):
+    return [v.strip() for v in (text or "").split(",") if v.strip()]
+
+
+def _sweep_form():
+    """The Profiles page's sweep card: a base profile, a setting of its server kind, values (its presets to start
+    with), suites; queues the runs and links to the sweep's page. Below it, every sweep so far."""
+    with app.store() as s:
+        suites = [x["name"] for x in s.suites()]
+        bases = {p["name"]: p for p in s.profiles()}
+    with ui.card().classes("w-full"):
+        ui.label("Sweep: one setting over several values").classes("font-bold")
+        ui.label(SWEEP_ABOUT).classes("text-sm text-gray-600 max-w-[60rem]")
+        with ui.row().classes("items-end gap-4 w-full"):
+            base = ui.select(list(bases), label="base profile", value=next(iter(bases), None)).classes(
+                "w-56").mark("sweep-profile")
+            setting = ui.select({}, label="setting").classes("w-64").mark("sweep-setting")
+            values = ui.input("values, in order (comma-separated)").classes("w-64").mark("sweep-values")
+            picked = ui.select(suites, label="suites", multiple=True, value=[]).props("use-chips").classes(
+                "min-w-[16rem]").mark("sweep-suites")
+        bench = ui.label().classes("text-sm text-gray-600 font-mono")
+        done = ui.row()
+
+        def known():
+            return sweeps.settings(bases[base.value]["server_kind"]) if base.value in bases else {}
+
+        def show_bench():
+            command = setting.value in known() and sweeps.bench_command(
+                {"base": bases[base.value], "setting": setting.value, "values": _values(values.value)})
+            bench.text = ("Speed only: llama-bench runs every value in one go, much faster (it runs every "
+                          f"combination of its lists): {views.flags_text(command)}" if command else "")
+
+        def show_presets():
+            s = known().get(setting.value)
+            values.value = ", ".join(s.presets) if s else ""
+            show_bench()
+
+        def show_settings():
+            options = {k: s.label for k, s in known().items()}
+            setting.set_options(options, value=setting.value if setting.value in options else next(iter(options), None))
+
+        base.on_value_change(show_settings)
+        setting.on_value_change(show_presets)
+        values.on_value_change(show_bench)
+        show_settings()
+        show_presets()
+
+        def add():
+            try:
+                with app.store() as s:
+                    sweep_id = sweeps.queue(s, base.value, setting.value, _values(values.value), picked.value)
+                    n = len(s.runs_of_sweep(sweep_id))
+            except (RunError, ValueError) as exc:
+                _notify_error(f"not queued: {exc}")
+                return
+            ui.notify(f"sweep #{sweep_id}: queued {n} run{'s' if n > 1 else ''}")
+            done.clear()
+            with done:
+                ui.link(f"sweep #{sweep_id}: its result", f"/sweep/{sweep_id}").mark("sweep-link")
+            sweep_list.refresh()
+
+        ui.button("Queue the sweep", on_click=add).mark("sweep-add")
+
+    @ui.refreshable
+    def sweep_list():
+        with app.store() as s:
+            listed = s.sweeps()
+        if listed:
+            ui.label("Sweeps").classes("text-lg mt-4")
+        for sweep in listed:
+            ui.link(_sweep_title(sweep), f"/sweep/{sweep['id']}")
+    sweep_list()
+
+
+def _sweep_cell(row, best, metric, digits):
+    """A metric's mean ± half its interval (memory in GiB), with the best value marked and the ones tied with it."""
+    value = row[metric]
+    if value is None:
+        return "-"
+    if isinstance(value, dict):
+        text = f"{value['mean']:.{digits}f}"
+        if value["ci"]:
+            text += f" ±{(value['ci'][1] - value['ci'][0]) / 2:.{digits}f}"
+    else:
+        text = f"{value / 1024:.{digits}f}"
+    b = best.get(metric)
+    if b and row["value"] == b["value"]:
+        text += " ★ best"
+    elif b and row["value"] in b["tied"]:
+        text += " (= best)"
+    return text
+
+
+def _sweep_chart(result, metric, title, digits):
+    """The metric against the value: a bar per value (its mean) and its 95 % interval as two ticks."""
+    rows = result["rows"]
+    scale = 1 / 1024 if metric in sweeps.MEMORY else 1
+
+    def mean(r):
+        v = r[metric]
+        return None if v is None else round((v["mean"] if isinstance(v, dict) else v) * scale, digits)
+
+    def end(r, i):
+        v = r[metric]
+        return round(v["ci"][i], digits) if isinstance(v, dict) and v["ci"] else None
+
+    categories = [str(r["value"]) + (" (doesn't fit)" if r["state"] == sweeps.DOES_NOT_FIT else "") for r in rows]
+    tick = {"type": "scatter", "symbol": "rect", "symbolSize": [18, 2], "color": "#5f6368", "z": 3}
+    return _echart({
+        "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False,
+        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "toolbox": SAVE_PNG,
+        "color": list(SERIES), "grid": {"left": 60, "right": 20, "top": 45, "bottom": 40},
+        "xAxis": {"type": "category", "data": categories, "name": result["sweep"]["setting"]},
+        "yAxis": {"type": "value", "min": 0},
+        "series": [{"name": title, "type": "bar", "data": [mean(r) for r in rows],
+                    "label": {"show": True, "position": "insideTop", "fontSize": 11}},
+                   {**tick, "name": "95 % interval, low", "data": [end(r, 0) for r in rows]},
+                   {**tick, "name": "95 % interval, high", "data": [end(r, 1) for r in rows]}],
+    }).classes("w-full h-64")
+
+
+def sweep_page(sweep_id: str):
+    with app.store() as s:
+        sweep = s.sweep(_int(sweep_id))
+    if sweep is None:
+        ui.label(f"No sweep {sweep_id}.")
+        return
+    base = sweep["base"]
+    ui.label(f"Sweep {_sweep_title(sweep)}").classes("text-xl")
+    ui.label(f"base: {base['server']} · {base['model']} · ctx {base['ctx'] or 'the model'}"
+             f"'s · {views.flags_text(profiles.flags(base)) or '(no flags)'}").classes("text-sm font-mono")
+    if command := sweeps.bench_command(sweep):
+        ui.label(f"faster through llama-bench (speed only): {views.flags_text(command)}").classes(
+            "text-sm text-gray-600 font-mono")
+
+    @ui.refreshable
+    def body():
+        with app.store() as s:
+            result = sweeps.result(s, sweep["id"])
+        best = result["best"]
+        rows = [{"value": str(r["value"]), "state": r["state"], "runs": " ".join(f"#{x['id']}" for x in r["runs"]),
+                 "note": r["note"] or "", **{label: _sweep_cell(r, best, m, d)
+                                            for m, (label, d) in SWEEP_METRICS.items()}} for r in result["rows"]]
+        ui.table(columns=[{"name": c, "label": c, "field": c, "align": "left"} for c in SWEEP_COLUMNS],
+                 rows=rows).props("dense flat").classes("w-full").mark("sweep-table")
+        ui.label("Means with their 95 % interval. ★ best per metric; '(= best)': its interval overlaps the best's, "
+                 "no real difference. Memory is one peak per run: within 5 % of the lowest is no real difference. "
+                 "A value the memory guard stopped doesn't fit and is never best.").classes(
+            "text-sm text-gray-500 max-w-[60rem]")
+        for m, b in best.items():
+            others = ", ".join(str(v) for v in b["tied"] if v != b["value"])
+            text = f"no real difference to {others}" if b["verdict"] == "no real difference" else \
+                SWEEP_VERDICTS[b["verdict"]]
+            ui.label(f"{SWEEP_METRICS[m][0]}: {b['value']}, {text}").classes("text-sm")
+        if best:
+            with ui.row().classes("items-end gap-4"):
+                by = ui.select({m: SWEEP_METRICS[m][0] for m in best}, label="best by",
+                               value=next(iter(best))).classes("w-56").mark("sweep-save-by")
+
+                def save():
+                    value = best[by.value]["value"]
+                    try:
+                        with app.store() as s:
+                            saved = sweeps.save_profile(s, sweep["id"], value)
+                    except ValueError as exc:
+                        _notify_error(f"not saved: {exc}")
+                        return
+                    ui.notify(f"{saved['name']} saved: {sweep['profile']} with {sweep['setting']} {value}")
+
+                ui.button("Save the best as a profile", on_click=save).mark("sweep-save")
+        for m, (label, digits) in SWEEP_METRICS.items():
+            if any(r[m] is not None for r in result["rows"]):
+                _sweep_chart(result, m, label, digits)
+        return any(r["state"] in LIVE for r in result["rows"])
+
+    if body():
+        ui.timer(5.0, body.refresh)
 
 
 # settings
