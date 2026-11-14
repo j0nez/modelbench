@@ -140,7 +140,8 @@ def label(run):
     return f"#{run['id']} {run.get('model')} @ {run.get('server')}" + (" [spill]" if spilled(run) else "")
 
 
-PROVENANCE = ("model", "sha256", "quant", "server", "build", "backend", "launch", "ctx", "slots", "driver")
+PROVENANCE = ("model", "sha256", "quant", "server", "build", "backend", "launch", "ctx", "slots", "driver",
+              "machine")
 
 
 def provenance(run):
@@ -150,7 +151,8 @@ def provenance(run):
             "quant": (prov.get("model") or {}).get("quant"), "server": run.get("server"),
             "build": (prov.get("server") or {}).get("version"), "backend": run.get("backend"),
             "launch": views.flags_text((prov.get("launch") or {}).get("flags") or []), "ctx": run.get("ctx"),
-            "slots": slots(run), "driver": (prov.get("gpu") or {}).get("driver")}
+            "slots": slots(run), "driver": (prov.get("gpu") or {}).get("driver"),
+            "machine": views.machine_label(prov)}
 
 
 def _apart(base, run):

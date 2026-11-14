@@ -4,12 +4,22 @@ from pathlib import Path
 
 import pytest
 
-from modelbench import procs
+from modelbench import machine, procs
 from modelbench.store import Store
 
 TESTS = Path(__file__).parent
 FAKE = TESTS / "fake_server.py"
 FIXTURES = TESTS / "fixtures"
+
+
+FAKE_MACHINE = {"ram_mib": 16384, "modules": [], "mts": 2133, "cpu": "fake", "commit_limit_mib": 32768,
+                "label": "16 GB 2x8 @2133"}
+
+
+@pytest.fixture(autouse=True)
+def fake_machine(monkeypatch):
+    """No WMI query in tests: every run records this machine."""
+    monkeypatch.setattr(machine, "_facts", FAKE_MACHINE)
 
 
 @pytest.fixture

@@ -24,6 +24,12 @@ def _gib(mib):
     return None if mib is None else round(mib / 1024, 1)
 
 
+def machine_label(prov):
+    """The machine a run was measured on (`16 GB 2x8 @2133`), `(inferred)` for a run from before it was recorded."""
+    m = prov.get("machine") or {}
+    return m.get("label") and m["label"] + (" (inferred)" if m.get("inferred") else "")
+
+
 def result_row(run):
     """One results-table row for a run as `Store.runs` returns it: provenance, backend, flags, speed, peak memory."""
     prov = run.get("provenance") or {}
@@ -40,6 +46,7 @@ def result_row(run):
         "backend": run.get("backend"), "ctx": run.get("ctx"),
         "launch": flags_text((prov.get("launch") or {}).get("flags") or []),
         "flags": ", ".join(run.get("flags") or []), "driver": (prov.get("gpu") or {}).get("driver"),
+        "machine": machine_label(prov),
         "load_s": _round(run.get("ready_s"), 2), "took_s": _round(took(run), 0),
         "gpu_temp": _round(mem.get("gpu_temp_c"), 0), "cpu_temp": _round(mem.get("cpu_temp_c"), 0),
         "prompts": " / ".join(f"{r['prompt_tokens']:.0f}" if r.get("prompt_tokens") else "-" for r in rungs),
@@ -58,7 +65,7 @@ def quality_rows(run):
     and its score, loop rates and how its samples ended."""
     base = result_row(run)
     keep = ("id", "started", "status", "model", "quant", "sha256", "server", "build", "backend", "ctx", "launch",
-            "flags")
+            "flags", "machine")
     return [{**{k: base[k] for k in keep}, "test": t["test"], "n": t["n"], "score": t["score"], "passed": t["passed"],
              "errors": t["errors"], "loop_rate": t["loop_rate"], "text_loop_rate": t["text_loop_rate"],
              "turns": t["turns"], "ends": ", ".join(f"{k} {v}" for k, v in t["terminations"].items()),

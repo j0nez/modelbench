@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import app, config, gguf, hwinfo, runs, worker
+from . import app, config, gguf, hwinfo, machine, runs, worker
 from .procs import Busy
 from .quality import suite as quality
 from .store import Store
@@ -183,6 +183,16 @@ def cmd_served_as(store, args):
 
 def cmd_hash(store, args):
     print(store.hash_model(args.model))
+
+
+def cmd_machine(store, args):
+    m = machine.facts()
+    print(m["label"] + (f"  (read failed: {m['error']})" if m.get("error") else ""))
+    for stick in m["modules"]:
+        print(f"  {stick['slot']:<24} {stick['mib'] // 1024} GB  {stick['mts']} MT/s (SPD {stick['spd_mts']})  "
+              f"{stick['part']}")
+    print(f"  CPU: {m['cpu']}")
+    print(f"  commit limit: {m['commit_limit_mib'] / 1024:.1f} GiB (RAM + page file)")
 
 
 def cmd_servers(store, args):
@@ -396,6 +406,7 @@ def parser():
     c.add_argument("name", nargs="?", default="", help="leave out to use the model's own name")
     c = command("hash", cmd_hash, "SHA-256 a model's file (a 15 GB file takes a minute)")
     c.add_argument("model")
+    command("machine", cmd_machine, "the RAM sticks, speed, CPU and commit limit every new run records")
     command("servers", cmd_servers, "list the servers and runners")
     c = command("server-flags", cmd_server_flags, "replace the flags a server or runner gets at every start with "
                                                   "everything after a lone -- (nothing after it clears them)")

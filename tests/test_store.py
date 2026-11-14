@@ -238,7 +238,7 @@ def test_the_tool_use_suite_takes_its_new_name_and_recall_stops_thinking(tmp_pat
         run_id = s.new_run("suite", suite="quality")
         s.db.execute("ALTER TABLE models DROP COLUMN served_as")  # the step after it
         s.db.execute("DROP TABLE bench_rows")
-        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 2}")
+        s.db.execute("PRAGMA user_version = 6")  # before ticket 10's migration 7
     with Store(tmp_path / "m.db") as s:
         assert s.suite("quality") is None and s.suite("tool-use")["config"] == {"tests": ["bfcl.simple"]}
         assert s.run(run_id)["suite"] == "tool-use"
@@ -253,7 +253,7 @@ def test_the_servers_table_takes_the_new_kinds_and_keeps_its_runs(tmp_path):
         run_id = s.new_run("check", server_id=server["id"])
         s.db.execute("ALTER TABLE models DROP COLUMN served_as")
         s.db.execute("DROP TABLE bench_rows")
-        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")
+        s.db.execute("PRAGMA user_version = 7")  # before ticket 07's migration 8
     with Store(tmp_path / "m.db") as s:
         assert s.server("llama") == {**server}
         assert s.run(run_id)["server_id"] == server["id"]

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config, hwinfo, procs, telemetry
+from . import config, hwinfo, machine, procs, telemetry
 from .adapters import (
     NO_WINDOW,
     BmoeServer,
@@ -105,7 +105,7 @@ def provenance(store, server, model, argv, launch, info=None):
             "server": {"name": server["name"], "kind": server["kind"], "exe": server["exe"],
                        "version": server_version(argv, server["kind"])},
             "launch": {"ctx": launch.ctx, "host": launch.host, "port": launch.port, "flags": launch.flags},
-            "info": info}
+            "info": info, "machine": machine.facts()}
 
 
 class Stopped(RuntimeError):

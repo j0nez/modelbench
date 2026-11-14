@@ -12,6 +12,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from . import machine
+
 
 def _renamed_suites(db):
     """Ticket 10: the tool-use suite was called `quality`; it and its runs take the new name. The instructions and
@@ -24,6 +26,16 @@ def _renamed_suites(db):
         config = json.loads(config)
         if "thinking" not in config:
             db.execute("UPDATE suites SET config = ? WHERE name = ?", (json.dumps({**config, "thinking": "off"}), name))
+
+
+def _machine_before_ticket_11(db):
+    """Ticket 11: runs from before the machine was recorded get the config they were measured on, marked inferred.
+    Imported logs may come from anywhere and stay without one."""
+    for run_id, prov in db.execute("SELECT id, provenance FROM runs WHERE kind != 'import'").fetchall():
+        prov = json.loads(prov)
+        if "machine" not in prov:
+            db.execute("UPDATE runs SET provenance = ? WHERE id = ?",
+                       (json.dumps({**prov, "machine": machine.BEFORE_TICKET_11}), run_id))
 
 
 SUITE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
@@ -254,6 +266,7 @@ MIGRATIONS = [
         PRIMARY KEY (run_id, seq)
     );
     """,
+    _machine_before_ticket_11,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"

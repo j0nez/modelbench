@@ -71,11 +71,12 @@ class Probe:
             self.errors["pdh"] = str(exc)
 
     def facts(self):
-        """The GPU and driver, for a run's provenance."""
+        """The GPU, its VRAM and the driver, for a run's provenance."""
         if not self.nvml:
             return {"errors": self.errors}
         name = self.nvml.nvmlDeviceGetName(self.gpu)
         return {"gpu": name.decode() if isinstance(name, bytes) else name,
+                "vram_mib": round(self.nvml.nvmlDeviceGetMemoryInfo(self.gpu).total / MIB),
                 "driver": self.nvml.nvmlSystemGetDriverVersion(), "errors": self.errors}
 
     def close(self):

@@ -149,10 +149,11 @@ RESULT_COLUMNS = [
     ("commit_net_gib", "Commit +GiB", "right"), ("vram_gib", "VRAM peak GiB", "right"),
     ("gpu_temp", "GPU °C peak", "right"), ("cpu_temp", "CPU °C peak", "right"), ("spill", "Spill", "left"),
     ("flags", "Run flags", "left"), ("launch", "Launch flags", "left"), ("build", "Build", "left"),
-    ("driver", "Driver", "left"), ("sha256", "SHA-256", "left"), ("error", "Error", "left"),
+    ("driver", "Driver", "left"), ("machine", "Machine", "left"), ("sha256", "SHA-256", "left"),
+    ("error", "Error", "left"),
 ]
 DEFAULT_COLUMNS = ["id", "started", "status", "what", "model", "quant", "server", "took_s", "decode_tps",
-                   "prefill_tps", "quality", "ram_pct", "vram_gib", "gpu_temp", "flags"]
+                   "prefill_tps", "quality", "ram_pct", "vram_gib", "gpu_temp", "machine", "flags"]
 
 QUALITY_COLUMNS = [
     ("id", "Run", 70), ("started", "Started", 130), ("test", "Test", 190), ("model", "Model", 170),
@@ -161,7 +162,7 @@ QUALITY_COLUMNS = [
     ("loop_rate", "Loop rate", 90), ("text_loop_rate", "Text loop rate", 120), ("turns", "Turns", 75),
     ("ends", "Ended by", 170), ("output_tokens", "Output tokens", 115), ("time_s", "s per sample", 105),
     ("status", "Status", 90), ("flags", "Run flags", 160), ("launch", "Launch flags", 260), ("build", "Build", 200),
-    ("sha256", "SHA-256", 90),
+    ("machine", "Machine", 150), ("sha256", "SHA-256", 90),
 ]
 
 # a run's status as a badge (Quasar colours); its words always beside the colour
@@ -212,6 +213,8 @@ def results_page():
             "dense outlined use-chips clearable").classes("w-64")
         suites = ui.select(sorted({r["what"] for r in rows}), label="suite", multiple=True).props(
             "dense outlined use-chips clearable").classes("w-56")
+        machines = ui.select(sorted({r["machine"] for r in rows if r["machine"]}), label="machine", multiple=True
+                             ).props("dense outlined use-chips clearable").classes("w-56")
         with_results = ui.switch("only runs with results", value=True)
         ui.space()
         columns = ui.select({f: h for f, h, _ in RESULT_COLUMNS}, label="columns", multiple=True, value=shown).props(
@@ -241,6 +244,7 @@ def results_page():
         text = search.value or ""
         keep = [r for r in data["rows"] if (not statuses.value or r["status"] in statuses.value)
                 and (not suites.value or r["what"] in suites.value)
+                and (not machines.value or r["machine"] in machines.value)
                 and (not with_results.value or r["status"] in ("running", "queued") or r["decode_tps"].strip(" -/")
                      or r["quality"] is not None)
                 and _matches(r, text)]
@@ -255,7 +259,7 @@ def results_page():
         with app.store() as s:
             s.set_setting("results_columns", list(columns.value or DEFAULT_COLUMNS))
 
-    for control in (search, statuses, suites, with_results):
+    for control in (search, statuses, suites, machines, with_results):
         control.on_value_change(apply)
     columns.on_value_change(set_columns)
     table.props["visible-columns"] = list(shown)
@@ -458,7 +462,8 @@ def run_page(run_id: str):
                 ui.label("Setup").classes("text-sm font-medium")
                 with ui.grid(columns="auto 1fr auto 1fr").classes("gap-x-4 gap-y-0 text-sm"):
                     for label, key in (("build", "build"), ("driver", "driver"), ("launch flags", "launch"),
-                                       ("run flags", "flags"), ("sha256", "sha256"), ("spill", "spill")):
+                                       ("run flags", "flags"), ("machine", "machine"), ("sha256", "sha256"),
+                                       ("spill", "spill")):
                         ui.label(label).classes("text-gray-500")
                         ui.label(row[key] if row[key] not in (None, "") else "-").classes("break-all")
         rungs = (r["result"] or {}).get("rungs") or []
