@@ -1,7 +1,7 @@
 import json
 
 from modelbench import machine, views
-from modelbench.store import Store
+from modelbench.store import Store, _machine_before_ticket_11
 
 
 def stick(gb, mts, part="F4-3200C16-8GVKB", slot="DIMM 1", bank="P0 CHANNEL A"):
@@ -46,7 +46,8 @@ def test_old_runs_get_the_config_they_ran_on(tmp_path):
         imported = s.new_run("import", family="llamacpp")
         s.db.execute("UPDATE runs SET provenance = '{\"server\": {}}' WHERE id = ?", (old,))
         # the database as it was before ticket 11's migration
-        s.db.execute(f"PRAGMA user_version = {len(Store.MIGRATIONS) - 1}")
+        s.db.execute("DROP TABLE profiles")  # ticket 13's migration, after it
+        s.db.execute(f"PRAGMA user_version = {Store.MIGRATIONS.index(_machine_before_ticket_11)}")
     with Store(path) as s:
         prov = s.run(old)["provenance"]
         assert prov["machine"]["label"] == "16 GB 2x8 @2133" and prov["machine"]["inferred"]

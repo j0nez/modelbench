@@ -104,3 +104,22 @@ def test_served_as_and_a_bench_run(home, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "run 1 (bench): done" in out
     assert "Q4_K_M   ngl 99  fa -1 ub 512   pp512" in out and "tg128" in out
+
+
+def test_profiles_list_and_queue_a_run(home, capsys):
+    main(["init"])
+    main(["add-model", "9b", "D:/x/Q-9B-Q4_K_M.gguf", "--ctx", "4096"])
+    from modelbench.store import Store
+    with Store(home / "modelbench.db") as store:
+        store.add_profile("9b-brain", "llama-server", "9b", ctx=8192, start={"flash_attn": "on"},
+                          sampler={"top_k": 20}, system_prompt="Be brief.")
+    main(["profiles"])
+    out = capsys.readouterr().out
+    assert "9b-brain" in out and "llama-server" in out and "--flash-attn on" in out and "top_k 20" in out
+    main(["run", "speed", "--profile", "9b-brain", "--queue-only"])
+    assert "queued run 1" in capsys.readouterr().out
+    with Store(home / "modelbench.db") as store:
+        run = store.run(1)
+    assert run["config"]["profile"] == "9b-brain" and run["ctx"] == 8192
+    with pytest.raises(SystemExit, match="--model and --server"):
+        main(["run", "speed", "--queue-only"])

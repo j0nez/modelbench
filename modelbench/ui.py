@@ -1,4 +1,5 @@
-"""The app's pages (NiceGUI): results, a run's live and stored detail, the queue, models, servers, suites, settings.
+"""The app's pages (NiceGUI): results, a run's live and stored detail, the queue, models, servers, profiles, suites,
+settings.
 
 Pages read and write through the same Store, worker and runs calls the CLI uses; anything slow (a server's start, a
 model's hash, the file picker) runs on a thread so the page stays live. A running run's page polls the database every
@@ -11,7 +12,7 @@ import threading
 
 from nicegui import run, ui
 
-from . import app, compare, config, hwinfo, speed, telemetry, views, worker
+from . import app, compare, config, gguf, hwinfo, profiles, request, speed, telemetry, views, worker
 from .procs import Busy, running_model_servers
 from .quality import datasets as quality_tests
 from .quality import suite as quality_suite
@@ -117,8 +118,8 @@ def _nav(dark):
     with ui.header().classes("items-center gap-4 py-2"):
         ui.label("modelbench").classes("text-lg font-bold")
         for label, path in (("Results", "/"), ("Compare", "/compare"), ("Queue", "/queue"), ("System", "/system"),
-                            ("Models", "/models"), ("Servers", "/servers"), ("Suites", "/suites"),
-                            ("Settings", "/settings")):
+                            ("Models", "/models"), ("Servers", "/servers"), ("Profiles", "/profiles"),
+                            ("Suites", "/suites"), ("Settings", "/settings")):
             ui.link(label, path).classes("text-white no-underline")
         ui.space()
         ui.button(icon="light_mode" if dark else "dark_mode", on_click=lambda: _set_dark(not dark)).props(
@@ -131,7 +132,8 @@ def root():
     _nav(dark)
     ui.sub_pages({"/": results_page, "/run/{run_id}": run_page, "/compare": compare_page,
                   "/compare/{ids}": compare_page, "/queue": queue_page, "/system": system_page, "/models": models_page,
-                  "/servers": servers_page, "/suites": suites_page, "/settings": settings_page}).classes("w-full")
+                  "/servers": servers_page, "/profiles": profiles_page, "/suites": suites_page,
+                  "/settings": settings_page}).classes("w-full")
 
 
 # results
@@ -149,7 +151,8 @@ RESULT_COLUMNS = [
     ("commit_net_gib", "Commit +GiB", "right"), ("vram_gib", "VRAM peak GiB", "right"),
     ("gpu_temp", "GPU °C peak", "right"), ("cpu_temp", "CPU °C peak", "right"), ("spill", "Spill", "left"),
     ("flags", "Run flags", "left"), ("launch", "Launch flags", "left"), ("build", "Build", "left"),
-    ("driver", "Driver", "left"), ("machine", "Machine", "left"), ("sha256", "SHA-256", "left"),
+    ("driver", "Driver", "left"), ("machine", "Machine", "left"), ("profile", "Profile", "left"),
+    ("sha256", "SHA-256", "left"),
     ("error", "Error", "left"),
 ]
 DEFAULT_COLUMNS = ["id", "started", "status", "what", "model", "quant", "server", "took_s", "decode_tps",
@@ -463,7 +466,7 @@ def run_page(run_id: str):
                 with ui.grid(columns="auto 1fr auto 1fr").classes("gap-x-4 gap-y-0 text-sm"):
                     for label, key in (("build", "build"), ("driver", "driver"), ("launch flags", "launch"),
                                        ("run flags", "flags"), ("machine", "machine"), ("sha256", "sha256"),
-                                       ("spill", "spill")):
+                                       ("spill", "spill"), ("profile", "profile"), ("sampler", "sampler")):
                         ui.label(label).classes("text-gray-500")
                         ui.label(row[key] if row[key] not in (None, "") else "-").classes("break-all")
         rungs = (r["result"] or {}).get("rungs") or []
@@ -1046,9 +1049,38 @@ def queue_page():
         suites = list(about)
         models = [m["name"] for m in s.models()]
         servers = [x["name"] for x in s.servers() if x["kind"] in ADAPTERS]
+        saved = [p["name"] for p in s.profiles()]
 
     with ui.card().classes("w-full"):
-        ui.label("Queue a run")
+        ui.label("Queue from profiles: every profile with every suite, in the order picked")
+        with ui.row().classes("items-end gap-4 w-full"):
+            chosen = ui.select(saved, label="profiles", multiple=True, value=[]).props("use-chips").classes(
+                "min-w-[20rem]").mark("queue-profiles")
+            picked = ui.select(suites, label="suites", multiple=True, value=[]).props("use-chips").classes(
+                "min-w-[20rem]").mark("queue-suites")
+
+            def add_pairs():
+                if not chosen.value or not picked.value:
+                    _notify_error("pick one or more profiles and one or more suites")
+                    return
+                queued = []
+                try:
+                    with app.store() as s:
+                        for name in chosen.value:
+                            for suite_name in picked.value:
+                                queued.append(profiles.enqueue(s, suite_name, name))
+                except (RunError, ValueError) as exc:
+                    _notify_error(f"{exc}" + (f" (queued before it: runs {queued})" if queued else ""))
+                else:
+                    ui.notify(f"queued {len(queued)} run{'s' if len(queued) > 1 else ''}")
+                queue_list.refresh()
+
+            ui.button("Queue", on_click=add_pairs).mark("queue-profiles-add")
+        if not saved:
+            ui.label("No profiles yet: the Profiles page makes them.").classes("text-sm text-gray-600")
+
+    with ui.card().classes("w-full"):
+        ui.label("Queue a one-off run")
         with ui.row().classes("items-end gap-4"):
             suite = ui.select(suites, label="suite", value=suites[0] if suites else None).classes("w-48").mark(
                 "queue-suite")
@@ -1112,7 +1144,8 @@ def queue_page():
                 ui.link(f"run {run_id}", f"/run/{run_id}")
                 what = (f"{len(r['config']['tests'])} tests, {r['config'].get('limit')} samples each"
                         if r["config"].get("tests") else f"ladder {r['config'].get('ladder')}")
-                ui.label(f"queued: {r['suite']} {r['model']} on {r['server']}, {what}"
+                profile = f" (profile {r['config']['profile']})" if r["config"].get("profile") else ""
+                ui.label(f"queued: {r['suite']} {r['model']} on {r['server']}{profile}, {what}"
                          + (f", flags {views.flags_text(r['config']['flags'])}" if r["config"].get("flags") else ""))
                 ui.button(icon="arrow_upward", on_click=lambda i=run_id: _move(i, -1)).props("flat dense")
                 ui.button(icon="arrow_downward", on_click=lambda i=run_id: _move(i, 1)).props("flat dense")
@@ -1380,6 +1413,7 @@ def servers_page():
     def listing():
         with app.store() as s:
             servers, models = s.servers(), [m["name"] for m in s.models()]
+            saved = s.profiles()
         for srv in servers:
             with ui.card().classes("w-full"):
                 with ui.row().classes("items-center gap-4 w-full"):
@@ -1406,10 +1440,20 @@ def servers_page():
                         ui.link(f"run {session.run_id} (log, telemetry)", f"/run/{session.run_id}")
                         ui.button("Stop", on_click=lambda n=srv["name"]: stop(n)).props("color=negative")
                     else:
+                        own = {p["name"]: p for p in saved if p["server"] == srv["name"]}
+                        profile = ui.select({"": "none", **{n: n for n in own}}, label="profile", value="").classes(
+                            "w-48").mark(f"profile-{srv['name']}")
                         model = ui.select(models, label="model", with_input=True).classes("w-64").mark(
                             f"model-{srv['name']}")
-                        ctx = ui.number("ctx", format="%d").classes("w-28")
+                        ctx = ui.number("ctx", format="%d").classes("w-28").mark(f"ctx-{srv['name']}")
                         extra = ui.input("extra flags").classes("w-64").mark(f"extra-{srv['name']}")
+
+                        def fill(e, own=own, model=model, ctx=ctx, extra=extra):  # the profile's model, ctx, flags
+                            if e.value in own:
+                                p = own[e.value]
+                                model.value, ctx.value = p["model"], p["ctx"]
+                                extra.value = views.flags_text(profiles.flags(p))
+                        profile.on_value_change(fill)
                         ui.button("Start", on_click=lambda n=srv["name"], m=model, c=ctx, e=extra:
                                   start(n, m.value, c.value, e.value)).mark(f"start-{srv['name']}")
 
@@ -1571,11 +1615,11 @@ def suites_page():
     cards()
 
 
-def _sampler_inputs(name, sampler):
-    ui.label("sampler, the same on every server").classes("text-sm mt-2")
+def _sampler_inputs(name, sampler, title="sampler, the same on every server"):
+    ui.label(title).classes("text-sm mt-2")
     with ui.row().classes("gap-4"):
         return {key: ui.input(key, value=str(sampler.get(key, ""))).classes("w-36").mark(f"{name}-{key}")
-                for key in sorted(speed.SAMPLER_KEYS)}
+                for key in request.SAMPLER}
 
 
 def _sampler_values(knobs):
@@ -1672,6 +1716,218 @@ def _number(key, text):
         return int(text)
     value = float(text)
     return int(value) if value.is_integer() and "." not in text else value
+
+
+# profiles
+
+PROFILES_ABOUT = ("A profile is a server and a model with their start settings, sampler, thinking and system prompt, "
+                  "saved to queue again (here, on the Queue page, or `modelbench run SUITE --profile NAME`). A run "
+                  "copies the profile's values, so a later edit doesn't change it. Its sampler overrides the suite's "
+                  "only where set; the run then says 'sampler: profile X', since suites pin the sampler so that loop "
+                  "rates rank models, not samplers. Empty fields keep the server's or the suite's value.")
+
+
+def _text(value):
+    return "" if value is None else str(value)
+
+
+def _known_values(values, current):
+    """A dropdown's options: empty (the default), the known values, and the current one if it isn't among them."""
+    options = ["", *(str(v) for v in values)]
+    return options + ([str(current)] if current is not None and str(current) not in options else [])
+
+
+def profiles_page():
+    ui.label("Profiles").classes("text-xl")
+    ui.label(PROFILES_ABOUT).classes("text-sm text-gray-600 max-w-[60rem]")
+    with ui.dialog() as dialog, ui.card().classes("w-[60rem] max-w-full") as box:  # the page's one, outside the cards
+        pass
+
+    def change(action, done):
+        """A store change: say what happened and redraw the cards; whether it worked."""
+        try:
+            with app.store() as s:
+                action(s)
+        except ValueError as exc:
+            _notify_error(exc)
+            return False
+        ui.notify(done)
+        cards.refresh()
+        return True
+
+    def delete(name):
+        box.clear()
+        with box:
+            ui.label(f"Delete the profile {name}?").classes("font-bold")
+
+            def ok():
+                if change(lambda s: s.delete_profile(name), f"{name} deleted"):
+                    dialog.close()
+            with ui.row():
+                ui.button("OK", on_click=ok).mark("profile-ok")
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+        dialog.open()
+
+    def copy(name):
+        with app.store() as s:
+            new = next(n for n in (f"{name}-copy", *(f"{name}-copy{i}" for i in range(2, 100))) if not s.profile(n))
+        if change(lambda s: s.copy_profile(name, new), f"{new} made from {name}: change what differs"):
+            edit(new)
+
+    def import_brain():
+        with app.store() as s:
+            models_json = s.setting("brain_models_json")
+            servers = [x["name"] for x in s.servers() if x["kind"] == "llamacpp"]
+        if not servers:
+            _notify_error("add a llama.cpp server first")
+            return
+        try:
+            with app.store() as s:
+                added = profiles.import_brain(s, models_json, servers[0])
+        except (OSError, ValueError, KeyError) as exc:
+            _notify_error(f"not imported from {models_json}: {exc}")
+            return
+        ui.notify(f"added {', '.join(added)} on {servers[0]}: type their sampling values in" if added
+                  else "every brain profile is here already")
+        cards.refresh()
+
+    def edit(name=None):
+        with app.store() as s:
+            servers = {x["name"]: x["kind"] for x in s.servers() if x["kind"] in ADAPTERS}
+            models = {m["name"]: m["path"] for m in s.models()}
+            p = s.profile(name) if name else None
+        p = p or {"name": "", "server": next(iter(servers), None), "model": None, "ctx": None, "start": {},
+                  "flags": [], "sampler": {}, "thinking": "", "system_prompt": "", "notes": ""}
+        box.clear()
+        with box:
+            ui.label(f"Profile {name}" if name else "New profile").classes("font-bold")
+            with ui.row().classes("items-end gap-4 w-full"):
+                title = ui.input("name", value=p["name"]).classes("w-56").mark("profile-name")
+                server = ui.select(list(servers), label="server", value=p["server"]).classes("w-48").mark(
+                    "profile-server")
+                model = ui.select(list(models), label="model", value=p["model"], with_input=True).classes(
+                    "w-64").mark("profile-model")
+                ctx = ui.select(_known_values(profiles.ctx_choices(), p["ctx"]), value=_text(p["ctx"]),
+                                label="ctx (empty: the model's)", new_value_mode="add-unique").classes("w-48").mark(
+                    "profile-ctx")
+
+            def trained_ctx():  # 4k up to the GGUF's trained length
+                trained = gguf.trained_ctx(models[model.value]) if model.value in models else None
+                ctx.set_options(_known_values(profiles.ctx_choices(trained), _int(ctx.value)), value=ctx.value)
+            model.on_value_change(trained_ctx)
+            trained_ctx()
+
+            start = {}
+
+            @ui.refreshable
+            def start_settings():
+                start.clear()
+                known = profiles.START.get(servers.get(server.value), {})
+                if not known:
+                    ui.label("This server takes ctx and extra flags only.").classes("text-sm text-gray-600")
+                    return
+                ui.label("server start (empty: the server's default)").classes("text-sm mt-2")
+                with ui.row().classes("items-end gap-4"):
+                    for key, setting in known.items():
+                        value = p["start"].get(key)
+                        if setting.kind == "switch":
+                            field = ui.checkbox(setting.label, value=bool(value))
+                        elif setting.kind == "choice":
+                            field = ui.select({"": "default", **{v: v for v in setting.values}}, label=setting.label,
+                                              value=value or "")
+                        else:
+                            field = ui.select(_known_values(setting.values, value), value=_text(value),
+                                              label=setting.label, new_value_mode="add-unique")
+                        start[key] = field.classes("w-56").mark(f"profile-{key}")
+            server.on_value_change(start_settings.refresh)
+            start_settings()
+            flags = ui.input("extra flags", value=views.flags_text(p["flags"])).classes("w-full font-mono").mark(
+                "profile-flags")
+            knobs = _sampler_inputs("profile", p["sampler"], "sampler (empty: the suite's)")
+            thinking = ui.select({"": "the suite's", **THINKING}, label="thinking", value=p["thinking"]).classes(
+                "w-56").mark("profile-thinking")
+            system = ui.textarea("system prompt: the first message of every request of a run", value=p["system_prompt"]
+                                 ).props("autogrow").classes("w-full").mark("profile-system")
+            notes = ui.textarea("notes", value=p["notes"]).props("autogrow").classes("w-full")
+
+            def start_values():
+                known = profiles.START.get(servers.get(server.value), {})
+                out = {}
+                for key, field in start.items():
+                    if known[key].kind == "switch":
+                        if field.value:
+                            out[key] = True
+                    elif known[key].kind == "choice":
+                        if field.value:
+                            out[key] = field.value
+                    elif text := str(field.value or "").strip():
+                        try:
+                            out[key] = int(text)
+                        except ValueError:
+                            raise ValueError(f"{key}: a whole number, not {text!r}") from None
+                return out
+
+            def save():
+                new_name = title.value.strip()
+                try:
+                    values = {"server": server.value, "model": model.value, "ctx": _int(ctx.value),
+                              "start": start_values(), "flags": views.parse_flags(flags.value or ""),
+                              "sampler": _sampler_values(knobs), "thinking": thinking.value or "",
+                              "system_prompt": system.value.strip(), "notes": notes.value}
+                    if not values["server"] or not values["model"]:
+                        raise ValueError("choose a server and a model")
+                    profiles.check({**values, "server_kind": servers[values["server"]]})
+                    with app.store() as s:
+                        if not name:
+                            s.add_profile(new_name, **values)
+                        else:
+                            if new_name != name:
+                                s.rename_profile(name, new_name)
+                            s.update_profile(new_name, **values)
+                except ValueError as exc:
+                    _notify_error(f"not saved: {exc}")
+                    return
+                ui.notify(f"{new_name} saved")
+                dialog.close()
+                cards.refresh()
+
+            with ui.row():
+                ui.button("Save", on_click=save).mark("profile-save")
+                ui.button("Close", on_click=dialog.close).props("flat")
+        dialog.open()
+
+    @ui.refreshable
+    def cards():
+        with app.store() as s:
+            rows = s.profiles()
+        for p in rows:
+            name = p["name"]
+            with ui.card().classes("w-full"):
+                with ui.row().classes("items-center gap-2 w-full"):
+                    ui.label(name).classes("font-bold text-lg")
+                    ctx = p["ctx"] or "the model's"
+                    ui.label(f"{p['server']} · {p['model']} · ctx {ctx}")
+                    ui.space()
+                    for label, icon, act in (("Edit", "edit", edit), ("Copy", "content_copy", copy),
+                                             ("Delete", "delete", delete)):
+                        ui.button(label, icon=icon, on_click=lambda n=name, act=act: act(n)).props(
+                            "flat dense").mark(f"{name}-{label.lower()}")
+                ui.label(views.flags_text(profiles.flags(p)) or "(no flags)").classes("text-xs font-mono")
+                said = [p["sampler"] and "sampler " + ", ".join(f"{k} {v}" for k, v in p["sampler"].items()),
+                        p["thinking"] and f"thinking {p['thinking']}",
+                        p["system_prompt"] and f"system prompt: {p['system_prompt'][:120]}"]
+                if any(said):
+                    ui.label(" · ".join(x for x in said if x)).classes("text-sm text-gray-600")
+                if p["notes"]:
+                    ui.label(p["notes"]).classes("text-sm")
+        if not rows:
+            ui.label("No profiles yet.")
+
+    with ui.row():
+        ui.button("Add a profile", on_click=lambda: edit()).props("flat").mark("profile-add")
+        ui.button("Import from brain", on_click=import_brain).props("flat").tooltip(
+            "a profile per model of the brain's models.json, with its ctx; type the sampling values in")
+    cards()
 
 
 # settings

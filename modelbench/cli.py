@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import app, config, gguf, hwinfo, machine, runs, worker
+from . import app, config, gguf, hwinfo, machine, profiles, runs, views, worker
 from .procs import Busy
 from .quality import suite as quality
 from .store import Store
@@ -116,6 +116,9 @@ def _show_result(store, run):
     """A suite run's result: one line per prompt size, then the timing check, memory and spill."""
     result = run["result"]
     config = run["config"]
+    if config.get("profile"):
+        print(f"  profile  {config['profile']}" + (f" ({note})" if (note := views.sampler_note(config)) else "")
+              + (", with a system prompt" if config.get("system_prompt") else ""))
     if (store.suite(run["suite"]) or {}).get("kind") == "quality":
         _show_quality(run)
         return
@@ -266,13 +269,37 @@ def _drain(store):
     return ran or []
 
 
+def cmd_profiles(store, args):
+    """Each profile: its server, model and ctx, the flags a start adds, its sampler and system prompt."""
+    saved = store.profiles()
+    for p in saved:
+        ctx = p["ctx"] or "the model's"
+        print(f"{p['name']:<20} {p['server']} · {p['model']} · ctx {ctx}"
+              + (f" · thinking {p['thinking']}" if p["thinking"] else ""))
+        print(f"{'':<20} flags   {views.flags_text(profiles.flags(p)) or '-'}")
+        if p["sampler"]:
+            print(f"{'':<20} sampler " + ", ".join(f"{k} {v}" for k, v in p["sampler"].items()))
+        if p["system_prompt"]:
+            print(f"{'':<20} system  {p['system_prompt'][:100]!r}")
+    if not saved:
+        print("no profiles yet: the Profiles page makes them")
+
+
 def cmd_run(store, args):
     ladder = [int(x) for x in args.ladder.split(",")] if args.ladder else None
-    run_id = worker.enqueue(store, args.suite, args.server, args.model, ctx=args.ctx, port=args.port,
-                            flags=args.flags, ladder=ladder, repetitions=args.reps, output_tokens=args.output_tokens,
-                            warmup=False if args.no_warmup else None, limit=args.limit,
-                            tests=args.tests.split(",") if args.tests else None, thinking=args.thinking,
-                            per_cell=args.per_cell)
+    overrides = {"ladder": ladder, "repetitions": args.reps, "output_tokens": args.output_tokens,
+                 "warmup": False if args.no_warmup else None, "limit": args.limit,
+                 "tests": args.tests.split(",") if args.tests else None, "thinking": args.thinking,
+                 "per_cell": args.per_cell, "port": args.port}
+    if args.profile:
+        if args.model or args.server or args.ctx or args.flags:
+            sys.exit("modelbench: --profile brings its own model, server, ctx and flags")
+        run_id = profiles.enqueue(store, args.suite, args.profile, **overrides)
+    elif not (args.model and args.server):
+        sys.exit("modelbench: a run needs --model and --server, or --profile")
+    else:
+        run_id = worker.enqueue(store, args.suite, args.server, args.model, ctx=args.ctx, flags=args.flags,
+                                **overrides)
     print(f"queued run {run_id}")
     if args.queue_only:
         return
@@ -453,11 +480,14 @@ def parser():
     c.add_argument("--family", choices=["llamacpp", "bmoe"])
 
     command("suites", cmd_suites, "list the suites and their config")
+    command("profiles", cmd_profiles, "list the profiles: saved server, model, flags, sampler and system prompt")
     c = command("run", cmd_run, "queue a suite run and run the queue (one run at a time), then print the result "
                                 "(loads a real model: owner's call)")
     c.add_argument("suite")
-    c.add_argument("--model", required=True)
-    c.add_argument("--server", required=True)
+    c.add_argument("--profile", help="a saved profile: its server, model, ctx, flags, sampler, thinking and system "
+                                     "prompt (`modelbench profiles` lists them)")
+    c.add_argument("--model")
+    c.add_argument("--server")
     c.add_argument("--ctx", type=int)
     c.add_argument("--port", type=int)
     c.add_argument("--ladder", help="prompt sizes in tokens, comma-separated (default: the suite's)")

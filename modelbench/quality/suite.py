@@ -4,9 +4,13 @@ one task per test, one request at a time. inspect's .eval logs stay under `<MODE
 view opens them); each sample's prediction and score go to the database apart, so `rescore` re-scores a run with
 the current scorer and no model.
 
-The sampler is the suite's own, the same on every server (repeat penalty and DRY sent as llama.cpp's own fields), or
-loop rates would rank samplers instead of models. A llama.cpp template that can't take tools (its `/props`
-`chat_template_caps`) is flagged `template-no-tools`: llama.cpp then drops `tools` silently.
+The sampler is the suite's own, the same on every server (top_k, min_p, repeat penalty and DRY sent as llama.cpp's own
+fields), or loop rates would rank samplers instead of models; a run queued from a profile may override it (profiles.py)
+and then says so. A run's system prompt (from its profile) leads every sample's messages (request.with_system); a
+recall sample's stored hash and `reconstruct` cover the sample's own messages without it.
+
+A llama.cpp template that can't take tools (its `/props` `chat_template_caps`) is flagged `template-no-tools`:
+llama.cpp then drops `tools` silently.
 
 Recall tests are built once the server is up, at the suite's `lengths` in the server's own tokens (its /tokenize, or
 two calibration requests' recorded prompt tokens: `tokens-calibrated`), `per_cell` samples per length and depth; a
@@ -25,18 +29,17 @@ from collections import Counter
 from pathlib import Path
 
 from .. import config as app_config
-from .. import runs, telemetry
+from .. import request, runs, telemetry
 from ..runs import RunError, Stopped
-from ..speed import CTX_MARGIN, TokenCounter, check_sampler
+from ..speed import CTX_MARGIN, TokenCounter
 from ..store import Store
 from . import datasets, recall, scoring, tasks
 
 DEFAULTS = {"limit": 25, "max_tokens": 2048, "logprobs": False, "lengths": list(recall.LENGTHS),
             "depths": list(recall.DEPTHS), "per_cell": 2, "recall_seed": 1234, "thinking": "on", **tasks.DEFAULTS}
-THINKING = ("on", "off")
+THINKING = request.THINKING
 REQUEST_TIMEOUT_S = 1800  # one reply of a thinking model on a streamed MoE can take many minutes
 OPENAI_FIELDS = ("temperature", "top_p", "seed", "frequency_penalty", "presence_penalty")
-LLAMACPP_FIELDS = ("repeat_penalty", "dry_multiplier")  # not OpenAI's: sent in the request body as they are
 
 
 def _whole(value, minimum=1):
@@ -64,7 +67,7 @@ def check_config(config):
     if not depths or not isinstance(depths, list) or not all(
             isinstance(d, int | float) and not isinstance(d, bool) and 0 <= d <= 1 for d in depths):
         raise ValueError("depths: one or more positions from 0 (the context's start) to 1 (its end)")
-    check_sampler(config.get("sampler") or {})
+    request.check_sampler(config.get("sampler") or {})
     return config
 
 
@@ -72,9 +75,7 @@ def generate_args(config):
     """inspect's generation settings for a run: the pinned sampler, the reply limit, one request at a time."""
     sampler = config.get("sampler") or {}
     args = {k: sampler[k] for k in OPENAI_FIELDS if k in sampler}
-    extra = {k: sampler[k] for k in LLAMACPP_FIELDS if k in sampler}
-    if config.get("thinking") == "off":
-        extra["chat_template_kwargs"] = {"enable_thinking": False}
+    extra = {**{k: sampler[k] for k in request.LLAMACPP_FIELDS if k in sampler}, **request.thinking_fields(config)}
     if extra:
         args["extra_body"] = extra
     args.update(max_tokens=config.get("max_tokens", DEFAULTS["max_tokens"]), max_connections=1, max_retries=0,
@@ -171,6 +172,7 @@ def measure(store, run_id, suite):
     built = []
     for test, samples in loaded.items():
         suite.capture.event(f"quality test {test}: {len(samples)} samples")
+        samples = [{**x, "messages": request.with_system(x["messages"], cfg.get("system_prompt"))} for x in samples]
         built.append(tasks.build(test, samples, settings, stop=suite.stop_reason, progress=progress))
     log_dir = logs_root() / f"run-{run_id}"
     model = store.model_by_id(store.run(run_id)["model_id"])

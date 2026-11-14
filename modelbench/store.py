@@ -38,7 +38,7 @@ def _machine_before_ticket_11(db):
                        (json.dumps({**prov, "machine": machine.BEFORE_TICKET_11}), run_id))
 
 
-SUITE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 
 MIGRATIONS = [
     """
@@ -267,13 +267,29 @@ MIGRATIONS = [
     );
     """,
     _machine_before_ticket_11,
+    """
+    -- ticket 13: saved run configurations; a run queued from one copies its values into its config and keeps its name
+    CREATE TABLE profiles (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        server_id INTEGER NOT NULL REFERENCES servers(id),
+        model_id INTEGER NOT NULL REFERENCES models(id),
+        ctx INTEGER,                 -- NULL: the model's
+        start TEXT NOT NULL DEFAULT '{}',    -- JSON: server-start settings (profiles.START), flags at a start
+        flags TEXT NOT NULL DEFAULT '[]',    -- JSON list: extra flags, typed by hand
+        sampler TEXT NOT NULL DEFAULT '{}',  -- JSON: the keys set override the suite's sampler
+        thinking TEXT NOT NULL DEFAULT '',   -- '' the suite's, on, off
+        system_prompt TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT ''
+    );
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
                 "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress",
-                "served_as", "raw"}
+                "served_as", "raw", "start", "sampler"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -492,22 +508,23 @@ class Store:
         """Replace a suite's description."""
         self.db.execute("UPDATE suites SET notes = ? WHERE name = ?", (notes, name))
 
-    def _free_suite_name(self, name):
-        if not SUITE_NAME.match(name or ""):
-            raise ValueError(f"{name!r}: a suite name is 1-40 letters, digits, '.', '_' or '-', starting with a letter "
-                             "or digit")
-        if self.suite(name):
-            raise ValueError(f"there is a suite {name!r} already")
+    def _free_name(self, what, name):
+        """ValueError unless `name` is a valid, unused name of a `what` (suite, profile)."""
+        if not NAME.match(name or ""):
+            raise ValueError(f"{name!r}: a {what} name is 1-40 letters, digits, '.', '_' or '-', starting with a "
+                             "letter or digit")
+        if self.db.execute(f"SELECT 1 FROM {what}s WHERE name = ?", (name,)).fetchone():
+            raise ValueError(f"there is a {what} {name!r} already")
 
     def copy_suite(self, name, new_name):
         """A new suite with `name`'s kind, config and description."""
-        self._free_suite_name(new_name)
+        self._free_name("suite", new_name)
         suite = self.suite(name)
         return self.add_suite(new_name, suite["kind"], suite["config"], notes=suite["notes"])
 
     def rename_suite(self, name, new_name):
         """Rename a suite; its runs take the new name."""
-        self._free_suite_name(new_name)
+        self._free_name("suite", new_name)
         self.db.execute("BEGIN")
         self.db.execute("UPDATE suites SET name = ? WHERE name = ?", (new_name, name))
         self.db.execute("UPDATE runs SET suite = ? WHERE suite = ?", (new_name, name))
@@ -526,6 +543,73 @@ class Store:
 
     def suites(self):
         return [_row(r) for r in self.db.execute("SELECT * FROM suites ORDER BY name")]
+
+    # profiles: saved run configurations (ticket 13)
+
+    PROFILE_SQL = ("SELECT profiles.*, servers.name AS server, servers.kind AS server_kind, models.name AS model "
+                   "FROM profiles JOIN servers ON servers.id = profiles.server_id "
+                   "JOIN models ON models.id = profiles.model_id")
+
+    def _profile_refs(self, values):
+        """`server` and `model` names in `values` as their ids."""
+        for key, find in (("server", self.server), ("model", self.model)):
+            if key in values:
+                name = values.pop(key)
+                row = find(name)
+                if row is None:
+                    raise ValueError(f"no {key} {name!r}")
+                values[f"{key}_id"] = row["id"]
+        return values
+
+    def add_profile(self, name, server, model, **values):
+        """A new profile of server and model (names); `values`: ctx, start, flags, sampler, thinking, system_prompt,
+        notes."""
+        self._free_name("profile", name)
+        values = self._profile_refs({"name": name, "server": server, "model": model, **values})
+        values = {k: json.dumps(v) if k in JSON_COLUMNS else v for k, v in values.items()}
+        self.db.execute(f"INSERT INTO profiles ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                        tuple(values.values()))
+        return self.profile(name)
+
+    def update_profile(self, name, /, **values):
+        """Change a profile's server, model (names), ctx, start, flags, sampler, thinking, system_prompt or notes."""
+        profile = self.profile(name)
+        self._update("profiles", profile["id"], self._profile_refs(values))
+        return self.profile(name)
+
+    def copy_profile(self, name, new_name):
+        """A new profile with every value of `name`'s."""
+        p = self.profile(name)
+        return self.add_profile(new_name, p["server"], p["model"], **{k: p[k] for k in (
+            "ctx", "start", "flags", "sampler", "thinking", "system_prompt", "notes")})
+
+    def rename_profile(self, name, new_name):
+        """Rename a profile; the runs still waiting for it take the new name (finished ones keep the name they ran
+        under, like the rest of their copied config)."""
+        self._free_name("profile", new_name)
+        with self.db:
+            self.db.execute("BEGIN")
+            self.db.execute("UPDATE profiles SET name = ? WHERE name = ?", (new_name, name))
+            self.db.execute("UPDATE runs SET config = json_set(config, '$.profile', ?) "
+                            "WHERE status IN ('queued', 'running') AND json_extract(config, '$.profile') = ?",
+                            (new_name, name))
+
+    def delete_profile(self, name):
+        """Delete a profile; ValueError while a queued or running run uses it (finished runs keep its values in their
+        config)."""
+        waiting = self.db.execute("SELECT COUNT(*) FROM runs WHERE status IN ('queued', 'running') AND "
+                                  "json_extract(config, '$.profile') = ?", (name,)).fetchone()[0]
+        if waiting:
+            raise ValueError(f"profile {name!r} has {waiting} queued or running run{'s' if waiting > 1 else ''}; "
+                             "cancel them or let them finish first")
+        self.db.execute("DELETE FROM profiles WHERE name = ?", (name,))
+
+    def profile(self, name):
+        """A profile with its server's name and kind and its model's name, or None."""
+        return _row(self.db.execute(self.PROFILE_SQL + " WHERE profiles.name = ?", (name,)).fetchone())
+
+    def profiles(self):
+        return [_row(r) for r in self.db.execute(self.PROFILE_SQL + " ORDER BY profiles.name")]
 
     # runs and their logs
 

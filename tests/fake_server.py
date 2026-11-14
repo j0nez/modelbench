@@ -3,7 +3,7 @@
     python fake_server.py --mode llamacpp|bmoe|ollama|lmstudio|lemonade|lms|llama-bench [--load-seconds S]
                           [--die-while-loading] [--log FILE] [--ttft-ms MS] [--itl-ms MS] [--cache-n N]
                           [--reasoning N] [--empty-answer] [--models A,B] [--preloaded A] [--server-log FILE]
-                          [--tool-request] <server args>
+                          [--tool-request] [--record FILE] <server args>
 
 It takes the real servers' arguments (--port, --host; the rest are ignored) and prints FILE's lines to stderr while
 "loading", then serves: llama.cpp's /health (503, then 200), /props and /tokenize (one token per word), or bmoe's
@@ -13,6 +13,7 @@ as reasoning_content); llama mode ends with a `timings` block, bmoe mode logs a 
 the words of the messages. A whole answer to a request with `tools` calls the first tool with `{}` (arguments as a
 JSON string, as llama.cpp sends them), and answers in text once the last message is a tool result; without tools it
 answers a RULER needle's number when the last message holds one, else "ok". --version prints a version line and exits.
+--record appends JSON lines to FILE: {"argv": [...]} at the start, then {"path": ..., "body": ...} per POST.
 
 The servers that serve many models know --models (comma-separated; --preloaded is loaded from the start) and load one
 in --load-seconds:
@@ -120,6 +121,7 @@ def main():
     parser.add_argument("--preloaded")
     parser.add_argument("--server-log")
     parser.add_argument("--tool-request", action="store_true")
+    parser.add_argument("--record")
     if "--mode" in sys.argv and sys.argv[sys.argv.index("--mode") + 1] == "llama-bench":
         return llama_bench(sys.argv[1:])
     args, rest = parser.parse_known_args()
@@ -130,6 +132,12 @@ def main():
         return
     loaded = threading.Event()
     requests = []
+
+    def record(entry):
+        if args.record:
+            with open(args.record, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+    record({"argv": sys.argv[1:]})
     known = args.models.split(",")
     resident = {args.preloaded} if args.preloaded else set()  # models loaded, on the servers that serve many
     last = {}  # lemonade's /v1/stats: the last request's numbers
@@ -187,6 +195,7 @@ def main():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(body)
+            record({"path": self.path, "body": body})
             mode = args.mode
             if self.path == "/tokenize" and mode == "llamacpp":
                 self.reply(200, {"tokens": list(range(len(body["content"].split())))})

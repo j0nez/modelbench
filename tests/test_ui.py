@@ -291,3 +291,67 @@ async def test_a_suite_of_ones_own_is_copied_renamed_described_and_deleted(seede
         user.find(marker="suite-ok").click()
         await user.should_see("recall-1 deleted")
     assert store.suite("recall-1") is None
+
+
+@pytest.fixture
+def profiled(seeded):
+    store, run_id = seeded
+    store.add_profile("moe-brain", "fake", "qwen-moe", ctx=8192, start={"flash_attn": "on", "n_cpu_moe": 30},
+                      flags=["--no-warmup"], sampler={"top_k": 20}, thinking="off", system_prompt="Be brief.")
+    return store, run_id
+
+
+async def test_a_profile_is_copied_for_one_change_and_saved(profiled):
+    store, _ = profiled
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/profiles")
+        await user.should_see("moe-brain")
+        await user.should_see("--n-cpu-moe 30 --flash-attn on --no-warmup")
+        user.find(marker="moe-brain-copy").click()
+        await user.should_see("moe-brain-copy")  # the copy's form opens
+        user.find(marker="profile-cache_type_k").elements.pop().value = "q4_0"
+        user.find(marker="profile-top_k").clear().type("40")
+        user.find(marker="profile-save").click()
+        await user.should_see("moe-brain-copy saved")
+    copy = store.profile("moe-brain-copy")
+    assert copy["start"] == {"flash_attn": "on", "n_cpu_moe": 30, "cache_type_k": "q4_0"}
+    assert copy["sampler"] == {"top_k": 40} and copy["system_prompt"] == "Be brief."
+    assert store.profile("moe-brain")["sampler"] == {"top_k": 20}
+
+
+async def test_a_bad_profile_value_is_refused_and_a_used_profile_stays(profiled):
+    store, _ = profiled
+    store.new_run("suite", status="queued", suite="speed", config={"profile": "moe-brain"})
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/profiles")
+        user.find(marker="moe-brain-edit").click()
+        user.find(marker="profile-temperature").clear().type("5")
+        user.find(marker="profile-save").click()
+        await user.should_see("temperature")
+        user.find(marker="moe-brain-delete").click()
+        user.find(marker="profile-ok").click()
+        await user.should_see("queued or running run")
+    assert store.profile("moe-brain")["sampler"] == {"top_k": 20}
+
+
+async def test_the_queue_form_queues_every_profile_and_suite_pair(profiled):
+    store, _ = profiled
+    store.copy_profile("moe-brain", "moe-q4")
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/queue")
+        user.find(marker="queue-profiles").elements.pop().value = ["moe-brain", "moe-q4"]
+        user.find(marker="queue-suites").elements.pop().value = ["speed", "tool-use"]
+        user.find(marker="queue-profiles-add").click()
+        await user.should_see("queued 4 runs")
+    queued = [store.run(i) for i in store.queued()][1:]  # the seeded run is first
+    assert [(r["config"]["profile"], r["suite"]) for r in queued] == [
+        ("moe-brain", "speed"), ("moe-brain", "tool-use"), ("moe-q4", "speed"), ("moe-q4", "tool-use")]
+
+
+async def test_the_servers_page_starts_from_a_profile(profiled):
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/servers")
+        user.find(marker="profile-fake").elements.pop().value = "moe-brain"
+        assert user.find(marker="model-fake").elements.pop().value == "qwen-moe"
+        assert user.find(marker="ctx-fake").elements.pop().value == 8192
+        assert user.find(marker="extra-fake").elements.pop().value == "--n-cpu-moe 30 --flash-attn on --no-warmup"

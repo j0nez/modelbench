@@ -121,6 +121,7 @@ def test_migration_3_renames_the_early_samples_column(tmp_path):
             s.db.execute(f"ALTER TABLE telemetry DROP COLUMN {column}")
         s.db.execute("ALTER TABLE models DROP COLUMN served_as")  # migration 8's
         s.db.execute("DROP TABLE bench_rows")
+        s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("PRAGMA user_version = 2")
     with Store(tmp_path / "m.db") as s:
         columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]
@@ -238,6 +239,7 @@ def test_the_tool_use_suite_takes_its_new_name_and_recall_stops_thinking(tmp_pat
         run_id = s.new_run("suite", suite="quality")
         s.db.execute("ALTER TABLE models DROP COLUMN served_as")  # the step after it
         s.db.execute("DROP TABLE bench_rows")
+        s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("PRAGMA user_version = 6")  # before ticket 10's migration 7
     with Store(tmp_path / "m.db") as s:
         assert s.suite("quality") is None and s.suite("tool-use")["config"] == {"tests": ["bfcl.simple"]}
@@ -253,6 +255,7 @@ def test_the_servers_table_takes_the_new_kinds_and_keeps_its_runs(tmp_path):
         run_id = s.new_run("check", server_id=server["id"])
         s.db.execute("ALTER TABLE models DROP COLUMN served_as")
         s.db.execute("DROP TABLE bench_rows")
+        s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("PRAGMA user_version = 7")  # before ticket 07's migration 8
     with Store(tmp_path / "m.db") as s:
         assert s.server("llama") == {**server}
@@ -284,3 +287,35 @@ def test_defaults_describe_the_suites_the_owner_left_undescribed(store):
     assert store.suite("recall")["notes"].startswith("Does the model find facts")
     assert store.suite("speed")["notes"] == "mine"
     assert all(s["notes"] for s in store.suites())
+
+
+def test_profiles_add_edit_copy_rename_and_delete(store):
+    store.add_model("9b", "D:/m/9b.gguf", ctx=8192)
+    store.add_server("llama", "llamacpp", "llama-server.exe", port=8090)
+    p = store.add_profile("9b-fast", "llama", "9b", ctx=16384, start={"flash_attn": "on"}, sampler={"top_k": 20},
+                          thinking="off", system_prompt="Be brief.")
+    assert (p["server"], p["model"], p["ctx"], p["start"], p["sampler"]) == ("llama", "9b", 16384,
+                                                                            {"flash_attn": "on"}, {"top_k": 20})
+    assert store.update_profile("9b-fast", flags=["--no-warmup"])["flags"] == ["--no-warmup"]
+    copy = store.copy_profile("9b-fast", "9b-q4kv")
+    assert (copy["system_prompt"], copy["flags"], copy["thinking"]) == ("Be brief.", ["--no-warmup"], "off")
+    with pytest.raises(ValueError, match="already"):
+        store.copy_profile("9b-fast", "9b-q4kv")
+    with pytest.raises(ValueError, match="a profile name"):
+        store.add_profile("bad name", "llama", "9b")
+    run_id = store.new_run("suite", status="queued", config={"profile": "9b-q4kv"})
+    ran = store.new_run("suite", status="done", config={"profile": "9b-q4kv"})
+    store.rename_profile("9b-q4kv", "9b-kv")
+    assert store.run(run_id)["config"]["profile"] == "9b-kv"
+    assert store.run(ran)["config"]["profile"] == "9b-q4kv"  # what it ran under
+    with pytest.raises(ValueError, match="queued"):
+        store.delete_profile("9b-kv")
+    store.update_run(run_id, status="done")
+    store.delete_profile("9b-kv")
+    assert [p["name"] for p in store.profiles()] == ["9b-fast"]
+
+
+def test_a_profile_names_the_server_it_cant_find(store):
+    store.add_model("9b", "D:/m/9b.gguf")
+    with pytest.raises(ValueError, match="no server 'gone'"):
+        store.add_profile("p", "gone", "9b")

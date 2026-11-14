@@ -91,3 +91,13 @@ def moe_offload(path, vram_mib, reserve_mib=1024, kv_mib=0):
             "reserve_mib": reserve_mib, "kv_mib": kv_mib,
             "room_mib": round(room / MIB, 1), "gpu_expert_layers": fit, "n_cpu_moe": len(per_layer) - fit,
             "gpu_mib": round((other + fit * layer) / MIB, 1), "cpu_mib": round((len(per_layer) - fit) * layer / MIB, 1)}
+
+
+def trained_ctx(path):
+    """The context the model was trained for (`<arch>.context_length`), or None when the file can't say."""
+    try:
+        kv = read_header(path)["kv"]
+    except (OSError, ValueError):
+        return None
+    value = kv.get(f"{kv.get('general.architecture')}.context_length")
+    return value if isinstance(value, int) and value > 0 else None

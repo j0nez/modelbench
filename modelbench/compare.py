@@ -141,7 +141,7 @@ def label(run):
 
 
 PROVENANCE = ("model", "sha256", "quant", "server", "build", "backend", "launch", "ctx", "slots", "driver",
-              "machine")
+              "machine", "sampler")
 
 
 def provenance(run):
@@ -152,7 +152,8 @@ def provenance(run):
             "build": (prov.get("server") or {}).get("version"), "backend": run.get("backend"),
             "launch": views.flags_text((prov.get("launch") or {}).get("flags") or []), "ctx": run.get("ctx"),
             "slots": slots(run), "driver": (prov.get("gpu") or {}).get("driver"),
-            "machine": views.machine_label(prov)}
+            "machine": views.machine_label(prov),
+            "sampler": views.sampler_note(run.get("config") or {}) or "the suite's"}
 
 
 def _apart(base, run):

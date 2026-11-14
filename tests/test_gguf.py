@@ -62,3 +62,11 @@ def test_not_a_gguf(tmp_path):
     (tmp_path / "x.gguf").write_bytes(b"nope")
     with pytest.raises(ValueError, match="GGUF"):
         gguf.read_header(tmp_path / "x.gguf")
+
+
+def test_trained_context_from_the_header(tmp_path):
+    path = tmp_path / "m.gguf"
+    write_gguf(path, [("token_embd.weight", 64)], {"general.architecture": (8, "qwen35"),
+                                                   "qwen35.context_length": (4, 262144)})
+    assert gguf.trained_ctx(path) == 262144
+    assert gguf.trained_ctx(tmp_path / "missing.gguf") is None

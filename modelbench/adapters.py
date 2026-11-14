@@ -454,7 +454,8 @@ class OwnerServer(ManagedServer):
         return None
 
 
-OLLAMA_OPTIONS = {"max_tokens": "num_predict", "temperature": "temperature", "top_p": "top_p", "seed": "seed",
+OLLAMA_OPTIONS = {"max_tokens": "num_predict", "temperature": "temperature", "top_p": "top_p", "top_k": "top_k",
+                  "min_p": "min_p", "seed": "seed",
                   "repeat_penalty": "repeat_penalty", "frequency_penalty": "frequency_penalty",
                   "presence_penalty": "presence_penalty"}
 

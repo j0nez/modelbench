@@ -17,7 +17,7 @@ import statistics
 import time
 from pathlib import Path
 
-from . import runs, telemetry
+from . import request, runs, telemetry
 from .chat import split_inline_reasoning
 
 PERCENTILES = (50, 90, 95, 99)
@@ -29,10 +29,6 @@ INSTRUCTION = "\n\nContinue the text above in the same style."
 
 
 Stopped = runs.Stopped
-
-
-SAMPLER_KEYS = {"temperature", "top_p", "seed", "repeat_penalty", "dry_multiplier", "frequency_penalty",
-                "presence_penalty"}
 
 
 def _whole(value):
@@ -47,19 +43,8 @@ def check_config(config):
     for key in ("repetitions", "output_tokens"):
         if not _whole(config.get(key)) or config[key] < 1:
             raise ValueError(f"{key}: a whole number, 1 or more")
-    check_sampler(config.get("sampler") or {})
+    request.check_sampler(config.get("sampler") or {})
     return {**config, "ladder": sorted(ladder)}
-
-
-def check_sampler(sampler):
-    """ValueError naming the first bad sampler setting: an unknown key, a seed that isn't whole, a negative value."""
-    for key, value in sampler.items():
-        if key not in SAMPLER_KEYS:
-            raise ValueError(f"sampler: unknown setting {key!r}")
-        if key == "seed" and not _whole(value):
-            raise ValueError("seed: a whole number")
-        if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
-            raise ValueError(f"{key}: a number, 0 or more")
 
 
 def corpus(words):
@@ -130,10 +115,11 @@ def distribution(values):
     return out
 
 
-def measure(adapter, capture, content, max_tokens, sampler=None):
-    """One streamed request: a sample row (without its rung, rep and warmup columns)."""
-    body = {"messages": [{"role": "user", "content": content}], "max_tokens": max_tokens, "stream": True,
-            **(sampler or {}), **adapter.model_fields(), **adapter.request_extra()}
+def measure(adapter, capture, content, max_tokens, fields=None, system=None):
+    """One streamed request: a sample row (without its rung, rep and warmup columns). `fields` are the run's request
+    fields (sampler, thinking), `system` its system prompt."""
+    body = {"messages": request.with_system([{"role": "user", "content": content}], system), "max_tokens": max_tokens,
+            "stream": True, **(fields or {}), **adapter.model_fields(), **adapter.request_extra()}
     kind = adapter.timings_kind
     before = capture.seen(kind)[0] if kind else 0
     sent = time.time()
@@ -178,13 +164,13 @@ def prompt_of(text):
 def run_ladder(store, run_id, adapter, capture, config, ctx, sampler):
     """The ladder's requests, each stored as a sample; the flags they earn."""
     out_tokens, reps = config["output_tokens"], config["repetitions"]
-    knobs = config.get("sampler") or {}
+    fields = {**(config.get("sampler") or {}), **request.thinking_fields(config)}
     flags = set()
 
     def ask(content, max_tokens):
         if sampler.tripped:
             raise Stopped(sampler.tripped[1])
-        return measure(adapter, capture, content, max_tokens, knobs)
+        return measure(adapter, capture, content, max_tokens, fields, config.get("system_prompt"))
 
     counter = TokenCounter(adapter.tokenize, lambda text: ask(prompt_of(text), 1)["prompt_tokens"])
     first = -1 if config.get("warmup", True) else 0

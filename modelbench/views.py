@@ -30,6 +30,11 @@ def machine_label(prov):
     return m.get("label") and m["label"] + (" (inferred)" if m.get("inferred") else "")
 
 
+def sampler_note(config):
+    """`sampler: profile X` when a run's sampler is its profile's, not its suite's (profiles.enqueue); else None."""
+    return f"sampler: profile {config.get('profile')}" if config.get("profile_sampler") else None
+
+
 def result_row(run):
     """One results-table row for a run as `Store.runs` returns it: provenance, backend, flags, speed, peak memory."""
     prov = run.get("provenance") or {}
@@ -46,7 +51,8 @@ def result_row(run):
         "backend": run.get("backend"), "ctx": run.get("ctx"),
         "launch": flags_text((prov.get("launch") or {}).get("flags") or []),
         "flags": ", ".join(run.get("flags") or []), "driver": (prov.get("gpu") or {}).get("driver"),
-        "machine": machine_label(prov),
+        "machine": machine_label(prov), "profile": (run.get("config") or {}).get("profile"),
+        "sampler": sampler_note(run.get("config") or {}),
         "load_s": _round(run.get("ready_s"), 2), "took_s": _round(took(run), 0),
         "gpu_temp": _round(mem.get("gpu_temp_c"), 0), "cpu_temp": _round(mem.get("cpu_temp_c"), 0),
         "prompts": " / ".join(f"{r['prompt_tokens']:.0f}" if r.get("prompt_tokens") else "-" for r in rungs),
