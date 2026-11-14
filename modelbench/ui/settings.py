@@ -3,7 +3,17 @@
 from nicegui import ui
 
 from .. import app, config
-from .shared import SETTINGS, _notify_error
+from .shared import _notify_error
+
+SETTINGS = {
+    "ram_limit_pct": "abort a run when RAM reaches this % (85 keeps a margin under the 90 % pc.md calls the limit)",
+    "commit_limit_pct": "abort a run when commit reaches this % of the commit limit (RAM + page file)",
+    "ready_timeout_s": "seconds a server may take from start to ready",
+    "ui_port": "this app's port (not 8080/8081, 8765 or 9931); takes effect at the next start",
+    "inspect_view_port": "inspect view's port, where a quality run's page opens its logs",
+    "brain_models_json": "the brain's model profiles, for Import",
+    "hwinfo_pattern": "HWiNFO's CSV logs, newest first (read-only)",
+}
 
 
 def settings_page():

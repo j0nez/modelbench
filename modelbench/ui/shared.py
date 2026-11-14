@@ -17,15 +17,29 @@ LEVEL_COLOURS = {"ok": "positive", "near": "warning", "over": "negative"}
 VERDICT_COLOURS = {"better": "positive", "worse": "negative"}
 SELECTION_COLUMN = "ag-Grid-SelectionColumn"  # AG Grid's own tick-box column
 SAVE_PNG = {"top": 18, "right": 0, "feature": {"saveAsImage": {"title": "PNG", "pixelRatio": 2}}}  # ECharts' own
-SETTINGS = {
-    "ram_limit_pct": "abort a run when RAM reaches this % (85 keeps a margin under the 90 % pc.md calls the limit)",
-    "commit_limit_pct": "abort a run when commit reaches this % of the commit limit (RAM + page file)",
-    "ready_timeout_s": "seconds a server may take from start to ready",
-    "ui_port": "this app's port (not 8080/8081, 8765 or 9931); takes effect at the next start",
-    "inspect_view_port": "inspect view's port, where a quality run's page opens its logs",
-    "brain_models_json": "the brain's model profiles, for Import",
-    "hwinfo_pattern": "HWiNFO's CSV logs, newest first (read-only)",
-}
+
+
+# a run's status as a badge (Quasar colours); its words always beside the colour
+STATUS_COLOURS = {"done": "positive", "running": "primary", "queued": "grey-6", "failed": "negative",
+                  "aborted-memory": "negative", "cancelled": "warning", "interrupted": "warning"}
+_STATUS_JS = ", ".join(f"'{k}': '{v}'" for k, v in STATUS_COLOURS.items())
+STATUS_BADGE = f"""<q-td :props="props">
+    <q-badge :color="({{{_STATUS_JS}}})[props.value] || 'grey'" :label="props.value" />
+    <q-tooltip v-if="props.row.error" max-width="40rem">{{{{ props.row.error }}}}</q-tooltip></q-td>"""
+TOOK_FORMAT = ("v => v == null ? '' : v < 60 ? Math.round(v) + ' s' : v < 3600 ? Math.floor(v / 60) + ' m ' + "
+               "String(Math.round(v % 60)).padStart(2, '0') + ' s' : Math.floor(v / 3600) + ' h ' + "
+               "String(Math.floor(v % 3600 / 60)).padStart(2, '0') + ' m'")
+
+
+def _table_columns(columns):
+    out = []
+    for field, header, align in columns:
+        column = {"name": field, "label": header, "field": field, "align": align, "sortable": True}
+        if field == "took_s":
+            column[":format"] = TOOK_FORMAT
+        out.append(column)
+    return out
+
 
 
 class Sessions:

@@ -12,10 +12,13 @@ from .shared import (
     LIVE,
     REFRESH,
     SESSIONS,
+    STATUS_BADGE,
+    STATUS_COLOURS,
     LiveChart,
     _depth_heatmap,
     _notify_error,
     _progress_text,
+    _table_columns,
 )
 
 # (field, header, align): every column the results table can show; DEFAULT_COLUMNS are on until the owner picks
@@ -47,28 +50,6 @@ QUALITY_COLUMNS = [
     ("status", "Status", 90), ("flags", "Run flags", 160), ("launch", "Launch flags", 260), ("build", "Build", 200),
     ("machine", "Machine", 150), ("sha256", "SHA-256", 90),
 ]
-
-# a run's status as a badge (Quasar colours); its words always beside the colour
-STATUS_COLOURS = {"done": "positive", "running": "primary", "queued": "grey-6", "failed": "negative",
-                  "aborted-memory": "negative", "cancelled": "warning", "interrupted": "warning"}
-_STATUS_JS = ", ".join(f"'{k}': '{v}'" for k, v in STATUS_COLOURS.items())
-STATUS_BADGE = f"""<q-td :props="props">
-    <q-badge :color="({{{_STATUS_JS}}})[props.value] || 'grey'" :label="props.value" />
-    <q-tooltip v-if="props.row.error" max-width="40rem">{{{{ props.row.error }}}}</q-tooltip></q-td>"""
-TOOK_FORMAT = ("v => v == null ? '' : v < 60 ? Math.round(v) + ' s' : v < 3600 ? Math.floor(v / 60) + ' m ' + "
-               "String(Math.round(v % 60)).padStart(2, '0') + ' s' : Math.floor(v / 3600) + ' h ' + "
-               "String(Math.floor(v % 3600 / 60)).padStart(2, '0') + ' m'")
-
-
-def _table_columns(columns):
-    out = []
-    for field, header, align in columns:
-        column = {"name": field, "label": header, "field": field, "align": align, "sortable": True}
-        if field == "took_s":
-            column[":format"] = TOOK_FORMAT
-        out.append(column)
-    return out
-
 
 def _rows(runs):
     """(a row per run, a row per quality test of each run)."""
