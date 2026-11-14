@@ -12,6 +12,11 @@ Recall tests are built once the server is up, at the suite's `lengths` in the se
 two calibration requests' recorded prompt tokens: `tokens-calibrated`), `per_cell` samples per length and depth; a
 length that doesn't fit the context with `max_tokens` beside it is skipped (`lengths-skipped`). The result's
 `depth_grid` is the score per (length, depth) over the depth-swept tests, the heatmap's data.
+
+`thinking` off asks the server not to think (`chat_template_kwargs.enable_thinking = false`, llama.cpp's Jinja
+templates: Qwen3, Qwen3.5 and others read it); a run that still got reasoning back is flagged `thinking-not-off`.
+`limit` takes that many samples of a fixed-set test (datasets.pick); recall tests take `per_cell` per length and
+depth instead. Samples a stop kept from running (a cancel, the memory guard) are left out of every number.
 """
 
 import re
@@ -27,7 +32,8 @@ from ..store import Store
 from . import datasets, recall, scoring, tasks
 
 DEFAULTS = {"limit": 25, "max_tokens": 2048, "logprobs": False, "lengths": list(recall.LENGTHS),
-            "depths": list(recall.DEPTHS), "per_cell": 2, "recall_seed": 1234, **tasks.DEFAULTS}
+            "depths": list(recall.DEPTHS), "per_cell": 2, "recall_seed": 1234, "thinking": "on", **tasks.DEFAULTS}
+THINKING = ("on", "off")
 REQUEST_TIMEOUT_S = 1800  # one reply of a thinking model on a streamed MoE can take many minutes
 OPENAI_FIELDS = ("temperature", "top_p", "seed", "frequency_penalty", "presence_penalty")
 LLAMACPP_FIELDS = ("repeat_penalty", "dry_multiplier")  # not OpenAI's: sent in the request body as they are
@@ -48,6 +54,8 @@ def check_config(config):
     for key in ("limit", "max_tokens", "max_steps", "max_errors", "sample_time_limit_s", "per_cell"):
         if key in config and not _whole(config[key]):
             raise ValueError(f"{key}: a whole number, 1 or more")
+    if config.get("thinking", "on") not in THINKING:
+        raise ValueError("thinking: on (the model's default) or off")
     if "recall_seed" in config and not _whole(config["recall_seed"], 0):
         raise ValueError("recall_seed: a whole number")
     lengths, depths = config.get("lengths", [4096]), config.get("depths", [0.5])
@@ -65,6 +73,8 @@ def generate_args(config):
     sampler = config.get("sampler") or {}
     args = {k: sampler[k] for k in OPENAI_FIELDS if k in sampler}
     extra = {k: sampler[k] for k in LLAMACPP_FIELDS if k in sampler}
+    if config.get("thinking") == "off":
+        extra["chat_template_kwargs"] = {"enable_thinking": False}
     if extra:
         args["extra_body"] = extra
     args.update(max_tokens=config.get("max_tokens", DEFAULTS["max_tokens"]), max_connections=1, max_retries=0,
@@ -133,7 +143,7 @@ def load_tests(suite, cfg, store, run_id):
             store.set_progress(run_id, current=f"{test}: building prompts at {sizing['lengths']} tokens")
             loaded[test] = datasets.load(test, sizing)
         else:
-            loaded[test] = datasets.load(test)[:cfg["limit"]]
+            loaded[test] = datasets.pick(test, datasets.load(test), cfg["limit"])
     if sizing and sizing["count"].calibrated:
         flags.add("tokens-calibrated")
     return {t: s for t, s in loaded.items() if s}, flags
@@ -170,8 +180,11 @@ def measure(store, run_id, suite):
     if suite.stop_reason():
         raise Stopped(suite.stop_reason())
     flags |= template_flags(suite.info)
-    if any(p["error"] or p["prediction"].get("error") for p in store.predictions(run_id)):
+    predictions = [p for p in store.predictions(run_id) if not scoring.stopped(p)]
+    if any(p["error"] or p["prediction"].get("error") for p in predictions):
         flags.add("sample-errors")
+    if cfg.get("thinking") == "off" and any(p["prediction"].get("reasoning") for p in predictions):
+        flags.add("thinking-not-off")
     return flags
 
 
@@ -185,11 +198,14 @@ def _looped(metrics, part):
 
 
 def summarize(predictions):
-    """A run's quality result: per test the score, passes, errors, loop rates, terminations, turns, tokens and time,
-    in the order datasets.tests() lists them, and the score over every sample."""
-    by_test = {}
-    for p in predictions:
-        by_test.setdefault(p["test"], []).append(p)
+    """A run's quality result: per test the score, passes, errors, replies cut at max_tokens before an answer, loop
+    rates, terminations, turns, tokens and time, in the order datasets.tests() lists them, and the score over every
+    sample. Samples a stop kept from running count nowhere; `not_run` says how many there were."""
+    ran = [p for p in predictions if not scoring.stopped(p)]
+    not_run = Counter(p["test"] for p in predictions if scoring.stopped(p))
+    by_test = {p["test"]: [] for p in predictions}
+    for p in ran:
+        by_test[p["test"]].append(p)
     order = {t: i for i, t in enumerate(datasets.tests())}
     out = []
     for test in sorted(by_test, key=lambda t: order.get(t, len(order))):
@@ -197,22 +213,24 @@ def summarize(predictions):
         metrics = [p["metrics"] or {} for p in group]
         terminations = Counter(m["termination"] for m in metrics if m.get("termination"))
         out.append({
-            "test": test, "n": len(group), "score": _mean(p["value"] for p in group),
+            "test": test, "n": len(group), "not_run": not_run[test], "score": _mean(p["value"] for p in group),
             "passed": sum(1 for p in group if p["passed"]),
+            "cut": sum(1 for p in group if scoring.cut(p["prediction"])),
             "errors": sum(1 for p in group if p["error"] or p["prediction"].get("error")),
             "loop_rate": _mean(float((m.get("loop") or {}).get("looped", False)) for m in metrics),
             "text_loop_rate": _mean(float(_looped(m, "answer") or _looped(m, "reasoning")) for m in metrics),
             "terminations": dict(terminations), "turns": _mean(m.get("turns") for m in metrics),
             "output_tokens": _mean((p["output_tokens"] for p in group), 0), "time_s": _mean(p["time_s"] for p in group),
-            **_strict(metrics), **_by_length(group),
+            **_strict(group), **_by_length(group),
         })
-    return {"tests": out, "score": _mean(p["value"] for p in predictions), "n": len(predictions),
-            **({"depth_grid": grid} if (grid := depth_grid(predictions)) else {})}
+    return {"tests": out, "score": _mean(p["value"] for p in ran), "n": len(ran), "not_run": sum(not_run.values()),
+            **({"depth_grid": grid} if (grid := depth_grid(ran)) else {})}
 
 
-def _strict(metrics):
-    """IFEval's strict score beside the loose one, when the test has it."""
-    values = [m["strict"] for m in metrics if "strict" in m]
+def _strict(group):
+    """IFEval's strict score beside the loose one, when the test has it: a sample without an answer to check (cut,
+    an error) fails it too."""
+    values = [(p["metrics"] or {}).get("strict", 0.0) for p in group if (p["target"] or {}).get("kind") == "ifeval"]
     return {"strict": _mean(values)} if values else {}
 
 
@@ -223,7 +241,7 @@ def _by_length(group):
         if (p["target"] or {}).get("length"):
             cells.setdefault(p["target"]["length"], []).append(p)
     return {"by_length": [{"length": n, "n": len(ps), "score": _mean(p["value"] for p in ps),
-                           "prompt_tokens": _mean((p["input_tokens"] for p in ps), 0)}
+                           "prompt_tokens": _mean((p["input_tokens"] or None for p in ps), 0)}
                           for n, ps in sorted(cells.items())]} if cells else {}
 
 

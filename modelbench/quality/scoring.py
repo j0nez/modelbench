@@ -13,7 +13,22 @@ from . import loops
 from .calls import parse_arguments
 from .vendor.bfcl.ast_checker import Language, ast_checker
 
-SCORER = "modelbench-2"  # stored with each score; bump it when a rule below changes
+SCORER = "modelbench-3"  # stored with each score; bump it when a rule below changes
+
+
+CUT = ("max_tokens", "model_length")  # finish reasons of a reply that hit its token limit
+
+
+def stopped(row):
+    """Whether a stored prediction row is a sample a stop (a cancel, the memory guard) kept from running."""
+    error = row.get("error") or (row.get("prediction") or {}).get("error") or ""
+    return str(error).startswith("Stopped(")
+
+
+def cut(output):
+    """Whether the reply hit max_tokens before it wrote an answer or a call (a thinking model out of room)."""
+    return (output.get("finish_reason") in CUT and not output.get("calls") and not output.get("steps")
+            and not (output.get("answer") or "").strip())
 
 
 def _empty_stop(output):
@@ -171,6 +186,9 @@ def score(target, output):
         value, passed, why = 0.0, False, f"error: {output['error']}"
     elif output.get("parse_error"):
         value, passed, why = 0.0, False, f"unparseable call: {output['parse_error']}"
+    elif cut(output):
+        value, passed, why = 0.0, False, (f"no answer: the reply hit max_tokens after "
+                                          f"{len(output.get('reasoning') or '')} characters of reasoning")
     elif _empty_stop(output):
         value, passed, why = 0.0, False, "empty answer with finish_reason stop"
     else:

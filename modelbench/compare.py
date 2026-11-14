@@ -12,6 +12,7 @@ import json
 import statistics
 
 from . import views
+from .quality.scoring import stopped
 
 # two-sided 95 % quantiles of Student's t by degrees of freedom (pairs - 1); past the table, the normal's 1.96
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
@@ -84,7 +85,8 @@ def quality_deltas(base_predictions, other_predictions):
     """Per quality test and metric (score, loop rate) the delta of `other` against `base`, samples paired by
     (test, sample id, epoch), with the same paired t interval and verdict as the speed deltas."""
     def keyed(predictions):
-        return {(p["test"], p["sample_id"], p["epoch"]): p for p in predictions if p["value"] is not None}
+        return {(p["test"], p["sample_id"], p["epoch"]): p for p in predictions
+                if p["value"] is not None and not stopped(p)}
 
     base, other = keyed(base_predictions), keyed(other_predictions)
     keys = sorted(base.keys() & other.keys())

@@ -205,3 +205,47 @@ def test_quality_suites_and_predictions_with_scores_apart(store):
     assert row["value"] == 0.0 and row["prediction"] == {"calls": []}
     store.delete_run(run_id)
     assert store.predictions(run_id) == []
+
+
+def test_own_suites_are_copied_renamed_described_and_deleted(store):
+    store.add_suite("recall", "quality", {"tests": ["ruler.niah_single_1"]}, notes="finds facts")
+    mine = store.copy_suite("recall", "recall-quick")
+    assert mine["config"] == store.suite("recall")["config"] and mine["notes"] == "finds facts"
+    run_id = store.new_run("suite", suite="recall-quick")
+    store.rename_suite("recall-quick", "recall-1")
+    assert store.run(run_id)["suite"] == "recall-1" and store.suite("recall-quick") is None  # its runs follow
+    with pytest.raises(ValueError, match="already"):
+        store.rename_suite("recall-1", "recall")
+    with pytest.raises(ValueError, match="suite name"):
+        store.copy_suite("recall", "no spaces")
+    with pytest.raises(ValueError, match="1 run"):
+        store.delete_suite("recall-1")
+    store.copy_suite("recall", "spare")
+    store.delete_suite("spare")
+    assert store.suite("spare") is None
+    store.set_suite_notes("recall", "finds numbers")
+    assert store.suite("recall")["notes"] == "finds numbers"
+
+
+def test_the_tool_use_suite_takes_its_new_name_and_recall_stops_thinking(tmp_path):
+    """Ticket 10's migration on a database from before it: `quality` was the tool-use suite."""
+    with Store(tmp_path / "m.db") as s:
+        s.add_suite("quality", "quality", {"tests": ["bfcl.simple"]})
+        s.add_suite("recall", "quality", {"tests": ["ruler.niah_single_1"]})
+        s.add_suite("instructions", "quality", {"tests": ["ifeval.classic"], "thinking": "on"})
+        run_id = s.new_run("suite", suite="quality")
+        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")
+    with Store(tmp_path / "m.db") as s:
+        assert s.suite("quality") is None and s.suite("tool-use")["config"] == {"tests": ["bfcl.simple"]}
+        assert s.run(run_id)["suite"] == "tool-use"
+        assert s.suite("recall")["config"]["thinking"] == "off"
+        assert s.suite("instructions")["config"]["thinking"] == "on"  # the owner's choice stays
+
+
+def test_defaults_describe_the_suites_the_owner_left_undescribed(store):
+    store.add_suite("recall", "quality", {"tests": ["ruler.niah_single_1"]})
+    store.add_suite("speed", "speed", {"ladder": [512]}, notes="mine")
+    store.import_defaults(config.load_defaults())
+    assert store.suite("recall")["notes"].startswith("Does the model find facts")
+    assert store.suite("speed")["notes"] == "mine"
+    assert all(s["notes"] for s in store.suites())

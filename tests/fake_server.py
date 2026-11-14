@@ -99,6 +99,8 @@ def main():
                         {"id": f"call_{len(requests)}", "type": "function",
                          "function": {"name": name, "arguments": "{}"}}]}
                     finish = "tool_calls"
+                if args.reasoning:  # a template that thinks whatever chat_template_kwargs says
+                    message["reasoning_content"] = "let me think"
                 self.reply(200, {"id": f"chatcmpl-{len(requests)}", "object": "chat.completion",
                                  "created": int(time.time()), "model": "fake",
                                  "choices": [{"index": 0, "message": message, "finish_reason": finish}],

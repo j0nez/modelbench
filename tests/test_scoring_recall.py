@@ -60,3 +60,17 @@ def test_mrcr_needs_the_prefix_then_grades_similarity():
     target = {"kind": "mrcr", "answer": "aB3xPoem about tapirs", "prefix": "aB3x"}
     assert scoring.score(target, answer("Poem about tapirs"))["value"] == 0.0
     assert scoring.score(target, answer("aB3xPoem about tapirs"))["value"] == 1.0
+
+
+def test_a_reply_cut_at_max_tokens_before_an_answer_says_so():
+    target = {"kind": "contains", "answers": ["4821337"]}
+    s = scoring.score(target, answer("", finish="max_tokens", reasoning="Let me think. " * 50))
+    assert not s["passed"]
+    assert s["explanation"] == "no answer: the reply hit max_tokens after 700 characters of reasoning"
+    assert scoring.cut(answer("", finish="max_tokens")) and not scoring.cut(answer("4821337", finish="max_tokens"))
+
+
+def test_a_sample_a_stop_kept_from_running_is_told_apart_from_an_error():
+    assert scoring.stopped({"error": "Stopped('cancelled by the owner')", "prediction": {}})
+    assert scoring.stopped({"error": None, "prediction": {"error": "Stopped('RAM at 86 %')"}})
+    assert not scoring.stopped({"error": "APIConnectionError: refused", "prediction": {}})

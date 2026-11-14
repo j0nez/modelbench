@@ -6,7 +6,8 @@ import pytest
 from conftest import FAKE, FakeProbe
 
 from modelbench import config, worker
-from modelbench.quality import scoring, suite
+from modelbench.quality import datasets, scoring, suite
+from modelbench.runs import RunError
 
 TESTS = ["bfcl.simple", "bfcl.irrelevance.text", "agentdojo.banking"]
 
@@ -129,3 +130,81 @@ def test_a_recall_run_sizes_prompts_by_the_servers_count_and_sweeps_depth(store,
     main(["result", str(run_id)])
     out = capsys.readouterr().out
     assert "depth sweep" in out and "ruler.niah_single_1 by length: 300: 1.00" in out
+
+
+def _row(test, value, sample_id, error=None, length=None, depth=None, tokens=0):
+    target = {"kind": "contains", "answers": ["1"], **({"length": length, "depth": depth} if length else {})}
+    return {"test": test, "sample_id": sample_id, "epoch": 1, "target": target, "value": value,
+            "passed": value >= 1, "error": error, "prediction": {"answer": "1", "error": error,
+                                                                "finish_reason": "stop"},
+            "metrics": {}, "input_tokens": tokens, "output_tokens": 2 if tokens else 0, "time_s": 1.0}
+
+
+STOP = "Stopped('cancelled by the owner')"
+
+
+def test_samples_a_stop_kept_from_running_count_nowhere():
+    rows = [_row("ruler.niah_single_2", 1.0, "4096@0#0", length=4096, depth=0.0, tokens=4090),
+            _row("ruler.niah_single_2", 0.0, "12288@0#0", STOP, length=12288, depth=0.0),
+            _row("helmet.json_kv", 0.0, "4096@0#0", STOP, length=4096, depth=0.0)]
+    result = suite.summarize(rows)
+    assert (result["score"], result["n"], result["not_run"]) == (1.0, 1, 2)
+    niah, helmet = result["tests"]
+    assert (niah["n"], niah["not_run"], niah["errors"]) == (1, 1, 0)
+    assert niah["by_length"] == [{"length": 4096, "n": 1, "score": 1.0, "prompt_tokens": 4090}]
+    assert (helmet["n"], helmet["not_run"], helmet["score"]) == (0, 1, None)
+    assert result["depth_grid"] == [{"length": 4096, "depth": 0.0, "n": 1, "score": 1.0}]
+    # Compare pairs only samples that ran on both sides
+    other = [_row("ruler.niah_single_2", 0.0, "4096@0#0", length=4096, depth=0.0, tokens=4090),
+             _row("ruler.niah_single_2", 1.0, "12288@0#0", length=12288, depth=0.0, tokens=12000)]
+    from modelbench.compare import quality_deltas
+    assert {d["pairs"] for d in quality_deltas(rows, other)} == {1}
+
+
+def test_thinking_off_is_asked_for_in_every_request():
+    args = suite.generate_args({"thinking": "off", "sampler": {"repeat_penalty": 1.0}})
+    assert args["extra_body"] == {"repeat_penalty": 1.0, "chat_template_kwargs": {"enable_thinking": False}}
+    assert "extra_body" not in suite.generate_args({"thinking": "on", "sampler": {}})
+    with pytest.raises(ValueError, match="thinking"):
+        suite.check_config({"tests": ["bfcl.simple"], "thinking": "maybe"})
+
+
+def test_instruction_samples_are_spread_over_the_set():
+    samples = datasets.load("ifbench.ood")
+    picked = datasets.pick("ifbench.ood", samples, 10)
+    assert [s["id"] for s in picked] == [samples[i * 30]["id"] for i in range(10)]
+    first = {i for s in samples[:10] for i in s["target"]["instruction_id_list"]}
+    assert len({i for s in picked for i in s["target"]["instruction_id_list"]}) > len(first)
+    assert datasets.pick("bfcl.simple", list(range(30)), 5) == [0, 1, 2, 3, 4]  # tool use: the first ones
+    assert datasets.pick("ifeval.classic", samples[:3], 10) == samples[:3]
+
+
+def test_a_limit_on_a_suite_of_recall_tests_only_is_refused(store, free_port):
+    store.add_model("9b", "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf", ctx=4096)
+    store.add_server("fake", "llamacpp", FAKE, port=free_port)
+    store.add_suite("recall", "quality", {"tests": ["ruler.niah_single_1", "helmet.json_kv"]})
+    with pytest.raises(RunError, match="per_cell"):
+        worker.enqueue(store, "recall", "fake", "9b", limit=5)
+
+
+def test_a_run_with_thinking_off_that_still_thinks_is_flagged(store, free_port, no_other_servers, capsys):
+    store.add_model("9b", "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf", ctx=4096)
+    store.add_suite("instructions", "quality", {"tests": ["ifeval.classic"], "limit": 2, "thinking": "off"})
+    store.add_server("fake", "llamacpp", FAKE, port=free_port,
+                     flags=["--mode", "llamacpp", "--load-seconds", "0.1", "--reasoning", "1"])
+    run_id = worker.enqueue(store, "instructions", "fake", "9b")
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    assert run["status"] == "done", run["error"]
+    assert "thinking-not-off" in run["flags"]
+    from modelbench.cli import main
+    main(["result", str(run_id)])
+    assert "thinking off; score" in capsys.readouterr().out
+
+
+def test_a_cut_reply_fails_the_strict_instruction_score_too():
+    target = {"kind": "ifeval", "prompt": "No commas.", "instruction_id_list": ["punctuation:no_comma"], "kwargs": [{}]}
+    rows = [{**_row("ifeval.classic", 0.0, str(i)), "target": target, "metrics": scoring.score(target, p)["metrics"]}
+            for i, p in enumerate([{"answer": "", "reasoning": "hmm", "finish_reason": "max_tokens"},
+                                   {"answer": "Cats purr.", "finish_reason": "stop"}])]
+    assert suite.summarize(rows)["tests"][0]["strict"] == 0.5

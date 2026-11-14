@@ -12,6 +12,22 @@ import sqlite3
 import time
 from pathlib import Path
 
+
+def _renamed_suites(db):
+    """Ticket 10: the tool-use suite was called `quality`; it and its runs take the new name. The instructions and
+    recall suites get `thinking` off unless they already say."""
+    if db.execute("SELECT 1 FROM suites WHERE name = 'tool-use'").fetchone() is None:
+        db.execute("UPDATE suites SET name = 'tool-use' WHERE name = 'quality'")
+        db.execute("UPDATE runs SET suite = 'tool-use' WHERE suite = 'quality'")
+    for name, config in db.execute("SELECT name, config FROM suites WHERE name IN ('instructions', 'recall')"
+                                   ).fetchall():
+        config = json.loads(config)
+        if "thinking" not in config:
+            db.execute("UPDATE suites SET config = ? WHERE name = ?", (json.dumps({**config, "thinking": "off"}), name))
+
+
+SUITE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+
 MIGRATIONS = [
     """
     CREATE TABLE models (
@@ -200,6 +216,7 @@ MIGRATIONS = [
     ALTER TABLE telemetry ADD COLUMN cpu_power_w REAL;
     ALTER TABLE telemetry ADD COLUMN cpu_clock_mhz REAL;
     """,
+    _renamed_suites,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
@@ -394,6 +411,8 @@ class Store:
                 config = {k: v for k, v in suite.items() if k not in ("kind", "notes")}
                 self.add_suite(name, suite["kind"], config, notes=suite.get("notes", ""))
                 suites += 1
+            elif not self.suite(name)["notes"] and suite.get("notes"):  # a description the owner hasn't written
+                self.set_suite_notes(name, suite["notes"])
         return servers, settings, suites
 
     def server_by_id(self, server_id):
@@ -409,6 +428,39 @@ class Store:
     def update_suite(self, name, config):
         """Replace a suite's config."""
         self.db.execute("UPDATE suites SET config = ? WHERE name = ?", (json.dumps(config), name))
+
+    def set_suite_notes(self, name, notes):
+        """Replace a suite's description."""
+        self.db.execute("UPDATE suites SET notes = ? WHERE name = ?", (notes, name))
+
+    def _free_suite_name(self, name):
+        if not SUITE_NAME.match(name or ""):
+            raise ValueError(f"{name!r}: a suite name is 1-40 letters, digits, '.', '_' or '-', starting with a letter "
+                             "or digit")
+        if self.suite(name):
+            raise ValueError(f"there is a suite {name!r} already")
+
+    def copy_suite(self, name, new_name):
+        """A new suite with `name`'s kind, config and description."""
+        self._free_suite_name(new_name)
+        suite = self.suite(name)
+        return self.add_suite(new_name, suite["kind"], suite["config"], notes=suite["notes"])
+
+    def rename_suite(self, name, new_name):
+        """Rename a suite; its runs take the new name."""
+        self._free_suite_name(new_name)
+        self.db.execute("BEGIN")
+        self.db.execute("UPDATE suites SET name = ? WHERE name = ?", (new_name, name))
+        self.db.execute("UPDATE runs SET suite = ? WHERE suite = ?", (new_name, name))
+        self.db.execute("COMMIT")
+
+    def delete_suite(self, name):
+        """Delete a suite that no run used (a used one stays, so its runs keep their meaning)."""
+        used = self.db.execute("SELECT COUNT(*) FROM runs WHERE suite = ?", (name,)).fetchone()[0]
+        if used:
+            raise ValueError(f"suite {name!r} has {used} run{'s' if used > 1 else ''}; it stays so they keep their "
+                             "meaning (rename it instead)")
+        self.db.execute("DELETE FROM suites WHERE name = ?", (name,))
 
     def suite(self, name):
         return _row(self.db.execute("SELECT * FROM suites WHERE name = ?", (name,)).fetchone())

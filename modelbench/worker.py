@@ -81,6 +81,10 @@ def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, fla
             config = quality.check_config(config)
         except ValueError as exc:
             raise RunError(f"suite {suite_name!r}: {exc}") from exc
+        if overrides.get("limit") is not None and all(quality.datasets.is_sized(t) for t in config["tests"]):
+            raise RunError(f"suite {suite_name!r}: limit counts samples of the fixed-set tests, and every test here "
+                           "is a generated recall test: a shorter run takes per_cell 1, fewer lengths or depths, or "
+                           "fewer tests")
     return store.new_run("suite", status="queued", suite=suite_name, config=config, model_id=model["id"],
                          server_id=server["id"], family=runs.FAMILIES[server["kind"]],
                          ctx=ctx or model["ctx"] or runs.DEFAULT_CTX, queued_at=time.time())

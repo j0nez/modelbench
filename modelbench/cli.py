@@ -66,13 +66,20 @@ def _p(dist, key="p50", digits=1):
 def _show_quality(run):
     """A quality run's result: one line per test."""
     result, cfg = run["result"], run["config"]
-    print(f"  suite    {run['suite']}: {len(cfg.get('tests', []))} tests, {cfg.get('limit')} samples each; score "
-          f"{_fmt(result.get('score'), 3)} over {result.get('n', 0)} samples")
-    print(f"  {'test':<28} {'n':>3} {'score':>6} {'errors':>6} {'loops':>6} {'text loops':>10} {'turns':>5}  ends")
+    n, not_run = result.get("n", 0), result.get("not_run", 0)
+    ran = f"{n} of {n + not_run} samples ran (a stop kept {not_run} from running)" if not_run else f"{n} samples"
+    print(f"  suite    {run['suite']}: {len(cfg.get('tests', []))} tests, thinking {cfg.get('thinking', 'on')}; "
+          f"score {_fmt(result.get('score'), 3)} over {ran}")
+    print(f"  {'test':<28} {'n':>3} {'score':>6} {'errors':>6} {'cut':>4} {'loops':>6} {'text loops':>10} "
+          f"{'turns':>5}  ends")
     for t in result.get("tests", []):
         ends = ", ".join(f"{k} {v}" for k, v in t["terminations"].items())
-        print(f"  {t['test']:<28} {t['n']:>3} {_fmt(t['score'], 3):>6} {t['errors']:>6} {_fmt(t['loop_rate'], 2):>6} "
-              f"{_fmt(t['text_loop_rate'], 2):>10} {_fmt(t['turns']):>5}  {ends}")
+        print(f"  {t['test']:<28} {t['n']:>3} {_fmt(t['score'], 3):>6} {t['errors']:>6} {t.get('cut', 0):>4} "
+              f"{_fmt(t['loop_rate'], 2):>6} {_fmt(t['text_loop_rate'], 2):>10} {_fmt(t['turns']):>5}  {ends}"
+              + (f"  ({t['not_run']} not run)" if t.get("not_run") else ""))
+    if any(t.get("cut") for t in result.get("tests", [])):
+        print("  cut: replies that hit max_tokens before any answer (thinking out of room: raise max_tokens, or "
+              "thinking off)")
     for t in result.get("tests", []):
         if t.get("strict") is not None:
             print(f"  {t['test']}: loose {_fmt(t['score'], 3)}, strict {_fmt(t['strict'], 3)}")
@@ -211,7 +218,8 @@ def cmd_reparse(store, args):
 
 def cmd_suites(store, args):
     for s in store.suites():
-        print(f"{s['name']:<14} {s['kind']:<7} {json.dumps(s['config'])}")
+        print(f"{s['name']:<14} {s['kind']:<7} {s['notes']}")
+        print(f"{'':<22} {json.dumps(s['config'])}")
     print(f"quality tests: {', '.join(quality.datasets.tests())}")
 
 
@@ -228,7 +236,8 @@ def cmd_run(store, args):
     run_id = worker.enqueue(store, args.suite, args.server, args.model, ctx=args.ctx, port=args.port,
                             flags=args.flags, ladder=ladder, repetitions=args.reps, output_tokens=args.output_tokens,
                             warmup=False if args.no_warmup else None, limit=args.limit,
-                            tests=args.tests.split(",") if args.tests else None)
+                            tests=args.tests.split(",") if args.tests else None, thinking=args.thinking,
+                            per_cell=args.per_cell)
     print(f"queued run {run_id}")
     if args.queue_only:
         return
@@ -409,7 +418,10 @@ def parser():
     c.add_argument("--output-tokens", type=int, help="tokens per decode (256+ for a valid decode measurement)")
     c.add_argument("--no-warmup", action="store_true")
     c.add_argument("--tests", help="quality: test names, comma-separated (default: the suite's)")
-    c.add_argument("--limit", type=int, help="quality: samples per test")
+    c.add_argument("--limit", type=int, help="quality: samples per fixed-set test (tool use, instructions); "
+                                             "the recall tests take --per-cell instead")
+    c.add_argument("--per-cell", type=int, help="recall: samples per length and depth")
+    c.add_argument("--thinking", choices=["on", "off"], help="quality: let the model think (default: the suite's)")
     c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
     command("resume", cmd_resume, "run what is queued (after a restart, or runs queued with --queue-only)")
     command("queue", cmd_queue, "the worker, the running run and what waits")

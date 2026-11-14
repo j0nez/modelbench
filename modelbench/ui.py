@@ -754,6 +754,11 @@ GLOSSARY = [
     ("baseline", "the run every other run is measured against: its numbers are the 0 of every difference"),
     ("real difference / no difference", "each test is repeated; a difference counts as real only when the repeats "
                                         "agree on it (a 95 % interval that doesn't include 0). Otherwise it is noise."),
+    ("thinking", "a reasoning model writes its reasoning before the answer; a quality suite can turn it off, so the "
+                 "score measures the answer and not how much room the reasoning got"),
+    ("cut", "a reply that hit its token limit (max_tokens) before any answer: it fails; usually a thinking model "
+            "that ran out of room"),
+    ("not run", "samples a cancel or the memory guard kept from running; they count nowhere"),
 ]
 
 
@@ -786,7 +791,7 @@ def _speed_about(run):
             "writes. Bigger prompts show how a model slows down with a long context.")
 
 
-QUALITY_ABOUT = ("The quality suite checks tool use: given a request and a list of functions (tools), does the model "
+QUALITY_ABOUT = ("The tool-use suite checks tool use: given a request and a list of functions (tools), does the model "
                  "call the right one with the right arguments, call several when asked, and call none when nothing "
                  "fits? Each test is a set of samples from public benchmarks (BFCL, xLAM, AgentDojo), the same first "
                  "N on every run, each passed or failed by a strict checker. The score is the share passed. It also "
@@ -1006,7 +1011,7 @@ def _about_tests(run):
                       value=run is None).classes("w-full mt-8"):
         ui.label("Speed suite").classes("font-bold")
         ui.label(_speed_about(run or {})).classes("text-sm max-w-[60rem]")
-        ui.label("Quality suite").classes("font-bold mt-3")
+        ui.label("Quality suites").classes("font-bold mt-3")
         ui.label(QUALITY_ABOUT).classes("text-sm max-w-[60rem]")
         _test_list(quality_tests.tests())
         ui.label("Words").classes("font-bold mt-3")
@@ -1032,22 +1037,27 @@ def _test_list(tests):
 def queue_page():
     ui.label("Queue").classes("text-xl")
     with app.store() as s:
-        suites = [x["name"] for x in s.suites()]
+        about = {x["name"]: x["notes"] for x in s.suites()}
+        suites = list(about)
         models = [m["name"] for m in s.models()]
         servers = [x["name"] for x in s.servers() if x["kind"] in ADAPTERS]
 
     with ui.card().classes("w-full"):
         ui.label("Queue a run")
         with ui.row().classes("items-end gap-4"):
-            suite = ui.select(suites, label="suite", value=suites[0] if suites else None).classes("w-32")
+            suite = ui.select(suites, label="suite", value=suites[0] if suites else None).classes("w-48").mark(
+                "queue-suite")
             model = ui.select(models, label="model", with_input=True).classes("w-64").mark("queue-model")
             server = ui.select(servers, label="server").classes("w-48").mark("queue-server")
             ctx = ui.number("ctx (default: the model's)", format="%d").classes("w-48")
             ladder = ui.input("ladder (default: the suite's)", placeholder="512, 4096, 12288").classes("w-56")
             reps = ui.number("repetitions", format="%d").classes("w-28")
             out = ui.number("output tokens", format="%d").classes("w-32")
-            limit = ui.number("quality: samples per test", format="%d").classes("w-44")
+            limit = ui.number("samples per test (tool use, instructions)", format="%d").classes("w-64")
+            thinking = ui.select({"": "the suite's", **THINKING}, label="thinking", value="").classes("w-56")
         flags = ui.input("extra server flags for this run", placeholder="--n-cpu-moe 30").classes("w-full")
+        description = ui.label().classes("text-sm text-gray-600 max-w-[60rem]").mark("queue-suite-about")
+        description.bind_text_from(suite, "value", lambda name: about.get(name) or "")
 
         def add():
             try:
@@ -1056,7 +1066,8 @@ def queue_page():
                         s, suite.value, server.value, model.value, ctx=_int(ctx.value),
                         flags=views.parse_flags(flags.value or ""),
                         ladder=[int(x) for x in ladder.value.replace(",", " ").split()] if ladder.value else None,
-                        repetitions=_int(reps.value), output_tokens=_int(out.value), limit=_int(limit.value))
+                        repetitions=_int(reps.value), output_tokens=_int(out.value), limit=_int(limit.value),
+                        thinking=thinking.value or None)
             except (RunError, ValueError) as exc:
                 _notify_error(exc)
                 return
@@ -1485,14 +1496,74 @@ def servers_page():
 
 # suites
 
+SUITE_KINDS = {"speed": "speed", "quality": "quality: scored answers"}
+
+
 def suites_page():
     ui.label("Suites").classes("text-xl")
-    with app.store() as s:
-        suites = s.suites()
-    for suite in suites:
-        with ui.card().classes("w-full"):
-            ui.label(f"{suite['name']} ({suite['kind']})").classes("font-bold")
-            (_quality_suite_card if suite["kind"] == "quality" else _speed_suite_card)(suite)
+    ui.label("A suite is what a run does: its tests and their settings. To make your own, copy a suite, give it a name "
+             "and a description, and change what it runs. A suite that has runs can be renamed (its runs follow) but "
+             "not deleted.").classes("text-sm text-gray-600 max-w-[60rem]")
+    with ui.dialog() as dialog, ui.card().classes("w-96") as box:  # the page's one, outside the cards a change redraws
+        pass
+
+    def ask(title, name, on_ok):
+        """A suite name to type (or, with `name` None, a yes); `on_ok(name)` says whether it worked."""
+        box.clear()
+        with box:
+            ui.label(title).classes("font-bold")
+            field = name is not None and ui.input("name", value=name).classes("w-full").mark("suite-name")
+
+            def ok():
+                if on_ok(field.value.strip() if field else None):
+                    dialog.close()
+            with ui.row():
+                ui.button("OK", on_click=ok).mark("suite-ok")
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+        dialog.open()
+
+    def change(action, done):
+        """A store change on the suites: say what happened and redraw the cards; whether it worked."""
+        try:
+            with app.store() as s:
+                action(s)
+        except ValueError as exc:
+            _notify_error(exc)
+            return False
+        ui.notify(done)
+        cards.refresh()
+        return True
+
+    def copy(name):
+        ask(f"Copy {name} as", f"{name}-copy",
+             lambda new: change(lambda s: s.copy_suite(name, new), f"{new} made from {name}"))
+
+    def rename(name):
+        ask(f"Rename {name}", name, lambda new: change(lambda s: s.rename_suite(name, new), f"{name} is now {new}"))
+
+    def delete(name):
+        ask(f"Delete the suite {name}?", None, lambda _: change(lambda s: s.delete_suite(name), f"{name} deleted"))
+
+    @ui.refreshable
+    def cards():
+        with app.store() as s:
+            suites = s.suites()
+        for suite in suites:
+            name = suite["name"]
+            with ui.card().classes("w-full"):
+                with ui.row().classes("items-center gap-2 w-full"):
+                    ui.label(name).classes("font-bold text-lg")
+                    ui.badge(SUITE_KINDS.get(suite["kind"], suite["kind"])).props("outline")
+                    ui.space()
+                    for label, icon, act in (("Copy", "content_copy", copy), ("Rename", "edit", rename),
+                                             ("Delete", "delete", delete)):
+                        ui.button(label, icon=icon, on_click=lambda n=name, act=act: act(n)).props(
+                            "flat dense").mark(f"{name}-{label.lower()}")
+                notes = ui.textarea("description: what this suite checks and how long it takes",
+                                    value=suite["notes"]).props("autogrow").classes("w-full").mark(f"{name}-notes")
+                (_quality_suite_card if suite["kind"] == "quality" else _speed_suite_card)(suite, notes)
+
+    cards()
 
 
 def _sampler_inputs(name, sampler):
@@ -1506,7 +1577,7 @@ def _sampler_values(knobs):
     return {k: _number(k, w.value) for k, w in knobs.items() if str(w.value).strip()}
 
 
-def _save_suite(name, new, check, note=""):
+def _save_suite(name, new, check, notes, note=""):
     try:
         new = check(new)
     except ValueError as exc:
@@ -1514,10 +1585,11 @@ def _save_suite(name, new, check, note=""):
         return
     with app.store() as s:
         s.update_suite(name, new)
+        s.set_suite_notes(name, notes.value.strip())
     ui.notify(f"{name} saved" + note)
 
 
-def _speed_suite_card(suite):
+def _speed_suite_card(suite, notes):
     cfg, name = suite["config"], suite["name"]
     with ui.row().classes("items-end gap-4"):
         ladder = ui.input("ladder: prompt tokens", value=", ".join(str(n) for n in cfg.get("ladder", []))
@@ -1539,13 +1611,14 @@ def _speed_suite_card(suite):
         except ValueError as exc:
             _notify_error(f"not saved: {exc}")
             return
-        _save_suite(name, new, speed.check_config, "; under 256 output tokens a run is flagged short-decode"
+        _save_suite(name, new, speed.check_config, notes, "; under 256 output tokens a run is flagged short-decode"
                     if new["output_tokens"] < speed.MIN_DECODE else "")
 
     ui.button("Save", on_click=save).mark(f"{name}-save")
 
 
-QUALITY_NUMBERS = {"limit": "samples per test", "max_tokens": "tokens per reply", "max_steps": "agent: model turns",
+QUALITY_NUMBERS = {"limit": "samples per test (tool use, instructions)", "max_tokens": "tokens per reply",
+                   "max_steps": "agent: model turns",
                    "max_errors": "agent: failed tool calls", "sample_time_limit_s": "agent: seconds per sample",
                    "per_cell": "recall: samples per length and depth", "recall_seed": "recall: seed"}
 # recall: lists edited as comma-separated text -> (label, parse one item)
@@ -1553,7 +1626,10 @@ QUALITY_LISTS = {"lengths": ("recall: prompt sizes (tokens)", int),
                  "depths": ("recall: depths (0 start - 1 end)", float)}
 
 
-def _quality_suite_card(suite):
+THINKING = {"on": "on (the model's default)", "off": "off (answer straight away)"}
+
+
+def _quality_suite_card(suite, notes):
     cfg, name = suite["config"], suite["name"]
     tests = ui.select(quality_tests.tests(), label="tests (.text: calls as JSON in the answer; .distract: 3 similar "
                       "tools added)", multiple=True, value=cfg.get("tests", [])).props("use-chips").classes(
@@ -1562,6 +1638,8 @@ def _quality_suite_card(suite):
         numbers = {key: ui.input(label, value=str(cfg.get(key, quality_suite.DEFAULTS[key]))).classes("w-40").mark(
             f"{name}-{key}") for key, label in QUALITY_NUMBERS.items()}
         logprobs = ui.checkbox("logprobs (entropy)", value=cfg.get("logprobs", False))
+        thinking = ui.select(THINKING, label="thinking", value=cfg.get("thinking", "on")).classes("w-56").mark(
+            f"{name}-thinking")
     with ui.row().classes("items-end gap-4"):
         lists = {key: ui.input(label, value=", ".join(f"{v:g}" for v in cfg.get(key, quality_suite.DEFAULTS[key])))
                  .classes("w-64").mark(f"{name}-{key}") for key, (label, _) in QUALITY_LISTS.items()}
@@ -1572,13 +1650,13 @@ def _quality_suite_card(suite):
 
     def save():
         try:
-            new = {**cfg, "tests": list(tests.value or []), "logprobs": logprobs.value,
+            new = {**cfg, "tests": list(tests.value or []), "logprobs": logprobs.value, "thinking": thinking.value,
                    **{k: int(w.value) for k, w in numbers.items()}, "sampler": _sampler_values(knobs),
                    **{k: [QUALITY_LISTS[k][1](x) for x in w.value.split(",") if x.strip()] for k, w in lists.items()}}
         except ValueError as exc:
             _notify_error(f"not saved: {exc}")
             return
-        _save_suite(name, new, quality_suite.check_config)
+        _save_suite(name, new, quality_suite.check_config, notes)
 
     ui.button("Save", on_click=save).mark(f"{name}-save")
 

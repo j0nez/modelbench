@@ -1,5 +1,6 @@
 # What `modelbench init` puts into a new database. Only what isn't there yet is imported: once a server, setting or suite
-# exists, the database copy is the one that counts (edit it there, later in the UI).
+# exists, the database copy is the one that counts (edit it there, later in the UI). A suite's `notes` is the
+# description the Suites page and the queue show; an existing suite without one gets it.
 #
 # Ports: not 8080/8081 (the brain's model servers), 8765 (bmoe-server's default, the owner's own bmoe and the brain's
 # dashboard) or 9931 (this llama.cpp build's default).
@@ -43,6 +44,8 @@ hwinfo_pattern = "D:/temp/hwinfo*.CSV"
 
 [suites.speed]
 kind = "speed"
+notes = """How fast a model reads a prompt and writes an answer, and what that costs in memory. Prompts of 512, \
+4,096 and 12,288 tokens, three times each; the model writes 256 tokens each time."""
 # Prompt sizes in real tokens (the server's /tokenize, else a calibration request); a size that doesn't fit the context
 # together with the output is skipped.
 ladder = [512, 4096, 12288]
@@ -54,8 +57,11 @@ warmup = true
 # pinned identically on every server; seed is the one control every server has
 sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
-[suites.quality]
+[suites.tool-use]
 kind = "quality"
+notes = """Can the model use tools? Given a request and functions, does it call the right one with the right \
+arguments, several when asked, none when nothing fits, and finish small agent tasks (banking, Slack) without going \
+in circles? 12 tests, 25 samples each, from BFCL, xLAM and AgentDojo."""
 # Tool-call correctness and loops (ticket 05), through inspect_ai. Test names are dataset.category[.variant]: `.text`
 # asks for the calls as JSON in the answer instead of native `tools` (the model apart from the server's tool parser),
 # `.distract` adds three similar tools. `modelbench suites` lists them all; agentdojo.travel and .workspace exist too.
@@ -77,16 +83,25 @@ sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, d
 
 [suites.instructions]
 kind = "quality"
+notes = """Does the model keep the rules a request sets ("no commas", "exactly 3 bullet points", "end with \
+P.S.")? Checked by code, no judge model. 100 prompts each of IFEval (classic rules) and IFBench (unusual ones), spread \
+over the sets. Thinking off: a thinking model otherwise spends its tokens reasoning (copy the suite and set thinking \
+on, with max_tokens 8192, to measure it thinking)."""
 # Instruction following (ticket 06): IFEval's 541 prompts and IFBench's 300, checked by IFBench's verifiers. The score
 # is the loose one (prompt level, as IFBench's paper reports it); the strict score is kept beside it.
 tests = ["ifeval.classic", "ifbench.ood"]
-# samples per test: the first N (541 and 300 run everything; a thinking 9B writes about 10 s a reply)
+# samples per test, spread evenly over the set (541 and 300 run everything)
 limit = 100
 max_tokens = 2048
+# off: no reasoning before the answer (llama.cpp's enable_thinking); on: the model's default, needs far more max_tokens
+thinking = "off"
 sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
 [suites.recall]
 kind = "quality"
+notes = """Does the model find facts in a long prompt? Numbers, keys and facts hidden at 5 depths (start to end) \
+of prompts of 4k, 12k and 24k tokens, 8 tests, 2 samples per length and depth (240 in all). The heatmap shows where it \
+loses track. Thinking off, so a 9B should take roughly half an hour (an estimate); 24k needs --ctx 27000 or more."""
 # Long-context recall (ticket 06). Prompts are sized in the server's own tokens to each length; a length that doesn't
 # fit the run's context with max_tokens beside it is skipped (24576 needs --ctx 27000 or more: on an 8 GB card with a
 # 9B Q4 that means the q8_0 KV cache of the llama-server profile). The generated tests put the needle at each depth
@@ -99,6 +114,7 @@ depths = [0.0, 0.25, 0.5, 0.75, 1.0]
 # samples per (length, depth) of a generated test, and per length of a fixed-data test
 per_cell = 2
 recall_seed = 1234
-# a reply has room to think, but recall answers are short
+# recall answers are short; with thinking on, a 9B reasons 600-900 tokens before one
 max_tokens = 1024
+thinking = "off"
 sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }

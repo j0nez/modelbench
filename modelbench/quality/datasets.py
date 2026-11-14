@@ -275,6 +275,14 @@ def load(test, sizing=None):
     return _agentdojo(test, category)
 
 
+def pick(test, samples, limit):
+    """`limit` samples of a fixed-set test, the same on every run: the first ones, or for the instruction tests
+    (whose files run in blocks of one instruction type) ones spread evenly over the whole set."""
+    if limit >= len(samples) or test not in IF_TESTS:
+        return samples[:limit]
+    return [samples[i * len(samples) // limit] for i in range(limit)]
+
+
 def is_agent(test):
     return test.startswith("agentdojo.")
 

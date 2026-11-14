@@ -191,15 +191,16 @@ async def test_the_quality_suite_is_edited_with_its_own_fields(seeded):
     store, _ = seeded
     async with user_simulation(root=ui.root) as user:
         await user.open("/suites")
-        user.find(marker="quality-limit").clear().type("5")
-        user.find(marker="quality-lengths").clear().type("4096, 8192")
-        user.find(marker="quality-save").click()
-        await user.should_see("quality saved")
-        user.find(marker="quality-limit").clear().type("0")
-        user.find(marker="quality-save").click()
+        user.find(marker="tool-use-limit").clear().type("5")
+        user.find(marker="tool-use-lengths").clear().type("4096, 8192")
+        user.find(marker="tool-use-thinking").elements.pop().value = "off"
+        user.find(marker="tool-use-save").click()
+        await user.should_see("tool-use saved")
+        user.find(marker="tool-use-limit").clear().type("0")
+        user.find(marker="tool-use-save").click()
         await user.should_see("not saved")
-    assert store.suite("quality")["config"]["limit"] == 5
-    assert store.suite("quality")["config"]["lengths"] == [4096, 8192]
+    cfg = store.suite("tool-use")["config"]
+    assert cfg["limit"] == 5 and cfg["lengths"] == [4096, 8192] and cfg["thinking"] == "off"
 
 
 async def test_a_running_run_shows_its_progress_timing_live_speed_and_stops(seeded):
@@ -256,3 +257,37 @@ async def test_the_system_page_shows_the_machine_live(monkeypatch):
             await user.should_see("HWiNFO")  # no CPU temperature from the fake
     finally:
         monitor.stop()
+
+
+async def test_a_suite_of_ones_own_is_copied_renamed_described_and_deleted(seeded):
+    store, _ = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/suites")
+        await user.should_see("Does the model find facts in a long prompt?")
+        user.find(marker="recall-copy").click()
+        user.find(marker="suite-name").clear().type("recall-quick")
+        user.find(marker="suite-ok").click()
+        await user.should_see("recall-quick made from recall")
+        await user.should_see(marker="recall-quick-rename")  # the cards redraw just after the notice
+        user.find(marker="recall-quick-rename").click()
+        user.find(marker="suite-name").clear().type("recall 1")
+        user.find(marker="suite-ok").click()
+        await user.should_see("a suite name is")
+        user.find(marker="suite-name").clear().type("recall-1")
+        user.find(marker="suite-ok").click()
+        await user.should_see("recall-quick is now recall-1")
+        await user.should_see(marker="recall-1-notes")
+        user.find(marker="recall-1-notes").clear().type("one sample per cell")
+        user.find(marker="recall-1-per_cell").clear().type("1")
+        user.find(marker="recall-1-save").click()
+        await user.should_see("recall-1 saved")
+        assert store.suite("recall-1")["notes"] == "one sample per cell"
+        assert store.suite("recall-1")["config"]["per_cell"] == 1 and store.suite("recall")["config"]["per_cell"] == 2
+        await user.open("/queue")
+        user.find(marker="queue-suite").elements.pop().value = "recall-1"
+        await user.should_see("one sample per cell")
+        await user.open("/suites")
+        user.find(marker="recall-1-delete").click()
+        user.find(marker="suite-ok").click()
+        await user.should_see("recall-1 deleted")
+    assert store.suite("recall-1") is None

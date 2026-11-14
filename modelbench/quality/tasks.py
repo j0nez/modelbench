@@ -84,6 +84,7 @@ def one_reply(text_handler, stop=None, progress=None):
         try:
             output = await get_model().generate(state.messages, tools=tools)
         except Exception as exc:  # a server error is the model's result here, not the run's
+            _raise_if_stopped(stop)  # unless a stop killed the server under the request
             prediction["error"] = f"{type(exc).__name__}: {exc}"
         else:
             message = output.message
@@ -136,6 +137,7 @@ def agent_loop(settings, stop=None, progress=None):
             try:
                 output = await get_model().generate(state.messages, tools=tools)
             except Exception as exc:
+                _raise_if_stopped(stop)
                 error, termination = f"{type(exc).__name__}: {exc}", "error"
                 break
             turns += 1
