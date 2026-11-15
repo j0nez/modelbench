@@ -24,6 +24,7 @@ templates: Qwen3, Qwen3.5 and others read it); a run that still got reasoning ba
 depth instead. Samples a stop kept from running (a cancel, the memory guard) are left out of every number.
 """
 
+import math
 import re
 import statistics
 from collections import Counter
@@ -214,9 +215,10 @@ def _looped(metrics, part):
 
 
 def summarize(predictions):
-    """A run's quality result: per test the score, passes, errors, replies cut at max_tokens before an answer, loop
-    rates, terminations, turns, tokens and time, in the order datasets.tests() lists them, and the score over every
-    sample. Samples a stop kept from running count nowhere; `not_run` says how many there were."""
+    """A run's quality result: per test the score, passes with their 95 % interval over the samples, errors, replies
+    cut at max_tokens before an answer, loop rates, terminations, turns, tokens and time, in the order
+    datasets.tests() lists them, and the score over every sample. Samples a stop kept from running count nowhere;
+    `not_run` says how many there were."""
     ran = [p for p in predictions if not scoring.stopped(p)]
     not_run = Counter(p["test"] for p in predictions if scoring.stopped(p))
     by_test = {p["test"]: [] for p in predictions}
@@ -231,16 +233,33 @@ def summarize(predictions):
         out.append({
             "test": test, "n": len(group), "not_run": not_run[test], "score": _mean(p["value"] for p in group),
             "passed": sum(1 for p in group if p["passed"]),
+            "interval": wilson(sum(1 for p in group if p["passed"]), len(group)),
             "cut": sum(1 for p in group if scoring.cut(p["prediction"])),
             "errors": sum(1 for p in group if p["error"] or p["prediction"].get("error")),
             "loop_rate": _mean(float((m.get("loop") or {}).get("looped", False)) for m in metrics),
             "text_loop_rate": _mean(float(_looped(m, "answer") or _looped(m, "reasoning")) for m in metrics),
             "terminations": dict(terminations), "turns": _mean(m.get("turns") for m in metrics),
             "output_tokens": _mean((p["output_tokens"] for p in group), 0), "time_s": _mean(p["time_s"] for p in group),
-            **_strict(group), **_by_length(group),
+            **_strict(group), **_base(group), **_by_length(group),
         })
     return {"tests": out, "score": _mean(p["value"] for p in ran), "n": len(ran), "not_run": sum(not_run.values()),
             **({"depth_grid": grid} if (grid := depth_grid(ran)) else {})}
+
+
+def wilson(passed, n, z=1.96):
+    """The 95 % Wilson interval of a pass rate over `n` samples (problems): [low, high], None without samples."""
+    if not n:
+        return None
+    p = passed / n
+    centre, half = p + z * z / (2 * n), z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return [round((centre - half) / (1 + z * z / n), 3), round((centre + half) / (1 + z * z / n), 3)]
+
+
+def _base(group):
+    """A code test's score on the original HumanEval/MBPP tests alone, beside the plus score."""
+    values = [float(bool((p["metrics"] or {}).get("base"))) for p in group
+              if (p["target"] or {}).get("kind") == "evalplus"]
+    return {"base": _mean(values)} if values else {}
 
 
 def _strict(group):

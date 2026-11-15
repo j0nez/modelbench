@@ -44,7 +44,8 @@ DEFAULT_COLUMNS = ["id", "started", "status", "what", "model", "quant", "server"
 QUALITY_COLUMNS = [
     ("id", "Run", 70), ("started", "Started", 130), ("test", "Test", 190), ("model", "Model", 170),
     ("quant", "Quant", 80), ("server", "Server", 120), ("backend", "Backend", 85), ("ctx", "Ctx", 75),
-    ("n", "Samples", 85), ("score", "Score", 80), ("passed", "Passed", 80), ("errors", "Errors", 75),
+    ("n", "Samples", 85), ("score", "Score", 80), ("passed", "Passed", 80), ("interval", "Pass rate 95 %", 120),
+    ("base", "Base score", 95), ("errors", "Errors", 75),
     ("loop_rate", "Loop rate", 90), ("text_loop_rate", "Text loop rate", 120), ("turns", "Turns", 75),
     ("ends", "Ended by", 170), ("output_tokens", "Output tokens", 115), ("time_s", "s per sample", 105),
     ("status", "Status", 90), ("flags", "Run flags", 160), ("launch", "Launch flags", 260), ("build", "Build", 200),
@@ -387,8 +388,8 @@ def _quality_detail(r):
     tests = views.quality_rows(r)
     if tests:
         ui.label(f"Quality: score {result.get('score')} over {result.get('n')} samples").classes("text-lg mt-2")
-        shown = ("test", "n", "score", "passed", "errors", "loop_rate", "text_loop_rate", "turns", "ends",
-                 "output_tokens", "time_s")
+        shown = ("test", "n", "score", "passed", "interval", "base", "errors", "loop_rate", "text_loop_rate", "turns",
+                 "ends", "output_tokens", "time_s")
         ui.table(columns=[{"name": f, "label": h, "field": f, "align": "left"} for f, h, _ in QUALITY_COLUMNS
                           if f in shown], rows=tests).props("dense flat")
     if result.get("depth_grid"):

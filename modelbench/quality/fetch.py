@@ -1,23 +1,28 @@
-"""`modelbench fetch-data`: the recall tests' fixed data, downloaded once into <MODELBENCH_HOME>/datasets/ at pinned
-revisions (too big for the repo).
+"""`modelbench fetch-data`: the recall and code tests' fixed data, downloaded once into <MODELBENCH_HOME>/datasets/
+at pinned revisions (too big for the repo).
 
 - LongBench v1 (zai-org/LongBench, MIT): data.zip (114 MB, its sha256 checked), the English tasks `recall.LONGBENCH`
   with `length <= 28000`, one jsonl per task; the zip is deleted afterwards.
 - openai/mrcr (MIT): its parquet files are read over HTTP range requests, only rows of at most MRCR_MAX_CHARS
   characters kept (the bins up to 32k tokens: everything longer can't fit this PC's context), one jsonl per needle
   count. A parquet file is streamed a megabyte at a time, never held whole in memory.
+- EvalPlus (Apache-2.0): HumanEval+ and MBPP+ release files (`evalplus.RELEASES`: version and sha256 checked),
+  unpacked unchanged into evalplus/<dataset>.jsonl (about 3 MB in all).
 
 Each step takes a `source` so tests feed local files instead of the network.
 """
 
+import gzip
 import hashlib
 import io
 import json
+import shutil
 import zipfile
 from pathlib import Path
 
 import httpx
 
+from . import evalplus as code_tests  # the module; `evalplus` below is this file's fetch step
 from . import recall
 
 LONGBENCH_URL = ("https://huggingface.co/datasets/zai-org/LongBench/resolve/5e628be450b7e67fb7ae6e201bd6d8f7056f7672/"
@@ -148,8 +153,38 @@ def mrcr(dest, source=None, log=print):
     return counts
 
 
-def fetch(which=("longbench", "mrcr"), dest=None, log=print):
+def evalplus(dest, source=None, log=print):
+    """HumanEval+ and MBPP+ into dest/evalplus/<dataset>.jsonl; their problem counts. `source(dataset)` is a local
+    .jsonl.gz (default: EvalPlus's pinned release, downloaded); either way its sha256 must be the pinned one."""
+    folder = Path(dest) / "evalplus"
+    folder.mkdir(parents=True, exist_ok=True)
+    counts = {}
+    for dataset, (_name, version, sha256) in code_tests.RELEASES.items():
+        packed = Path(source(dataset)) if source else folder / f"{dataset}.jsonl.gz"
+        if source is None:
+            log(f"downloading {dataset}+ {version} into {folder}")
+            download(code_tests.url(dataset), packed, sha256, log)
+        else:
+            found = hashlib.sha256(packed.read_bytes()).hexdigest()
+            if found != sha256:
+                raise ValueError(f"{packed} has sha256 {found}, not the pinned {sha256}")
+        part = folder / f"{dataset}.jsonl.part"
+        with gzip.open(packed, "rb") as f, open(part, "wb") as out:
+            shutil.copyfileobj(f, out)
+        part.replace(folder / f"{dataset}.jsonl")
+        if source is None:
+            packed.unlink()
+        with open(folder / f"{dataset}.jsonl", encoding="utf-8") as f:
+            counts[dataset] = sum(1 for line in f if line.strip())
+        log(f"  evalplus.{dataset}: {counts[dataset]} problems")
+    return counts
+
+
+SETS = ("longbench", "mrcr", "evalplus")
+
+
+def fetch(which=SETS, dest=None, log=print):
     """Fetch the chosen sets into <MODELBENCH_HOME>/datasets (or `dest`); {set: {test: rows}}."""
     dest = Path(dest) if dest else recall.datasets_dir()
-    steps = {"longbench": longbench, "mrcr": mrcr}
+    steps = {"longbench": longbench, "mrcr": mrcr, "evalplus": evalplus}
     return {name: steps[name](dest, log=log) for name in which}

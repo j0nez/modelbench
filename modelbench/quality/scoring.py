@@ -6,14 +6,16 @@ termination, turns} for an agent loop, each step {name, arguments, result, error
 (`datasets`): `ast` (BFCL's checker against its possible answers), `no_call`, `agentdojo` (the calls replayed on a
 fresh copy of the suite's environment, then the task's own utility check), `ifeval` (IFBench's verifiers, loose with
 strict beside it), `contains` (RULER's string_match_all), `babilong`, `longbench` (its metric, 0..1) or `mrcr` (its
-difflib grader, 0..1). A graded score passes at PASS_AT or more. Every check reads the answer, never the reasoning.
+difflib grader, 0..1) or `evalplus` (the code EvalPlus's sanitiser cut out of the reply, run against the problem's
+inputs in the sandbox: evalplus.py). A graded score passes at PASS_AT or more. Every check reads the answer, never
+the reasoning.
 """
 
 from . import loops
 from .calls import parse_arguments
 from .vendor.bfcl.ast_checker import Language, ast_checker
 
-SCORER = "modelbench-3"  # stored with each score; bump it when a rule below changes
+SCORER = "modelbench-4"  # stored with each score; bump it when a rule below changes
 
 
 CUT = ("max_tokens", "model_length")  # finish reasons of a reply that hit its token limit
@@ -26,9 +28,11 @@ def stopped(row):
 
 
 def cut(output):
-    """Whether the reply hit max_tokens before it wrote an answer or a call (a thinking model out of room)."""
+    """Whether the reply hit max_tokens before it wrote an answer or a call (a thinking model out of room); for a code
+    test, before it wrote any code."""
+    answered = output["code"] if "code" in output else output.get("answer")
     return (output.get("finish_reason") in CUT and not output.get("calls") and not output.get("steps")
-            and not (output.get("answer") or "").strip())
+            and not (answered or "").strip())
 
 
 def _empty_stop(output):
@@ -138,6 +142,13 @@ def _mrcr(target, output):
     return value, value >= PASS_AT, why
 
 
+def _evalplus(target, output):
+    from . import evalplus
+    if not (output.get("code") or "").strip():
+        return 0.0, False, "no code in the reply", {"base": False}
+    return evalplus.check(target, output["code"])
+
+
 def _binary(check):
     def run(target, output):
         passed, why = check(target, output)
@@ -146,7 +157,7 @@ def _binary(check):
 
 
 CHECKS = {"ast": _binary(_ast), "no_call": _binary(_no_call), "agentdojo": _binary(_agentdojo), "ifeval": _ifeval,
-          "contains": _contains, "babilong": _babilong, "longbench": _longbench, "mrcr": _mrcr}
+          "contains": _contains, "babilong": _babilong, "longbench": _longbench, "mrcr": _mrcr, "evalplus": _evalplus}
 
 
 def metrics(output):

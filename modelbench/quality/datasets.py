@@ -10,6 +10,7 @@ scheme; the metric is the scorer's):
 - `agentdojo.banking`, `.slack`, `.travel`, `.workspace`: an agent loop over agentdojo's tool suite (native tools)
 - `ifeval.classic` (IFEval's 541 prompts), `ifbench.ood` (IFBench's 300): instruction following, scored by IFBench's
   verifiers, strict and loose
+- `humaneval.plus`, `mbpp.plus`: EvalPlus's code tests (`evalplus.py`), one reply whose code runs in the sandbox
 - the recall tests (`recall.tests()`): built per run at the suite's lengths in the server's own tokens, so `load`
   needs the run's `sizing`
 
@@ -22,7 +23,7 @@ import re
 from functools import cache
 from pathlib import Path
 
-from . import calls, recall
+from . import calls, evalplus, recall
 from .vendor import longbench as longbench_metrics
 
 DATA = Path(__file__).with_name("data")
@@ -45,7 +46,7 @@ def tests():
     """Every test name, in a stable order."""
     names = [f"bfcl.{c}" for c in BFCL] + ["bfcl.simple.distract", "xlam.irrelevance"]
     return [*names, *(n + ".text" for n in names), *(f"agentdojo.{s}" for s in AGENTDOJO), *IF_TESTS,
-            *recall.tests()]
+            *evalplus.TESTS, *recall.tests()]
 
 
 # what each test asks of the model, in plain words (the Compare and Suites pages)
@@ -73,6 +74,13 @@ ABOUT = {
     "ifbench.ood": ("Follow unusual instructions (IFBench)", "Like IFEval, but with 58 rule types models weren't "
                     "trained on (\"use exactly 3 emojis\", \"every sentence starts with a vowel\"): 300 prompts, "
                     "checked by code. Strong models score well below their IFEval score."),
+    "humaneval.plus": ("Write a function (HumanEval+)", "A Python function to write from its signature and "
+                       "docstring (164 problems, OpenAI's HumanEval). The code is cut out of the reply and run in a "
+                       "sandbox on the original tests and EvalPlus's ~80x more inputs; passing means every output "
+                       "matches the reference solution's. The original tests' score is kept beside it. No tools, one "
+                       "reply: is the model sane at code."),
+    "mbpp.plus": ("Write a function (MBPP+)", "Like HumanEval+, on 378 short programming tasks from Google's MBPP, "
+                  "each described in a sentence with one example assert, checked on EvalPlus's extra inputs."),
     "ruler": ("Find the needle: {what}", "RULER's needle in a haystack: {about} The context is filled to the run's "
               "lengths in the server's own tokens, and the needle is put at each depth (start to end)."),
     "helmet.json_kv": ("Look up a key in a long JSON object", "HELMET's JSON key-value recall: a long JSON object "
@@ -261,6 +269,8 @@ def load(test, sizing=None):
     dataset, category, variants = _parse(test)
     if test in IF_TESTS:
         return _instructions(test)
+    if test in evalplus.TESTS:
+        return evalplus.samples(test)
     if is_sized(test):
         if sizing is None:
             raise ValueError(f"{test} is built at the run's lengths: it needs the server's token count")
@@ -276,9 +286,10 @@ def load(test, sizing=None):
 
 
 def pick(test, samples, limit):
-    """`limit` samples of a fixed-set test, the same on every run: the first ones, or for the instruction tests
-    (whose files run in blocks of one instruction type) ones spread evenly over the whole set."""
-    if limit >= len(samples) or test not in IF_TESTS:
+    """`limit` samples of a fixed-set test, the same on every run: the first ones, or for the instruction and code
+    tests (whose files run in blocks of one instruction type, or from easy to hard) ones spread evenly over the
+    whole set."""
+    if limit >= len(samples) or (test not in IF_TESTS and test not in evalplus.TESTS):
         return samples[:limit]
     return [samples[i * len(samples) // limit] for i in range(limit)]
 

@@ -41,6 +41,10 @@ dependencies = [
     # pyarrow: `fetch-data` reads only the short rows of openai/mrcr's parquet files over HTTP range requests,
     # instead of downloading 1.4 GB whole
     "pyarrow>=20.0",
+    # tree-sitter, tree-sitter-python: EvalPlus's own sanitiser (vendored, quality/vendor/evalplus) parses the
+    # model's reply with them to cut out the function under test and what it needs, as EvalPlus scores its leaderboard
+    "tree-sitter>=0.23",
+    "tree-sitter-python>=0.23",
 ]
 
 [project.scripts]

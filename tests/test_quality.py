@@ -58,6 +58,11 @@ def test_rescore_scores_stored_predictions_again_without_a_server(quality_run, m
     assert result["logs"]  # the rest of the result kept
 
 
+def test_the_code_suite_needs_no_raised_context():
+    # ticket 14: a fixed-set suite's prompts are short, so the run keeps its profile's or model's ctx
+    assert suite.needs_ctx({"tests": ["humaneval.plus", "mbpp.plus"]}) is None
+
+
 def test_recall_lengths_fit_the_context_the_server_reports():
     props = {"default_generation_settings": {"n_ctx": 8192}}
     assert suite.server_ctx(props, 32768) == 8192  # what the server runs, not what it was asked for

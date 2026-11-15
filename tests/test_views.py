@@ -102,3 +102,17 @@ def test_request_speed_from_each_servers_log_line():
     assert decode == 7.1 and round(prefill, 2) == 26.81  # the exact count over the time, not the rounded rate
     assert views.request_speed({"kind": "buffer", "fields": {}}) is None
     assert views.request_speed({"kind": None, "fields": None}) is None
+
+
+def test_a_code_tests_row_shows_its_pass_rate_interval_and_base_score():
+    from modelbench import views
+    run = {"id": 8, "started_at": 0, "kind": "suite", "suite": "code", "status": "done", "model": "9b",
+           "server": "llama-server", "provenance": {}, "flags": [], "result": {"score": 0.5, "tests": [
+               {"test": "humaneval.plus", "n": 164, "score": 0.5, "passed": 82, "interval": [0.424, 0.576],
+                "base": 0.55, "errors": 0, "loop_rate": 0.0, "text_loop_rate": 0.0, "terminations": {},
+                "turns": None, "output_tokens": 200, "time_s": 5.0},
+               {"test": "bfcl.simple", "n": 4, "score": 0.75, "passed": 3, "errors": 0, "loop_rate": 0.0,
+                "text_loop_rate": 0.0, "terminations": {}, "turns": None, "output_tokens": 40, "time_s": 1.0}]}}
+    code, older = views.quality_rows(run)
+    assert (code["interval"], code["base"]) == ("42% to 58%", 0.55)
+    assert (older["interval"], older["base"]) == (None, None)  # a run summarised before intervals

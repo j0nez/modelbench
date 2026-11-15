@@ -6,7 +6,7 @@ import pytest
 from inspect_ai import eval as inspect_eval
 from inspect_ai.model import ModelOutput, get_model
 
-from modelbench.quality import datasets, tasks
+from modelbench.quality import datasets, evalplus, tasks
 
 MOCK = "mockllm/model"
 
@@ -93,7 +93,8 @@ def test_a_stop_request_ends_the_sample(tmp_path):
     assert "cancelled by the owner" in str(log.samples[0].error)
 
 
-@pytest.mark.parametrize("test", [t for t in datasets.tests() if not datasets.is_agent(t) and not datasets.is_sized(t)]
+@pytest.mark.parametrize("test", [t for t in datasets.tests() if not datasets.is_agent(t) and not datasets.is_sized(t)
+                                  and t not in evalplus.TESTS]  # code tests: fetched data, no tools
                          + ["agentdojo.travel", "agentdojo.workspace"])
 def test_every_tool_schema_converts_for_inspect(test):
     for s in datasets.load(test)[:50]:

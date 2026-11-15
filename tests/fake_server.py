@@ -236,6 +236,9 @@ def main():
             content = (body["messages"][-1].get("content") or "") if body["messages"] else ""
             needle = re.search(r"special magic numbers? for [\w-]+ is: (\d+)", content)
             message = {"role": "assistant", "content": needle.group(1) if needle else "ok"}
+            if "self-contained Python script" in content:  # a code test: right for add, wrong for third
+                message["content"] = ("Here is the solution:\n```python\ndef add(a, b):\n    return a + b\n\n"
+                                      "def third(x):\n    return 0.0\n```")
             finish = "stop"
             words = words_of(body["messages"])
             if body.get("tools") and body["messages"][-1]["role"] != "tool":

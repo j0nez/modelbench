@@ -39,3 +39,33 @@ def test_mrcr_keeps_the_rows_short_enough_for_this_pc(tmp_path):
     rows = [json.loads(r) for r in (tmp_path / "out" / "mrcr" / "4needle.jsonl").read_text("utf-8").splitlines()]
     assert [r["id"] for r in rows] == ["0-0", "0-2", "1-0", "1-2"]
     assert rows[0]["n_needles"] == 4 and json.loads(rows[0]["prompt"])[0]["content"] == "write 0"
+
+
+def _gz(path, rows):
+    import gzip
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rows)
+    return path
+
+
+def test_evalplus_unpacks_its_release_files_checked_against_their_pinned_sha256(tmp_path, monkeypatch):
+    import hashlib
+
+    from modelbench.quality import evalplus
+    files = {d: _gz(tmp_path / f"{d}.jsonl.gz", [{"task_id": f"{d}/{i}"} for i in range(n)])
+             for d, n in (("humaneval", 3), ("mbpp", 2))}
+    for d, f in files.items():
+        name, version, _ = evalplus.RELEASES[d]
+        monkeypatch.setitem(evalplus.RELEASES, d, (name, version, hashlib.sha256(f.read_bytes()).hexdigest()))
+    counts = fetch.evalplus(tmp_path / "out", source=files.get, log=lambda _: None)
+    assert counts == {"humaneval": 3, "mbpp": 2}
+    lines = (tmp_path / "out" / "evalplus" / "mbpp.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["task_id"] for line in lines] == ["mbpp/0", "mbpp/1"]
+
+
+def test_an_evalplus_file_with_another_checksum_is_refused(tmp_path):
+    import pytest
+    bad = _gz(tmp_path / "x.jsonl.gz", [{"task_id": "HumanEval/0"}])
+    with pytest.raises(ValueError, match="sha256"):
+        fetch.evalplus(tmp_path / "out", source=lambda d: bad, log=lambda _: None)
+    assert not (tmp_path / "out" / "evalplus" / "humaneval.jsonl").exists()

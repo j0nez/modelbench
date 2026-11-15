@@ -20,3 +20,8 @@ Fetched by `modelbench fetch-data` into `<MODELBENCH_HOME>/datasets/` (`../fetch
 |---|---|---|
 | `longbench/<task>.jsonl` | [zai-org/LongBench](https://huggingface.co/datasets/zai-org/LongBench) `data.zip` (revision 5e628be450b7, sha256 checked): the ten English tasks with judge-free metrics, rows with `length <= 28000` | MIT |
 | `mrcr/<n>needle.jsonl` | [openai/mrcr](https://huggingface.co/datasets/openai/mrcr) `{2,4,8}needle/*.parquet` (revision f4c69fae7cf8): rows of at most 130,000 characters, id `<file>-<row>` | MIT |
+| `evalplus/humaneval.jsonl` | [EvalPlus](https://github.com/evalplus/evalplus) HumanEval+ release [v0.1.10](https://github.com/evalplus/humanevalplus_release/releases/tag/v0.1.10) `HumanEvalPlus.jsonl.gz` (sha256 `272720b9…`), unpacked unchanged: 164 problems | Apache-2.0 (`../vendor/evalplus/LICENSE`); HumanEval itself MIT (OpenAI) |
+| `evalplus/mbpp.jsonl` | EvalPlus MBPP+ release [v0.2.0](https://github.com/evalplus/mbppplus_release/releases/tag/v0.2.0) `MbppPlus.jsonl.gz` (sha256 `af43697e…`), unpacked unchanged: 378 problems | Apache-2.0; MBPP itself CC-BY-4.0 (Google) |
+
+The code tests' problems are data: their canonical solutions run only inside the sandbox (`../sandbox.py`), beside the
+model's code, to give the expected outputs.

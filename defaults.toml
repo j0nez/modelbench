@@ -134,3 +134,22 @@ recall_seed = 1234
 max_tokens = 1024
 thinking = "off"
 sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
+
+[suites.code]
+kind = "quality"
+notes = """Is the model sane at code? Write one Python function from its description, no tools: HumanEval+ (164 \
+problems) and MBPP+ (378), each answer run in a sandbox on the original tests and EvalPlus's extra inputs. The \
+baseline every agent number is read against. Needs `modelbench fetch-data` once. Thinking off; a 9B should take \
+about an hour for all 542 (an estimate)."""
+# Code floor (agentic ticket 01): EvalPlus's prompt, its sanitiser cuts the code out of the reply, the sandbox runs it
+# (quality/sandbox.py: work dir, scrubbed environment, 60 s and 4 GiB per problem, the process tree killed). The score
+# is pass@1 on base and plus inputs; the base-only score is kept beside it. Published anchors (not targets):
+# Qwen2.5-Coder-7B-Instruct 84.1 / 71.7, 14B 87.2 / 72.8 (HumanEval+ / MBPP+). Far below them points at the template,
+# the extraction or thinking, not the model.
+tests = ["humaneval.plus", "mbpp.plus"]
+# problems per test, spread evenly over the set (164 and 378: 400 runs everything)
+limit = 400
+max_tokens = 2048
+# off: no reasoning before the answer; on needs a far larger max_tokens
+thinking = "off"
+sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }

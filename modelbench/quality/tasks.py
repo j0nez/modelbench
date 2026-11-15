@@ -3,13 +3,13 @@ prediction (in the sample's store, so it lands in the .eval log); the scorer is 
 `rows` reads a finished log back as one row per sample for the database.
 
 One reply: native `tools` in the request (calls from the server's parser), or the JSON-in-text handler (calls parsed
-from the answer). The agent loop (agentdojo): ask, run the calls on the suite's environment, feed the results back,
-until the model answers without a call (`done`) or a ceiling ends it: `max_steps` (model turns, langgraph's
-recursion_limit 25), `max_errors` (failed tool calls, τ²), `timeout` (the sample's seconds, checked between turns: one
-reply is bounded by the request timeout instead), `max_tokens` (a reply cut
-at its token limit), `error` (the request failed). Reasoning (a reasoning field or `<think>` written inline) is kept
-apart from the answer. An answer holding LM Studio's `[TOOL_REQUEST]` fallback is a malformed call (`parse_error`), not
-a plain answer.
+from the answer); for a code test, the code EvalPlus's sanitiser cuts out of the answer is kept as `code`. The agent
+loop (agentdojo): ask, run the calls on the suite's environment, feed the results back, until the model answers
+without a call (`done`) or a ceiling ends it: `max_steps` (model turns, langgraph's recursion_limit 25), `max_errors`
+(failed tool calls, τ²), `timeout` (the sample's seconds, checked between turns: one reply is bounded by the request
+timeout instead), `max_tokens` (a reply cut at its token limit), `error` (the request failed). Reasoning (a reasoning
+field or `<think>` written inline) is kept apart from the answer. An answer holding LM Studio's `[TOOL_REQUEST]`
+fallback is a malformed call (`parse_error`), not a plain answer.
 """
 
 import time
@@ -30,7 +30,7 @@ from inspect_ai.tool import ToolInfo, ToolParams
 
 from ..chat import split_inline_reasoning, tool_request_in
 from ..runs import Stopped
-from . import calls, datasets, scoring
+from . import calls, datasets, evalplus, scoring
 
 DEFAULTS = {"max_steps": 25, "max_errors": 10, "sample_time_limit_s": 900}
 ROLES = {"system": ChatMessageSystem, "user": ChatMessageUser, "assistant": ChatMessageAssistant}
@@ -92,6 +92,9 @@ def one_reply(text_handler, stop=None, progress=None):
             state.messages.append(message)
             prediction["reasoning"], prediction["answer"] = _reply(message)
             prediction["finish_reason"], prediction["entropy"] = output.stop_reason, _entropy(output)
+            target = state.metadata["target"]
+            if target["kind"] == "evalplus":
+                prediction["code"] = evalplus.extract(prediction["answer"], target["entry_point"])
             if text_handler:
                 prediction["calls"], prediction["parse_error"] = calls.calls_from_text(prediction["answer"])
             else:
@@ -173,7 +176,7 @@ def prediction_scorer():
         if prediction is None:
             return Score(value=0.0, explanation="no prediction")
         s = scoring.score(state.metadata["target"], prediction)
-        return Score(value=s["value"], explanation=s["explanation"], metadata={"metrics": s["metrics"]})
+        return Score(value=s["value"], explanation=s["explanation"], metadata={"metrics": s["metrics"], "score": s})
 
     return score
 
@@ -194,18 +197,22 @@ def build(test, samples, settings, stop=None, progress=None):
 
 
 def rows(log):
-    """A finished task's samples as database rows: test, sample id, epoch, target, prediction, score, tokens,
-    seconds, error."""
+    """A finished task's samples as database rows: test, sample id, epoch, target, prediction, score (the one the
+    scorer gave, so a code test's solution runs once), tokens, seconds, error."""
     out = []
     for sample in log.samples or []:
         prediction = (sample.store or {}).get("prediction")
         target = sample.metadata["target"]
         usage = list((sample.model_usage or {}).values())
         error = sample.error.message if sample.error else None
+        scored = None
         if prediction is None:
             prediction = empty_prediction(error)
+        else:
+            given = (sample.scores or {}).get("prediction_scorer")
+            scored = given and (given.metadata or {}).get("score")
         out.append({"test": sample.metadata["test"], "sample_id": str(sample.id), "epoch": sample.epoch,
-                    "target": target, "prediction": prediction, "score": scoring.score(target, prediction),
+                    "target": target, "prediction": prediction, "score": scored or scoring.score(target, prediction),
                     "input_tokens": sum(u.input_tokens or 0 for u in usage),
                     "output_tokens": sum(u.output_tokens or 0 for u in usage),
                     "time_s": sample.total_time, "error": error})
