@@ -14,6 +14,21 @@ def _machine_probe():
 
 MONITOR = telemetry.Monitor(probe=_machine_probe)
 
+# the memory meters the sidebar and Home show: (key, label, the setting that holds its limit, the limit without one)
+METERS = (("ram", "RAM", "ram_limit_pct", 85), ("vram", "VRAM", None, 95), ("commit", "Commit", "commit_limit_pct", 90))
+
+
+def memory_pct(reading):
+    """RAM, VRAM, commit and GPU load in % from one telemetry reading (None where it has none)."""
+    used, total = reading.get("gpu_used_mib"), reading.get("gpu_total_mib")
+    return {"ram": reading.get("ram_pct"), "commit": reading.get("commit_pct"), "gpu": reading.get("gpu_util_pct"),
+            "vram": 100 * used / total if used is not None and total else None}
+
+
+def meter_limits(store):
+    """Each meter's limit in %, from its setting where it has one: past it the bar turns amber."""
+    return {key: store.setting(setting, default) if setting else default for key, _, setting, default in METERS}
+
 # (group, [(label, field, unit, scale)])
 SYSTEM_TILES = [
     ("CPU", [("load", "cpu_pct", "%", 1), ("temperature", "cpu_temp_c", "°C", 1),

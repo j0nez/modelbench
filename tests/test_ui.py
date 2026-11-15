@@ -550,7 +550,7 @@ async def test_ctrl_k_finds_pages_runs_models_and_profiles(profiled, monkeypatch
         user.find(marker="search-input").type("open profile moe")
         user.find(marker="search-input").trigger("keydown.enter")
         await user.should_see(marker="profile-save")  # its form opens
-    assert started == [("fake", "qwen-moe", None, (), "")]
+    assert started == [("fake", "qwen-moe", None, [], "", None)]
 
 
 def test_the_search_lists_runs_by_number_first(seeded):

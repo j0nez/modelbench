@@ -126,11 +126,11 @@ class Session:
 
     A `system_prompt` (llama.cpp only: the server has no flag for it) goes to every client that sends none: the
     model's chat template wrapped with it (`chat_template`) is written to the run's folder and the server starts with
-    `--jinja --chat-template-file` it."""
+    `--jinja --chat-template-file` it. `profile` names the profile the values came from, for the pages."""
 
     def __init__(self, db_path, server_name, model_name, ctx=None, port=None, flags=(), kind="serve", watch=True,
-                 probe=None, system_prompt=None):
-        self.db_path, self.kind, self.watch, self.probe = db_path, kind, watch, probe
+                 probe=None, system_prompt=None, profile=None):
+        self.db_path, self.kind, self.watch, self.probe, self.profile = db_path, kind, watch, probe, profile
         with Store(db_path) as store:
             self.server, self.model = resolve(store, server_name, model_name, ADAPTERS)
         self.argv = argv_of(self.server["exe"])
@@ -224,6 +224,14 @@ class Session:
             raise
         with Store(self.db_path) as store:
             store.update_run(self.run_id, ready_s=ready_s)
+
+    def command(self):
+        """The command a start runs, without starting (a system prompt's chat-template flags join at the start)."""
+        adapter = make_adapter(self.server, self.model, self.argv, self.launch, None)
+        try:
+            return adapter.command()
+        finally:
+            adapter.client.close()
 
     def _close_watch(self):
         if self.sampler:

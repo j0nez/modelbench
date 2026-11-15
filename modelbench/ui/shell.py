@@ -8,10 +8,9 @@ profiles and runs. Live values update the elements in place every two seconds; n
 
 from typing import NamedTuple
 
-from nicegui import run, ui
+from nicegui import ui
 
-from .. import app, profiles
-from ..procs import Busy
+from .. import app
 from ..runs import ADAPTERS
 from . import system, theme
 from .brain import brain_page
@@ -23,7 +22,7 @@ from .profiles import profiles_page
 from .queue import queue_page, sweep_page
 from .results import results_page, run_page
 from .settings import settings_page
-from .shared import SESSIONS, _notify_error, _server_state
+from .shared import SESSIONS, _server_state, start_server, stop_server
 from .suites import suites_page
 from .system import system_page
 
@@ -46,7 +45,6 @@ BRAIN_NAV = [("", "Dashboard", "/brain", "space_dashboard"),
              ("Later", "Memory", None, "psychology"), ("Later", "Notes", None, "sticky_note_2")]
 UNDER = {"/run": "/results", "/sweep": "/queue"}  # a page that belongs to another page's place in the sidebar
 APPS = {"bench": ("modelbench", "benchmarks, servers, profiles"), "brain": ("Brain", "its dashboard · planned")}
-METERS = (("ram", "RAM", "ram_limit_pct", 85), ("vram", "VRAM", None, 95), ("commit", "Commit", "commit_limit_pct", 90))
 LIVE_EVERY = 2.0  # seconds between two updates of the sidebar's live values
 SHOWN = 30  # search results listed at most
 
@@ -97,13 +95,6 @@ def _section(path):
         return "/"
     head = "/" + path.split("/")[1]
     return UNDER.get(head, head)
-
-
-def _memory(reading):
-    """RAM, VRAM and commit in % from one telemetry reading (None where it has none)."""
-    used, total = reading.get("gpu_used_mib"), reading.get("gpu_total_mib")
-    return {"ram": reading.get("ram_pct"), "commit": reading.get("commit_pct"),
-            "vram": 100 * used / total if used is not None and total else None}
 
 
 STATE_COLOURS = {"ready": "positive", "loading": "warning", "stopped": "negative"}
@@ -340,7 +331,7 @@ def root():
             with ui.column().classes("mb-foot"):
                 server_cards()
                 with ui.column().classes("mb-meters w-full q-mini-drawer-hide"):
-                    for key, label, _, _ in METERS:
+                    for key, label, _, _ in system.METERS:
                         with ui.column().classes("w-full gap-1"):
                             with ui.row().classes("w-full items-baseline justify-between"):
                                 ui.label(label).classes("lab")
@@ -349,7 +340,7 @@ def root():
                                 "rounded")
                         meters[key] = (value, bar)
                 with ui.element("div").classes("mb-minibars q-mini-drawer-only"):
-                    for key, *_ in METERS:
+                    for key, *_ in system.METERS:
                         with ui.element("div"):
                             minibars[key] = ui.element("i").style("height:0%")
                     ui.tooltip("RAM · VRAM · commit").props('anchor="center right" self="center left"')
@@ -408,36 +399,11 @@ def root():
     # starting and stopping a server
 
     async def start(server_name, model_name, profile_name=None):
-        client = ui.context.client
-        ctx, flags, system_prompt = None, (), ""
-        if profile_name:
-            with app.store() as s:
-                p = s.profile(profile_name)
-            if p is None:
-                _notify_error(f"no profile named {profile_name}")
-                return
-            server_name, model_name, ctx = p["server"], p["model"], p["ctx"]
-            flags, system_prompt = profiles.flags(p), p["system_prompt"]
-        if not server_name or not model_name:
-            _notify_error("choose a model and a server first")
-            return
-        ui.notify(f"starting {model_name} on {server_name}…")
-        try:
-            await run.io_bound(SESSIONS.start, server_name, model_name, ctx, flags, (system_prompt or "").strip())
-        except Busy as exc:
-            with client:
-                _notify_error(f"Not started: {exc}")
-        except Exception as exc:
-            with client:
-                _notify_error(f"{server_name} did not come up: {exc}")
-        else:
-            with client:
-                ui.notify(f"{model_name} is ready on {server_name}", type="positive")
-        with client:
-            live()
+        await start_server(server_name, model_name, profile_name)
+        live()
 
     async def stop(server_name):
-        await run.io_bound(SESSIONS.stop, server_name)
+        await stop_server(server_name)
         live()
 
     with ui.dialog() as start_dialog, ui.card().classes("w-[30rem] max-w-full"):
@@ -561,8 +527,7 @@ def root():
             state["servers"] = signature
             server_cards.refresh()
         with app.store() as s:
-            limits = {key: s.setting(setting, default) if setting else default
-                      for key, _, setting, default in METERS}
+            limits = system.meter_limits(s)
             state["counts"] = {"/profiles": len(s.profiles()), "/queue": len(s.queued()),
                                "/results": s.run_count()}
             for name, session in sessions.items():
@@ -587,7 +552,7 @@ def root():
             pill_text.text, pill_dot.visible = "No server running", False
         system.MONITOR.watch()
         readings = system.MONITOR.readings()
-        values = _memory(readings[-1]) if readings else {}
+        values = system.memory_pct(readings[-1]) if readings else {}
         for key, (label, bar) in meters.items():
             value = values.get(key)
             over = value is not None and value >= limits[key]

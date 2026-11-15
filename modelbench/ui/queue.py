@@ -17,7 +17,8 @@ from .shared import (
 )
 
 
-def queue_page():
+def queue_page(profile: str = "", model: str = "", server: str = ""):
+    """`profile`, or `model` and `server` (Home's "Benchmark instead"), start the forms chosen."""
     ui.label("Queue").classes("text-xl")
     with app.store() as s:
         about = {x["name"]: x["notes"] for x in s.suites()}
@@ -29,7 +30,8 @@ def queue_page():
     with ui.card().classes("w-full"):
         ui.label("Queue from profiles: every profile with every suite, in the order picked")
         with ui.row().classes("items-end gap-4 w-full"):
-            chosen = ui.select(saved, label="profiles", multiple=True, value=[]).props("use-chips").classes(
+            chosen = ui.select(saved, label="profiles", multiple=True,
+                               value=[profile] if profile in saved else []).props("use-chips").classes(
                 "min-w-[20rem]").mark("queue-profiles")
             picked = ui.select(suites, label="suites", multiple=True, value=[]).props("use-chips").classes(
                 "min-w-[20rem]").mark("queue-suites")
@@ -59,8 +61,10 @@ def queue_page():
         with ui.row().classes("items-end gap-4"):
             suite = ui.select(suites, label="suite", value=suites[0] if suites else None).classes("w-48").mark(
                 "queue-suite")
-            model = ui.select(models, label="model", with_input=True).classes("w-64").mark("queue-model")
-            server = ui.select(servers, label="server").classes("w-48").mark("queue-server")
+            model = ui.select(models, label="model", with_input=True,
+                              value=model if model in models else None).classes("w-64").mark("queue-model")
+            server = ui.select(servers, label="server", value=server if server in servers else None).classes(
+                "w-48").mark("queue-server")
             ctx = ui.number("ctx (default: the model's)", format="%d").classes("w-48")
             ladder = ui.input("ladder (default: the suite's)", placeholder="512, 4096, 12288").classes("w-56")
             reps = ui.number("repetitions", format="%d").classes("w-28")

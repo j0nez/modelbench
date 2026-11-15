@@ -4,9 +4,9 @@ number formatting, chart helpers, and the pieces two page groups share."""
 import statistics
 import threading
 
-from nicegui import ui
+from nicegui import run, ui
 
-from .. import app, config, procs, request, sweeps, views
+from .. import app, config, procs, profiles, request, sweeps, views
 from ..procs import Busy
 from ..quality import datasets as quality_tests
 from ..runs import RunError, Session
@@ -54,9 +54,10 @@ class Sessions:
         with self._lock:
             return any(s.running for s in self.by_server.values())
 
-    def start(self, server_name, model_name, ctx=None, flags=(), system_prompt=None):
+    def start(self, server_name, model_name, ctx=None, flags=(), system_prompt=None, profile=None):
         """Start and wait until ready (on a thread: it may take minutes); Busy or the start's error otherwise."""
-        session = Session(config.db_path(), server_name, model_name, ctx=ctx, flags=flags, system_prompt=system_prompt)
+        session = Session(config.db_path(), server_name, model_name, ctx=ctx, flags=flags, system_prompt=system_prompt,
+                          profile=profile)
         with self._lock:
             if server_name in self.by_server:
                 raise Busy(f"{server_name} is already running from here")
@@ -90,6 +91,48 @@ SESSIONS = Sessions()
 
 def _notify_error(exc):
     ui.notify(str(exc), type="negative", multi_line=True, close_button=True, timeout=0)
+
+
+def launch_args(store, server_name, model_name, profile_name=None):
+    """(server, model, ctx, flags, system prompt) a start uses: a named profile's own values, else the server's
+    own flags and no ctx (the start takes the model's). ValueError when the profile is gone or the choice is
+    incomplete."""
+    if profile_name:
+        p = store.profile(profile_name)
+        if p is None:
+            raise ValueError(f"no profile named {profile_name}")
+        return p["server"], p["model"], p["ctx"], profiles.flags(p), (p["system_prompt"] or "").strip()
+    if not server_name or not model_name:
+        raise ValueError("choose a model and a server first")
+    return server_name, model_name, None, [], ""
+
+
+async def start_server(server_name, model_name, profile_name=None):
+    """Start a server from a page (Home's quick start, the sidebar, Ctrl K), with or without a profile: notices of how
+    it went; refused (Busy) as every start is while another model server runs or the port is taken."""
+    client = ui.context.client
+    try:
+        with app.store() as s:
+            server_name, model_name, ctx, flags, system_prompt = launch_args(s, server_name, model_name, profile_name)
+    except ValueError as exc:
+        _notify_error(exc)
+        return
+    ui.notify(f"starting {model_name} on {server_name}…")
+    try:
+        await run.io_bound(SESSIONS.start, server_name, model_name, ctx, flags, system_prompt, profile_name)
+    except Busy as exc:
+        with client:
+            _notify_error(f"Not started: {exc}")
+    except Exception as exc:
+        with client:
+            _notify_error(f"{server_name} did not come up: {exc}")
+    else:
+        with client:
+            ui.notify(f"{model_name} is ready on {server_name}", type="positive")
+
+
+async def stop_server(server_name):
+    await run.io_bound(SESSIONS.stop, server_name)
 
 
 def _server_state(session):
