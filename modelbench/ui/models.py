@@ -5,9 +5,9 @@ import asyncio
 from nicegui import run, ui
 
 from .. import app, profiles, views
-from ..procs import Busy, running_model_servers
+from ..procs import Busy
 from ..runs import ADAPTERS
-from .shared import SESSIONS, _int, _notify_error
+from .shared import SESSIONS, _int, _notify_error, _other_servers
 
 
 def pick_file(title, pattern="GGUF models\0*.gguf\0All files\0*.*\0"):
@@ -153,8 +153,7 @@ def servers_page():
 
     @ui.refreshable
     def others():
-        ours = {s.pid for s in SESSIONS.by_server.values() if s.pid}
-        running = [(n, pid) for n, pid in running_model_servers() if pid not in ours]
+        running = _other_servers()
         if running:
             ui.label("Model servers running that this app didn't start (it never touches them; a start is refused "
                      "while they run): " + ", ".join(f"{n} (pid {pid})" for n, pid in running)).classes(

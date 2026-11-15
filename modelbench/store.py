@@ -296,6 +296,12 @@ MIGRATIONS = [
         suites TEXT NOT NULL         -- JSON list
     );
     """,
+    """
+    -- UI redesign ticket 02: the dark_mode switch becomes the theme (system, light or dark), carried over
+    INSERT INTO settings (key, value) SELECT 'theme', CASE WHEN value = 'true' THEN '"dark"' ELSE '"light"' END
+        FROM settings WHERE key = 'dark_mode' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'theme');
+    DELETE FROM settings WHERE key = 'dark_mode';
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
@@ -686,6 +692,10 @@ class Store:
             f"{'WHERE ' + ' AND '.join(where) + ' ' if where else ''}ORDER BY runs.id DESC LIMIT ?",
             (*status, *ids, limit))]
 
+    def run_count(self):
+        """How many runs the store holds, in any state."""
+        return self.db.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
     def queued(self):
         """The queued runs' ids in the order they will run."""
         return [r[0] for r in self.db.execute(f"SELECT id FROM runs WHERE status = 'queued' ORDER BY {QUEUE_ORDER}")]
@@ -753,6 +763,11 @@ class Store:
         if limit:
             sql, args = sql + " LIMIT ?", args + [limit]
         return [_row(r) for r in self.db.execute(sql, args)]
+
+    def last_line(self, run_id, kind):
+        """A run's latest log line of `kind` (a server's last request timing, say), or None."""
+        return _row(self.db.execute("SELECT * FROM log_lines WHERE run_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1",
+                                    (run_id, kind)).fetchone())
 
     # samples, telemetry, HWiNFO rows
 

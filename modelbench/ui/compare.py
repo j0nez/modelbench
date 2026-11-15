@@ -10,7 +10,6 @@ from .shared import (
     QUALITY_ABOUT,
     SAVE_PNG,
     SCORE_TINTS,
-    SERIES,
     SUMMARY_BADGES,
     VERDICT_COLOURS,
     _depth_heatmap,
@@ -19,6 +18,7 @@ from .shared import (
     _num,
     _overlay,
     _section,
+    _series,
     _speed_about,
     _test_list,
 )
@@ -61,7 +61,7 @@ def _bars(title, categories, names, values, y_name, digits=0):
     return _echart({
         "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False,
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "legend": {"type": "scroll", "bottom": 0},
-        "toolbox": SAVE_PNG, "color": list(SERIES), "grid": {"left": 60, "right": 20, "top": 45, "bottom": 60},
+        "toolbox": SAVE_PNG, "grid": {"left": 60, "right": 20, "top": 45, "bottom": 60},
         "xAxis": {"type": "category", "data": categories}, "yAxis": {"type": "value", "name": y_name, "min": 0},
         "series": [{"name": n, "type": "bar", "data": [None if v is None else round(v, digits) for v in vs],
                     "label": {"show": True, "position": "top", "fontSize": 11}}
@@ -113,7 +113,7 @@ def _run_card(letter, i, name, note):
     with ui.card().classes("p-3 gap-1 min-w-[16rem]").props("flat bordered"):
         with ui.row().classes("items-center gap-2 no-wrap"):
             ui.element("span").style(f"display:inline-block;width:14px;height:14px;border-radius:3px;"
-                                     f"background:{SERIES[i]}")
+                                     f"background:{_series()[i]}")
             ui.label(letter).classes("font-bold")
             ui.badge(note).props("outline")
         ui.label(name).classes("text-sm")

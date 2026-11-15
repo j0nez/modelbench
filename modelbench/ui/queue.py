@@ -7,7 +7,6 @@ from ..runs import ADAPTERS, RunError
 from .shared import (
     LIVE,
     SAVE_PNG,
-    SERIES,
     SESSIONS,
     THINKING,
     _echart,
@@ -191,7 +190,7 @@ def _sweep_chart(result, metric, title, digits):
     return _echart({
         "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False,
         "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}}, "toolbox": SAVE_PNG,
-        "color": list(SERIES), "grid": {"left": 60, "right": 20, "top": 45, "bottom": 40},
+        "grid": {"left": 60, "right": 20, "top": 45, "bottom": 40},
         "xAxis": {"type": "category", "data": categories, "name": result["sweep"]["setting"]},
         "yAxis": {"type": "value", "min": 0},
         "series": [{"name": title, "type": "bar", "data": [mean(r) for r in rows],

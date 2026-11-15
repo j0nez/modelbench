@@ -3,9 +3,9 @@
 from nicegui import run, ui
 
 from .. import app, overview
-from .shared import MAX_OTHERS, SAVE_PNG, SERIES, SUMMARY_BADGES, _echart, _line, _num, _overlay, _section
+from .shared import MAX_OTHERS, SAVE_PNG, SUMMARY_BADGES, _echart, _line, _num, _overlay, _section, _series
 
-MODEL_COLOURS = (*SERIES, "#7b61c4", "#d14d8f", "#0f8b8d", "#8a6d3b", "#5f6368")  # a model keeps its colour per page
+MORE_COLOURS = ("#7b61c4", "#d14d8f", "#0f8b8d", "#8a6d3b", "#5f6368")  # after the theme's series
 OVERVIEW_COLUMNS = [
     ("model", "Model", "left"), ("config", "Config", "left"), ("server", "Server", "left"),
     ("machine", "Machine", "left"), ("balanced", "Balanced", "right"), ("frontier", "Frontier", "left"),
@@ -111,7 +111,8 @@ async def overview_page():
         data = overview.build(s)
         weights = {**overview.DEFAULT_WEIGHTS, **(s.setting("overview_weights") or {})}
     units = data["units"]
-    colours = {m: MODEL_COLOURS[i % len(MODEL_COLOURS)] for i, m in enumerate(sorted({u["model"] for u in units}))}
+    palette = (*_series(), *MORE_COLOURS)  # a model keeps its colour per page
+    colours = {m: palette[i % len(palette)] for i, m in enumerate(sorted({u["model"] for u in units}))}
 
     ui.label("Overview").classes("text-2xl")
     ui.label("Every model with each config (a profile, or the server, ctx and flags a run was queued with) on each "

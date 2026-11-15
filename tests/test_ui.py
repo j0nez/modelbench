@@ -19,6 +19,15 @@ def anyio_backend():
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def fake_monitor(monkeypatch):
+    """The sidebar's memory bars read the machine monitor: a fake one here, never this PC."""
+    monitor = telemetry.Monitor(probe=lambda: FakeProbe(), every=0.05)
+    monkeypatch.setattr(system, "MONITOR", monitor)
+    yield monitor
+    monitor.stop()
+
+
 @pytest.fixture
 def seeded(store):
     store.import_defaults(config.load_defaults())
@@ -41,7 +50,9 @@ async def test_every_page_builds(seeded):
     _, run_id = seeded
     async with user_simulation(root=ui.root) as user:
         await user.open("/")
-        await user.should_see("Results")
+        await user.should_see("No server running")
+        await user.open("/results")
+        await user.should_see("only runs with results")
         await user.open(f"/run/{run_id}")
         await user.should_see("qwen-moe")
         await user.should_see("RAM")
@@ -109,12 +120,12 @@ async def test_the_compare_page_says_the_short_answer_in_words(seeded):
         await user.should_see("One tool, one call")  # the test descriptions, open when no runs are chosen
 
 
-async def test_dark_mode_is_remembered(seeded):
+async def test_the_theme_toggle_is_remembered(seeded):
     store, _ = seeded
     async with user_simulation(root=ui.root) as user:
-        await user.open("/")
-        user.find(marker="dark-mode").click()
-    assert store.setting("dark_mode") is True
+        await user.open("/")  # dark by default
+        user.find(marker="theme-toggle").click()
+    assert store.setting("theme") == "light"
 
 
 async def test_a_failed_start_from_the_servers_page_is_shown(seeded, no_other_servers, free_port, monkeypatch):
@@ -177,7 +188,7 @@ async def test_quality_runs_show_per_test_on_results_run_and_compare_pages(seede
     opened = []
     monkeypatch.setattr(viewer, "ensure", lambda port: opened.append(port))
     async with user_simulation(root=ui.root) as user:
-        await user.open("/")
+        await user.open("/results")
         await user.should_see("Quality per test")
         await user.open(f"/run/{other}")
         await user.should_see("Quality: score 1.0 over 4 samples")
@@ -257,7 +268,7 @@ async def test_the_results_page_filters_runs(seeded):
     failed = store.new_run("suite", status="failed", suite="speed", model_id=store.model("qwen-moe")["id"],
                            server_id=store.server("fake")["id"], error="the server exited")
     async with user_simulation(root=ui.root) as user:
-        await user.open("/")
+        await user.open("/results")
         table = user.find(marker="results-table").elements.pop()
         assert {row["id"] for row in table.rows} == {done, done + 1}  # the run with results and the queued one
         user.find("only runs with results").click()
@@ -467,3 +478,117 @@ async def test_the_overview_ranks_this_machines_configs_and_says_which_lead_is_r
         user.find(marker="overview-weight-speed").elements.pop().value = 0.0
         user.find(marker="overview-weight-speed").trigger("change")  # the weights are kept on release
     assert store.setting("overview_weights")["speed"] == 0.0
+
+
+# the shell: sidebar and rail, Ctrl K, the app menu, colours
+
+async def test_the_rail_is_remembered_and_toggled_from_the_edge_and_the_top_bar(seeded):
+    store, _ = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/")
+        drawer = user.find(nicegui_ui.left_drawer).elements.pop()
+        assert "mini" not in drawer.props
+        user.find(marker="sidebar-toggle").click()
+        assert store.setting("sidebar") == "rail" and "mini" in drawer.props
+        await user.open("/queue")  # a new page starts as the rail
+        assert "mini" in user.find(nicegui_ui.left_drawer).elements.pop().props
+        user.find(marker="sidebar-edge").click()
+    assert store.setting("sidebar") == "expanded"
+
+
+async def test_the_sidebar_shows_each_started_server_and_the_memory_bars(seeded, monkeypatch):
+    from types import SimpleNamespace
+
+    store, run_id = seeded
+    store.add_lines(run_id, [(1, 1.0, 1.0, "llama-server", "stderr", "eval time = ...", "eval_timing",
+                              {"ms": 2746.6, "tokens": 157, "tps": 56.8})])
+    session = SimpleNamespace(model={"name": "qwen-moe"}, launch=SimpleNamespace(host="127.0.0.1", port=8099),
+                              run_id=run_id, running=True, loading=False, pid=None)
+    monkeypatch.setitem(ui.SESSIONS.by_server, "fake", session)
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/results")
+        await user.should_see(marker="server-card-fake")
+        await user.should_see("fake · 56.8 tok/s")
+        await user.should_see("qwen-moe :8099")  # the top bar's pill
+        await user.should_see("1 queued")
+        await user.should_see("50 %", retries=50)  # FakeProbe's RAM, in place
+
+
+async def test_ctrl_k_finds_pages_runs_models_and_profiles(profiled, monkeypatch):
+    store, run_id = profiled
+    started = []
+    monkeypatch.setattr(ui.SESSIONS, "start", lambda *args: started.append(args))
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/")
+        user.find(marker="search").click()
+        search = user.find(marker="search-input")
+        search.type("overview")
+        await user.should_see("Overview")
+        search.trigger("keydown.enter")
+        await user.should_see("Every model with each config")  # the Overview page
+
+        user.find(marker="search").click()
+        user.find(marker="search-input").type(f"#{run_id}")
+        await user.should_see(f"#{run_id} speed · qwen-moe · done")
+        user.find(marker="search-input").trigger("keydown.enter")
+        await user.should_see(f"Run {run_id}")  # the breadcrumb of the run's page
+
+        user.find(marker="search").click()
+        user.find(marker="search-input").type("start qwen")
+        await user.should_see("Start qwen-moe")
+        user.find(marker="search-input").trigger("keydown.enter")
+        for _ in range(50):  # the start dialog opens with the model chosen
+            if user.find(marker="start-model").elements.pop().value == "qwen-moe":
+                break
+            await asyncio.sleep(0.02)
+        assert user.find(marker="start-model").elements.pop().value == "qwen-moe"
+        user.find(marker="start-server").elements.pop().value = "fake"
+        user.find(marker="start-go").click()
+        await user.should_see("qwen-moe is ready on fake")
+
+        user.find(marker="search").click()
+        user.find(marker="search-input").type("open profile moe")
+        user.find(marker="search-input").trigger("keydown.enter")
+        await user.should_see(marker="profile-save")  # its form opens
+    assert started == [("fake", "qwen-moe", None, (), "")]
+
+
+def test_the_search_lists_runs_by_number_first(seeded):
+    from modelbench.ui import shell
+
+    store, run_id = seeded
+    hits = shell.search_items(store)
+    assert [h.group for h in hits[:2]] == ["Pages", "Pages"]
+    assert shell.find(hits, str(run_id))[0] == shell.Hit("Runs", f"#{run_id} speed · qwen-moe · done", "table_rows",
+                                                          "go", f"/run/{run_id}")
+    assert [h.label for h in shell.find(hits, "start qwen")] == ["Start qwen-moe"]
+    assert shell.find(hits, "nothing like this") == []
+
+
+async def test_the_app_menu_switches_to_the_brain_placeholder_and_back(seeded, no_other_servers):
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/results")
+        user.find(marker="app-brain").click()
+        await user.should_see("A placeholder")
+        await user.should_see("Dashboard")
+        await user.should_see("No model server runs that modelbench didn't start.")
+        user.find(marker="app-bench").click()
+        await user.should_see("No server running")  # Home
+        await user.should_see(marker="nav-results")
+
+
+async def test_the_colours_are_stored_and_become_the_tokens(seeded):
+    from modelbench.ui import theme
+
+    store, _ = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/settings")
+        user.find(marker="look-theme").elements.pop().value = "light"
+        user.find(marker="look-accent").elements.pop().value = "rose"
+        user.find(marker="look-tone").elements.pop().value = "warm"
+        user.find(marker="look-save").click()
+    assert (store.setting("theme"), store.setting("accent"), store.setting("tone")) == ("light", "rose", "warm")
+    t = theme.tokens({"theme": "light", "accent": "rose", "tone": "warm"}, "light")
+    assert (t["accent"], t["bg"], t["s1"]) == ("#e11d48", "#f4f3ef", "#2a78d6")
+    assert theme.chart_theme(t)["color"][:2] == ["#2a78d6", "#eb6834"]
+    assert theme.tokens({"theme": "dark", "accent": "#123456", "tone": "slate"}, "dark")["accent"] == "#123456"

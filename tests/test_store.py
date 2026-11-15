@@ -322,3 +322,12 @@ def test_a_profile_names_the_server_it_cant_find(store):
     store.add_model("9b", "D:/m/9b.gguf")
     with pytest.raises(ValueError, match="no server 'gone'"):
         store.add_profile("p", "gone", "9b")
+
+
+@pytest.mark.parametrize(("dark", "theme"), [(True, "dark"), (False, "light")])
+def test_the_dark_mode_setting_becomes_the_theme(tmp_path, dark, theme):
+    with Store(tmp_path / "m.db") as s:
+        s.set_setting("dark_mode", dark)
+        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")  # before the UI redesign's migration
+    with Store(tmp_path / "m.db") as s:
+        assert s.setting("theme") == theme and s.setting("dark_mode") is None

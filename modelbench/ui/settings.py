@@ -1,8 +1,9 @@
-"""Settings: the limits and paths the app runs with."""
+"""Settings: the colours, and the limits and paths the app runs with."""
 
 from nicegui import ui
 
 from .. import app, config
+from . import theme
 from .shared import _notify_error
 
 SETTINGS = {
@@ -16,8 +17,37 @@ SETTINGS = {
 }
 
 
+def _look():
+    """Theme, accent and background tone: stored, then the page reloads in them."""
+    chosen = theme.look()
+    ui.label("Colours").classes("text-lg")
+    with ui.row().classes("items-end gap-4"):
+        mode = ui.select(list(theme.THEMES), label="theme", value=chosen["theme"]).classes("w-40").mark("look-theme")
+        named = chosen["accent"] in theme.ACCENTS
+        accent = ui.select([*theme.ACCENTS, "custom"], label="accent", value=chosen["accent"] if named else "custom"
+                           ).classes("w-40").mark("look-accent")
+        custom = ui.color_input("custom accent", value="" if named else chosen["accent"]).classes("w-48").mark(
+            "look-custom")
+        custom.bind_visibility_from(accent, "value", value="custom")
+        tone = ui.select(list(theme.TONES), label="background tone", value=chosen["tone"]).classes("w-40").mark(
+            "look-tone")
+
+    def save():
+        try:
+            theme.save(theme=mode.value, tone=tone.value,
+                       accent=(custom.value or "").strip() if accent.value == "custom" else accent.value)
+        except ValueError as exc:
+            _notify_error(f"not saved: {exc}")
+            return
+        ui.navigate.reload()  # the page and its charts take the colours when built
+
+    ui.button("Apply colours", on_click=save).mark("look-save")
+
+
 def settings_page():
     ui.label("Settings").classes("text-xl")
+    _look()
+    ui.label("Limits and paths").classes("text-lg")
     ui.label(f"Database: {config.db_path()} (MODELBENCH_HOME sets where it lives)").classes("text-sm")
     with app.store() as s:
         values = {key: s.setting(key) for key in SETTINGS}

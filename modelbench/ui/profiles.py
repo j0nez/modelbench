@@ -23,7 +23,8 @@ def _known_values(values, current):
     return options + ([str(current)] if current is not None and str(current) not in options else [])
 
 
-def profiles_page():
+def profiles_page(name: str | None = None):
+    """The profiles; `name` (the route /profiles/{name}) opens that profile's form."""
     ui.label("Profiles").classes("text-xl")
     ui.label(PROFILES_ABOUT).classes("text-sm text-gray-600 max-w-[60rem]")
     with ui.dialog() as dialog, ui.card().classes("w-[60rem] max-w-full") as box:  # the page's one, outside the cards
@@ -215,3 +216,10 @@ def profiles_page():
             "a profile per model of the brain's models.json, with its ctx; type the sampling values in")
     cards()
     _sweep_form()
+    if name:
+        with app.store() as s:
+            known = s.profile(name) is not None
+        if known:
+            edit(name)
+        else:
+            _notify_error(f"no profile named {name}")

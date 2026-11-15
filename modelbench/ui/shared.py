@@ -1,4 +1,4 @@
-"""What every page uses: the server sessions, dark mode and its chart colours, the status badge, table columns,
+"""What every page uses: the server sessions, the charts in the theme's colours, the status badge, table columns,
 number formatting, chart helpers, and the pieces two page groups share."""
 
 import statistics
@@ -6,10 +6,11 @@ import threading
 
 from nicegui import ui
 
-from .. import app, config, request, sweeps, views
+from .. import app, config, procs, request, sweeps, views
 from ..procs import Busy
 from ..quality import datasets as quality_tests
 from ..runs import RunError, Session
+from . import theme
 
 REFRESH = 1.0  # seconds between two looks at a running run
 LIVE = ("queued", "running")
@@ -91,38 +92,29 @@ def _notify_error(exc):
     ui.notify(str(exc), type="negative", multi_line=True, close_button=True, timeout=0)
 
 
-def _dark():
-    """Whether the owner chose dark mode (the settings table's `dark_mode`)."""
-    with app.store() as s:
-        return bool(s.setting("dark_mode", False))
+def _server_state(session):
+    """A started server's state: loading, ready, or stopped (the memory guard stopped it, or it exited)."""
+    return "loading" if session.loading else "ready" if session.running else "stopped"
 
 
-def _set_dark(on):
-    with app.store() as s:
-        s.set_setting("dark_mode", on)
-    ui.navigate.reload()  # charts take their theme when built
-
-
-# ECharts' colours for dark mode: light ink on the page's dark background
-_AXIS_DARK = {"axisLine": {"lineStyle": {"color": "#5f6368"}}, "axisTick": {"lineStyle": {"color": "#5f6368"}},
-              "axisLabel": {"color": "#a8adb3"}, "splitLine": {"lineStyle": {"color": "#33363b"}},
-              "nameTextStyle": {"color": "#a8adb3"}}
-DARK_CHARTS = {"backgroundColor": "transparent", "textStyle": {"color": "#c8ccd2"},
-               "title": {"textStyle": {"color": "#e8eaed"}},
-               "legend": {"textStyle": {"color": "#c8ccd2"}, "pageTextStyle": {"color": "#c8ccd2"}},
-               "tooltip": {"backgroundColor": "#2b2e33", "borderColor": "#45494f", "textStyle": {"color": "#e8eaed"}},
-               "toolbox": {"iconStyle": {"borderColor": "#a8adb3"}},
-               **{f"{kind}Axis": _AXIS_DARK for kind in ("value", "category", "time", "log")}}
+def _other_servers():
+    """(name, pid) of the model servers running that this app didn't start (the brain's, an owner's): hands off."""
+    ours = {s.pid for s in SESSIONS.by_server.values() if s.pid}
+    return [(n, pid) for n, pid in procs.running_model_servers() if pid not in ours]
 
 
 def _echart(options):
-    """An ECharts chart in the page's colour mode."""
-    return ui.echart(options, theme=DARK_CHARTS if _dark() else None)
+    """An ECharts chart in the page's colours (its series colours come from the theme, in order)."""
+    return ui.echart(options, theme=theme.chart_theme(theme.current()))
+
+
+def _series():
+    """The chart series colours of this page's scheme, slot 1 first (the dataviz reference palette)."""
+    return theme.series(theme.current())
 
 
 # one run: live while it runs, stored afterwards
 
-SERIES = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100")  # the dataviz reference palette, slots 1-4, in this order
 LIMIT_COLOUR = "#b3261e"
 
 
@@ -143,6 +135,7 @@ class LiveChart:
     def __init__(self, title, series, y_name, limits=(), x="value", height="h-52", points=False, summary="peak"):
         self.series, self.summary, self.dirty = series, summary, False
         self.values = []
+        colours = _series()
         with ui.card().classes("w-full p-3 gap-1").props("flat bordered"):
             with ui.row().classes("w-full items-start no-wrap gap-5"):
                 with ui.column().classes("gap-0"):
@@ -153,12 +146,12 @@ class LiveChart:
                     with ui.column().classes("items-end gap-0"):
                         with ui.row().classes("items-center gap-1 no-wrap"):
                             ui.element("span").style(f"display:inline-block;width:12px;height:3px;border-radius:2px;"
-                                                     f"background:{SERIES[i]}")
+                                                     f"background:{colours[i]}")
                             ui.label(name).classes("text-xs text-gray-600")
                         self.values.append(ui.label("-").classes("text-lg font-mono leading-tight").mark(
                             f"live-{title}-{name}"))
             options = {
-                "animation": False, "color": list(SERIES), "toolbox": {**SAVE_PNG, "top": 0},
+                "animation": False, "toolbox": {**SAVE_PNG, "top": 0},
                 "tooltip": {"trigger": "axis"}, "grid": {"left": 55, "right": 20, "top": 22, "bottom": 28},
                 "xAxis": {"type": x, **({"name": "s"} if x == "value" else {})},
                 "yAxis": {"type": "value", "name": y_name, "scale": True},
@@ -221,7 +214,7 @@ def _overlay(title, x_name, y_name, series):
     """Several runs' lines over time on one set of axes, with its own PNG save."""
     return _echart({
         "title": {"text": title, "textStyle": {"fontSize": 13}}, "animation": False, "tooltip": {"trigger": "axis"},
-        "legend": {"type": "scroll", "bottom": 0}, "toolbox": SAVE_PNG, "color": list(SERIES),
+        "legend": {"type": "scroll", "bottom": 0}, "toolbox": SAVE_PNG,
         "grid": {"left": 60, "right": 30, "top": 45, "bottom": 60},
         "xAxis": {"type": "value", "name": x_name}, "yAxis": {"type": "value", "name": y_name, "scale": True},
         "series": series,
