@@ -109,7 +109,8 @@ def _section(path, layout="one"):
 STATE_COLOURS = {"ready": "positive", "loading": "warning", "stopped": "negative"}
 
 CSS = """
-body{background:var(--bg);color:var(--text)}
+body{background:var(--bg);color:var(--text);font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  font-size:13.5px;-webkit-font-smoothing:antialiased}
 .q-btn.bg-primary,.q-badge.bg-primary{color:var(--accent-fg)!important}
 .q-header.mb-top{background:var(--bg);color:var(--text);border-bottom:1px solid var(--border)}
 .mb-crumbs{color:var(--text-3)}.mb-crumbs .now{color:var(--text);font-weight:560}

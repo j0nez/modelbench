@@ -25,7 +25,7 @@ from .shared import (
 # id -> (title, columns of 12)
 WIDGETS = {"kpis": ("Key numbers", 12), "quickstart": ("Quick start", 12), "running": ("Running", 7),
            "machine": ("Machine", 5), "queue": ("Queue", 5), "speed": ("Speed by model", 7),
-           "recent": ("Recent runs", 7), "brain": ("Brain", 12)}
+           "recent": ("Recent runs", 7), "brain": ("Brain", 5)}
 MACHINE_VIEWS = {"bars": "Bars", "rings": "Rings", "graph": "Graph"}
 GRAPH = (("RAM", "ram"), ("VRAM", "vram"), ("Commit", "commit"), ("GPU load", "gpu"))
 LIVE_EVERY = 2.0  # seconds between two updates of the live values
@@ -35,23 +35,82 @@ RECENT = 6
 SPARK = 30  # requests the speed sparkline shows
 
 CSS = """
-.mb-homegrid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px;width:100%}
-.mb-homegrid>*{min-width:0}
+.mb-home{width:100%;padding:12px 16px 48px}
+.mb-ph{display:flex;align-items:flex-end;gap:10px;margin-bottom:6px;flex-wrap:wrap}
+.mb-ph .mb-h1{font-size:22px;font-weight:650;letter-spacing:-.01em;line-height:1.25}
+.mb-ph .sub{color:var(--text-2);margin-top:3px}
+.mb-homegrid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:16px;width:100%}
+.mb-homegrid>*{min-width:0;flex-wrap:nowrap}
+.mb-homegrid>*>.mb-card:last-child{flex:1 1 auto}
 .mb-w12{grid-column:span 12}.mb-w7{grid-column:span 7}.mb-w5{grid-column:span 5}
-@media (max-width:1100px){.mb-w7,.mb-w5{grid-column:span 12}}
-.mb-card{border:1px solid var(--border);background:var(--surface);border-radius:10px;padding:14px;width:100%}
-.mb-sec{font-size:12px;font-weight:600;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em}
-.mb-kpi{padding:4px 16px;flex:1;min-width:10rem}.mb-kpi+.mb-kpi{border-left:1px solid var(--border)}
-.mb-kpi b{display:block;font-size:22px;font-weight:650;font-variant-numeric:tabular-nums}
+@media (max-width:1180px){.mb-w7,.mb-w5{grid-column:span 12}}
+.mb-card{border:1px solid var(--border);background:var(--surface);border-radius:8px;padding:16px;width:100%;
+  min-width:0}
+.mb-sec{font-size:11.5px;font-weight:650;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em;
+  margin:22px 0 2px;min-height:30px;display:flex;align-items:center;gap:8px;width:100%;flex-wrap:nowrap}
+.mb-sec .mb-sp{flex:1}
+.mb-more{font-size:12px;color:var(--text-3);text-decoration:none;text-transform:none;letter-spacing:0;font-weight:500}
+.mb-more:hover{color:var(--accent)}
+.mb-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));padding:0;margin-top:18px}
+.mb-kpi{padding:14px 16px;min-width:0;border-left:1px solid var(--border);margin-left:-1px}
+.mb-kpi .v{font-size:22px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.25}
+.mb-kpi a{color:var(--text-3);text-decoration:none}.mb-kpi a:hover{color:var(--accent)}
+.mb-kpi .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mb-small{font-size:12px;color:var(--text-3)}
-.mb-url{font-family:Consolas,monospace;font-size:12px;background:var(--sunken);border:1px solid var(--border);
-  border-radius:6px;padding:2px 2px 2px 9px}
-.mb-stat b{display:block;font-size:17px;font-weight:620;font-variant-numeric:tabular-nums}
-.mb-foreign{border-top:1px solid var(--border);padding-top:8px;color:var(--text-2);font-size:12.5px}
-.mb-cmd{font-family:Consolas,monospace;font-size:12px;background:var(--sunken);border:1px solid var(--border);
-  border-radius:6px;padding:8px;white-space:pre-wrap;word-break:break-all}
-.mb-recent{cursor:pointer;border-radius:6px;padding:4px 6px}
+.mb-lab{font-size:11px;font-weight:600;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em}
+.mb-qs{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) auto;gap:10px;align-items:end;
+  width:100%}
+@media (max-width:760px){.mb-qs{grid-template-columns:minmax(0,1fr)}}
+.mb-qs>*{min-width:0}
+.mb-home .q-field--outlined .q-field__control{border-radius:6px;background:var(--field)}
+.mb-home .q-field--outlined .q-field__control:before{border-color:var(--border-strong)}
+.mb-home .q-btn{font-weight:550;letter-spacing:0;border-radius:6px}
+.mb-home .q-btn .q-icon{font-size:1.2em}
+.mb-home .q-btn--outline:before{border-color:var(--border-strong)}
+.mb-pill{font-size:11.5px;padding:1px 8px;border-radius:99px;font-weight:550;white-space:nowrap}
+.mb-pill.positive{background:color-mix(in srgb,var(--good) 15%,transparent);color:var(--good)}
+.mb-pill.warning{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn)}
+.mb-pill.negative{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
+.mb-pill.grey,.mb-pill.grey-6{background:var(--sunken);color:var(--text-2)}
+.mb-pill.primary{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent)}
+.mb-url{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;background:var(--sunken);
+  border:1px solid var(--border);border-radius:6px;padding:2px 2px 2px 9px}
+.mb-stats{display:grid;grid-template-columns:repeat(2,minmax(96px,auto));gap:1px;background:var(--border);
+  border:1px solid var(--border);border-radius:8px;overflow:hidden;align-self:flex-start}
+.mb-stats>div{background:var(--surface);padding:9px 14px}
+.mb-stats .v{font-size:17px;font-weight:620;font-variant-numeric:tabular-nums}
+.mb-foreign{border-top:1px solid var(--border);padding-top:10px;color:var(--text-2);font-size:12.5px}
+.mb-cmd{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;background:var(--sunken);
+  border:1px solid var(--border);border-radius:6px;padding:8px;white-space:pre-wrap;word-break:break-all}
+.mb-empty{display:flex;align-items:center;gap:10px;color:var(--text-2);padding:6px 0}
+.mb-empty .q-icon{color:var(--text-3)}
+.mb-card:has(>.mb-empty:only-child){justify-content:center;align-items:center}
+.mb-meter{width:100%}
+.mb-meter .top{width:100%;display:flex;justify-content:space-between;align-items:baseline}
+.mb-meter .val{font-weight:650;font-variant-numeric:tabular-nums}
+.mb-bar{position:relative;height:6px;border-radius:9px;background:var(--sunken);margin:7px 0 5px;
+  box-shadow:inset 0 0 0 1px var(--border);width:100%}
+.mb-bar i{position:absolute;inset:0 auto 0 0;border-radius:9px;background:var(--accent);transition:width .6s}
+.mb-bar i.over{background:var(--warn)}
+.mb-bar em{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--bad);opacity:.7;border-radius:1px}
+.mb-meter .foot{width:100%;display:flex;justify-content:space-between;font-size:11px;color:var(--text-3)}
+.mb-hw{border-top:1px solid var(--border);padding-top:12px;color:var(--text-2);font-size:12.5px;
+  font-variant-numeric:tabular-nums}
+.mb-seg{padding:2px;border-radius:8px;background:var(--sunken);border:1px solid var(--border)}
+.mb-seg .q-btn{min-height:24px;padding:0 10px;border-radius:6px!important;color:var(--text-2);font-size:12px}
+.mb-seg .q-btn.bg-primary{background:var(--surface)!important;color:var(--text)!important;
+  box-shadow:0 1px 2px #0000002a}
+.mb-hbars{display:flex;flex-direction:column;gap:10px;width:100%}
+.mb-hrow>*{min-width:0}.mb-hrow .nicegui-column{align-items:stretch}
+.mb-hrow{display:grid;grid-template-columns:minmax(110px,190px) minmax(0,1fr);gap:12px;align-items:center}
+.mb-hrow .name{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mb-hrow .track{display:flex;align-items:center;gap:8px;min-width:0}
+.mb-hrow .fill{height:12px;min-width:3px;background:var(--accent);border-radius:0 4px 4px 0}
+.mb-hrow .n{font-size:11.5px;color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mb-recent{cursor:pointer;border-radius:6px;padding:5px 8px;font-size:13px}
+.mb-recent+.mb-recent{border-top:1px solid var(--border)}
 .mb-recent:hover{background:color-mix(in srgb,var(--text) 5%,transparent)}
+.mb-recent .id{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;color:var(--text-3);width:2.8rem}
 """
 
 
@@ -129,6 +188,16 @@ def _pct(value):
     return "-" if value is None else f"{value:.0f} %"
 
 
+def _amount(key, reading):
+    """'10.4 of 31.9 GiB' for a memory meter from one telemetry reading, '' when it lacks the numbers."""
+    pct = reading.get("ram_pct")
+    used, total = {"ram": (reading.get("ram_used_mib"),
+                           reading.get("ram_used_mib") and pct and reading["ram_used_mib"] * 100 / pct),
+                   "vram": (reading.get("gpu_used_mib"), reading.get("gpu_total_mib")),
+                   "commit": (reading.get("commit_mib"), reading.get("commit_limit_mib"))}[key]
+    return f"{used / 1024:.1f} of {total / 1024:.1f} GiB" if used is not None and total else ""
+
+
 def _when(t, now=None):
     seconds = (time.time() if now is None else now) - (t or 0)
     return "just now" if seconds < 60 else f"{views.duration(seconds)} ago"
@@ -139,7 +208,25 @@ def _greeting():
     return "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
 
 
+def _sec(title, more=None, href=None):
+    """A widget's heading: small capitals, optionally a quiet link on the right; returns the row for extras."""
+    row = ui.element("div").classes("mb-sec")
+    with row:
+        ui.label(title)
+        ui.element("div").classes("mb-sp")
+        if more:
+            ui.link(f"{more} →", href).classes("mb-more")
+    return row
+
+
+def _empty(icon, text):
+    with ui.element("div").classes("mb-empty"):
+        ui.icon(icon, size="18px")
+        ui.label(text)
+
+
 def home_page():
+    ui.add_css(CSS)
     with app.store() as s:
         order = widget_order(s.setting("home_widgets"))
         greeting = s.setting("greeting", False)
@@ -151,14 +238,15 @@ def home_page():
         with app.store() as s:
             s.set_setting("home_widgets", [{"id": i, "on": on} for i, on in state["order"]])
 
-    with ui.row().classes("w-full items-end gap-3 mb-2"):
+    page = ui.column().classes("mb-home gap-0")
+    with page, ui.element("div").classes("mb-ph w-full"):
         with ui.column().classes("gap-0"):
-            ui.label(_greeting() if greeting else "Home").classes("text-2xl font-semibold")
-            live["headline"] = ui.label("").classes("text-sm mb-small").mark("home-headline")
+            ui.label(_greeting() if greeting else "Home").classes("mb-h1")
+            live["headline"] = ui.label("").classes("sub").mark("home-headline")
         ui.space()
-        ui.button("Customize", icon="dashboard_customize", on_click=lambda: customize()).props(
+        ui.button("Customize", icon="dashboard_customize", on_click=lambda: customize(), color=None).props(
             "flat no-caps").mark("home-customize")
-        ui.button("Run a test", icon="science", on_click=lambda: ui.navigate.to("/queue")).props(
+        ui.button("Run a test", icon="science", on_click=lambda: ui.navigate.to("/queue"), color=None).props(
             "outline no-caps")
 
     # the widgets
@@ -166,7 +254,7 @@ def home_page():
     def kpis():
         with app.store() as s:
             k = key_numbers(s, overview.build(s))
-        with ui.row().classes("mb-card w-full gap-0 p-3"):
+        with ui.element("div").classes("mb-card mb-kpis"):
             for title, value, sub, run in (
                     ("Runs this week", str(k["week"]), f"{k['before']} the week before", None),
                     ("Models tested", str(k["tested"]), f"of {k['models']} models", None),
@@ -176,11 +264,11 @@ def home_page():
                      k["quality"][1] if k["quality"] else "no quality run yet", k["quality"] and k["quality"][2])):
                 with ui.column().classes("mb-kpi gap-0"):
                     ui.label(title).classes("mb-small")
-                    ui.label(value).classes("text-[22px] font-semibold font-mono")
+                    ui.label(value).classes("v")
                     if run:
-                        ui.link(sub, f"/run/{run}").classes("mb-small")
+                        ui.link(sub, f"/run/{run}").classes("mb-small sub")
                     else:
-                        ui.label(sub).classes("mb-small")
+                        ui.label(sub).classes("mb-small sub")
 
     def quickstart():
         with app.store() as s:
@@ -188,30 +276,38 @@ def home_page():
             servers = [x["name"] for x in s.servers() if x["kind"] in ADAPTERS and x["port"]]
             saved = {p["name"]: p for p in s.profiles()}
             best = {m: v for m, v, _ in best_decode(overview.build(s))}
-        ui.label("Quick start").classes("mb-sec")
-        with ui.column().classes("mb-card gap-2"):
+        _sec("Quick start", "Models", "/models")
+        with ui.column().classes("mb-card gap-3"):
             if not models or not servers:
-                ui.label("Add a model and a server first.").classes("text-sm")
+                _empty("info", "Add a model and a server first.")
                 ui.link("Models", "/models")
                 return
             first = next(iter(models))
-            with ui.row().classes("w-full items-end gap-3 no-wrap"):
-                model = ui.select({n: f"{n} · {m['size_bytes'] / 2**30:.1f} GiB" if m["size_bytes"] else n
-                                   for n, m in models.items()}, label="model", value=first,
-                                  with_input=True).classes("flex-[1.5]").mark("qs-model")
-                profile = ui.select({}, label="profile").classes("flex-1").mark("qs-profile")
-                server = ui.select(servers, label="server", value=servers[0]).classes("flex-1").mark("qs-server")
-                ui.button("Start", icon="play_arrow", on_click=lambda: go()).props("unelevated no-caps").mark(
-                    "qs-start")
+            field = "outlined dense options-dense"
+            with ui.element("div").classes("mb-qs"):
+                with ui.column().classes("gap-1"):
+                    ui.label("Model").classes("mb-lab")
+                    model = ui.select({n: f"{n} · {m['size_bytes'] / 2**30:.1f} GiB" if m["size_bytes"] else n
+                                       for n, m in models.items()}, value=first,
+                                      with_input=True).props(field).classes("w-full").mark("qs-model")
+                with ui.column().classes("gap-1"):
+                    ui.label("Profile").classes("mb-lab")
+                    profile = ui.select({}).props(field).classes("w-full").mark("qs-profile")
+                with ui.column().classes("gap-1"):
+                    ui.label("Server").classes("mb-lab")
+                    server = ui.select(servers, value=servers[0]).props(field).classes("w-full").mark("qs-server")
+                ui.button("Start", icon="play_arrow", on_click=lambda: go()).props(
+                    "unelevated no-caps").classes("h-10 px-4").mark("qs-start")
             with ui.row().classes("w-full items-center gap-3"):
-                live["fit"] = ui.badge("").props("outline").mark("qs-fit")
-                facts = ui.label("").classes("text-sm mb-small")
+                live["fit"] = ui.label("").classes("mb-pill").mark("qs-fit")
+                facts = ui.label("").classes("mb-small")
                 ui.space()
                 ui.button("Benchmark instead", icon="science", on_click=lambda: ui.navigate.to(
                     f"/queue?profile={profile.value}" if profile.value else
-                    f"/queue?model={model.value}&server={server.value}")).props("flat dense no-caps").mark(
-                    "qs-bench")
-                shown = ui.button("Command", icon="terminal").props("flat dense no-caps").mark("qs-command")
+                    f"/queue?model={model.value}&server={server.value}"), color=None).props(
+                    "flat dense no-caps size=sm").mark("qs-bench")
+                shown = ui.button("Command", icon="terminal", color=None).props(
+                    "flat dense no-caps size=sm").mark("qs-command")
             command = ui.label("").classes("mb-cmd w-full").mark("qs-command-text")
             command.visible = False
             shown.on_click(lambda: command.set_visibility(not command.visible))
@@ -231,7 +327,7 @@ def home_page():
                 verdict = fit(models.get(model.value), readings[-1].get("gpu_total_mib") if readings else None)
                 live["fit"].visible = verdict is not None
                 if verdict:
-                    live["fit"].props(f"color={verdict[0]}")
+                    live["fit"].classes(replace=f"mb-pill {verdict[0]}")
                     live["fit"].text = verdict[1]
             live["show_fit"] = show_fit
 
@@ -259,10 +355,10 @@ def home_page():
     def running():
         sessions = dict(SESSIONS.by_server)
         others = _other_servers()
-        ui.label("Running").classes("mb-sec")
+        _sec("Running", "Servers", "/servers")
         with ui.column().classes("mb-card gap-3"):
             if not sessions:
-                ui.label("No server of modelbench's runs: Quick start starts one.").classes("text-sm")
+                _empty("power_settings_new", "No server of modelbench's runs. Quick start starts one.")
             for name, session in sessions.items():
                 state_now = _server_state(session)
                 url = f"http://{session.launch.host}:{session.launch.port}/v1"
@@ -270,9 +366,9 @@ def home_page():
                     with ui.column().classes("gap-1 flex-1 min-w-0"):
                         with ui.row().classes("items-center gap-2"):
                             ui.label(session.model["name"]).classes("text-base font-semibold")
-                            ui.badge(state_now, color={"ready": "positive", "loading": "warning"}.get(
+                            ui.label(state_now).classes("mb-pill " + {"ready": "positive", "loading": "warning"}.get(
                                 state_now, "negative"))
-                        with ui.row().classes("gap-4 text-sm mb-small"):
+                        with ui.row().classes("gap-4 text-[13px] text-[var(--text-2)]"):
                             ui.label(name)
                             if session.profile:
                                 ui.link(session.profile, f"/profiles/{session.profile}")
@@ -286,17 +382,18 @@ def home_page():
                         with ui.row().classes("gap-2 mt-1"):
                             ui.button("Benchmark", icon="science", on_click=lambda s=session, n=name: ui.navigate.to(
                                 f"/queue?profile={s.profile}" if s.profile else
-                                f"/queue?model={s.model['name']}&server={n}")).props("outline dense no-caps")
+                                f"/queue?model={s.model['name']}&server={n}"), color=None).props(
+                                "outline dense no-caps").classes("px-2")
                             ui.button("Stop" if state_now != "stopped" else "Close", icon="stop",
                                       on_click=lambda n=name: stop(n)).props(
                                 "outline dense no-caps color=negative").mark(f"home-stop-{name}")
-                    with ui.column().classes("gap-1 items-end"):
-                        with ui.row().classes("gap-4"):
-                            with ui.column().classes("mb-stat gap-0 items-end"):
-                                tps = ui.label("-").classes("text-[17px] font-semibold font-mono")
-                                ui.label("tok/s last answer").classes("mb-small")
-                            with ui.column().classes("mb-stat gap-0 items-end"):
-                                ttft = ui.label("-").classes("text-[17px] font-semibold font-mono")
+                    with ui.column().classes("gap-2 items-end"):
+                        with ui.element("div").classes("mb-stats"):
+                            with ui.column().classes("gap-0"):
+                                tps = ui.label("-").classes("v")
+                                ui.label("last answer").classes("mb-small")
+                            with ui.column().classes("gap-0"):
+                                ttft = ui.label("-").classes("v")
                                 ui.label("first token").classes("mb-small")
                         spark = _echart({
                             "animation": False, "grid": {"left": 2, "right": 2, "top": 4, "bottom": 2},
@@ -320,16 +417,14 @@ def home_page():
         with app.store() as s:
             view = s.setting("machine_view", "bars")
         view = view if view in MACHINE_VIEWS else "bars"
-        with ui.row().classes("w-full items-center"):
-            ui.label("Machine").classes("mb-sec")
-            ui.space()
+        with _sec("Machine"):
             ui.toggle(MACHINE_VIEWS, value=view, on_change=lambda e: pick_view(e.value)).props(
-                "dense no-caps size=sm").mark("machine-view")
-            ui.link("System", "/system").classes("text-sm")
+                "dense no-caps flat unelevated toggle-color=primary").classes("mb-seg").mark("machine-view")
+            ui.link("System →", "/system").classes("mb-more")
         with ui.column().classes("mb-card gap-3"):
             machine_body(view)
-            with ui.row().classes("w-full gap-4 text-sm mb-small pt-2 border-t border-[var(--border)]"):
-                ui.icon("memory", size="16px")
+            with ui.row().classes("mb-hw w-full gap-4 items-center"):
+                ui.icon("developer_board", size="16px").classes("text-[var(--text-3)]")
                 live["gpu_line"] = ui.label("GPU -").mark("machine-gpu")
                 ui.space()
                 live["cpu_line"] = ui.label("CPU -")
@@ -339,12 +434,17 @@ def home_page():
         meters = live["meters"] = {}
         if view == "bars":
             for key, label, _, _ in system.METERS:
-                with ui.column().classes("w-full gap-1"):
-                    with ui.row().classes("w-full justify-between"):
-                        ui.label(label).classes("text-sm")
-                        value = ui.label("-").classes("text-sm font-mono").mark(f"machine-{key}")
-                    bar = ui.linear_progress(0, show_value=False, size="6px").props("rounded")
-                meters[key] = (value, bar)
+                with ui.column().classes("mb-meter gap-0"):
+                    with ui.element("div").classes("top"):
+                        ui.label(label)
+                        value = ui.label("-").classes("val").mark(f"machine-{key}")
+                    with ui.element("div").classes("mb-bar"):
+                        fill = ui.element("i").style("width:0%")
+                        ui.element("em").style(f"left:{min(limits[key], 100)}%")
+                    with ui.element("div").classes("foot"):
+                        amount = ui.label("")
+                        ui.label(f"limit {limits[key]:.0f} %")
+                meters[key] = (value, (fill, amount))
         elif view == "rings":
             with ui.row().classes("w-full justify-around"):
                 for key, label, _, _ in system.METERS:
@@ -373,17 +473,14 @@ def home_page():
             running_runs = s.runs(limit=5, status=("running",))
             order = s.queued()
             queued = {r["id"]: r for r in s.runs(limit=500, status=("queued",))}
-        with ui.row().classes("w-full items-center"):
-            ui.label("Queue").classes("mb-sec")
-            ui.space()
-            ui.link("Open", "/queue").classes("text-sm")
+        _sec("Queue", "Open", "/queue")
         bars = live["queue_bars"] = {}
         with ui.column().classes("mb-card gap-2"):
             for r in running_runs:
                 with ui.row().classes("w-full items-center"):
                     ui.link(f"#{r['id']} {r['suite'] or r['kind']} · {r['model'] or '-'}", f"/run/{r['id']}")
                     ui.space()
-                    ui.badge("running", color=STATUS_COLOURS["running"])
+                    ui.label("running").classes("mb-pill " + STATUS_COLOURS["running"])
                 bar = ui.linear_progress(0, show_value=False, size="5px").props("rounded")
                 text = ui.label("").classes("mb-small")
                 bars[r["id"]] = (bar, text)
@@ -397,60 +494,56 @@ def home_page():
             if len(order) > 5:
                 ui.label(f"and {len(order) - 5} more").classes("mb-small")
             if not order and not running_runs:
-                ui.label("Nothing queued.").classes("text-sm mb-small")
+                _empty("inbox", "Nothing queued.")
 
     def speed():
         with app.store() as s:
             best = best_decode(overview.build(s))
-        with ui.row().classes("w-full items-center"):
-            ui.label("Speed by model · best decode").classes("mb-sec")
-            ui.space()
-            ui.link("Overview", "/overview").classes("text-sm")
+        _sec("Speed by model · best decode", "Overview", "/overview")
         with ui.column().classes("mb-card"):
             if not best:
-                ui.label("No speed run yet.").classes("text-sm mb-small")
+                _empty("speed", "No speed run yet.")
                 return
-            rows = list(reversed(best))  # ECharts draws the first category at the bottom
-            _echart({
-                "animation": False, "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
-                "grid": {"left": 8, "right": 50, "top": 4, "bottom": 4, "containLabel": True},
-                "xAxis": {"type": "value", "name": "tok/s", "show": False},
-                "yAxis": {"type": "category", "data": [m for m, _, _ in rows]},
-                "series": [{"type": "bar", "name": "decode tok/s at 4k", "data": [round(v, 1) for _, v, _ in rows],
-                            "label": {"show": True, "position": "right", "formatter": "{c} tok/s"}}],
-            }).classes("w-full").style(f"height:{40 + 30 * len(rows)}px").mark("speed-chart")
+            top = best[0][1] * 1.08
+            with ui.element("div").classes("mb-hbars").mark("speed-chart"):
+                for name, value, server_name in best:
+                    with ui.element("div").classes("mb-hrow"):
+                        with ui.column().classes("gap-0 min-w-0"):
+                            ui.label(name).classes("name").tooltip(name)
+                            ui.label(server_name).classes("mb-small text-[11px]")
+                        with ui.element("div").classes("track"):
+                            ui.element("div").classes("fill").style(f"width:{100 * value / top:.1f}%")
+                            ui.label(f"{value:.1f} tok/s").classes("n")
 
     def recent():
         with app.store() as s:
             runs = s.runs(limit=RECENT)
-        with ui.row().classes("w-full items-center"):
-            ui.label("Recent runs").classes("mb-sec")
-            ui.space()
-            ui.link("Results", "/results").classes("text-sm")
+        _sec("Recent runs", "Results", "/results")
         with ui.column().classes("mb-card gap-0 p-2"):
             if not runs:
-                ui.label("No runs yet.").classes("text-sm mb-small p-2")
+                _empty("history", "No runs yet.")
             for r in runs:
                 row = views.result_row(r)
                 numbers = " · ".join(filter(None, (row["decode_first"] and f"{row['decode_first']:.1f} tok/s",
                                                    row["quality"] is not None and f"{100 * row['quality']:.0f} %")))
                 with ui.row().classes("mb-recent w-full items-center gap-3 no-wrap").on(
                         "click", lambda r=r: ui.navigate.to(f"/run/{r['id']}")):
-                    ui.label(f"#{r['id']}").classes("mb-small font-mono w-10")
-                    ui.badge(r["status"], color=STATUS_COLOURS.get(r["status"], "grey"))
-                    ui.label(f"{r['suite'] or r['kind']} · {r['model'] or '-'}").classes("text-sm flex-1 truncate")
-                    ui.label(numbers).classes("text-sm font-mono")
+                    ui.label(f"#{r['id']}").classes("id")
+                    ui.label(r["status"]).classes("mb-pill " + STATUS_COLOURS.get(r["status"], "grey"))
+                    ui.label(f"{r['suite'] or r['kind']} · {r['model'] or '-'}").classes("flex-1 truncate")
+                    ui.label(numbers).classes("tabular-nums text-[var(--text-2)]")
                     ui.label(_when(r["started_at"])).classes("mb-small w-24 text-right")
 
     def brain():
         others = _other_servers()
-        with ui.row().classes("mb-card items-center gap-4"):
+        _sec("Brain")
+        with ui.row().classes("mb-card items-start gap-4 no-wrap"):
             with ui.element("div").classes("mb-logo brain"):
                 ui.icon("psychology", size="16px")
             with ui.column().classes("gap-0 flex-1"):
                 with ui.row().classes("items-center gap-2"):
                     ui.label("Brain").classes("font-semibold")
-                    ui.badge("planned").props("outline")
+                    ui.label("planned").classes("mb-pill grey")
                 ui.label(f"{len(others)} model server{'s' if len(others) != 1 else ''} not modelbench's running; "
                          "its panels can sit here later.").classes("text-sm mb-small")
             ui.button("Open Brain", on_click=lambda: ui.navigate.to("/brain")).props("outline no-caps")
@@ -470,7 +563,7 @@ def home_page():
             for wid, shown in state["order"]:
                 if not shown:
                     continue
-                with ui.column().classes(f"mb-w{WIDGETS[wid][1]} gap-2").mark(f"widget-{wid}"):
+                with ui.column().classes(f"mb-w{WIDGETS[wid][1]} gap-0").mark(f"widget-{wid}"):
                     slots[wid] = ui.refreshable(BUILD[wid])
                     slots[wid]()
 
@@ -525,7 +618,8 @@ def home_page():
         widget_list.refresh()
         dialog.open()
 
-    grid()
+    with page:
+        grid()
 
     # live values, in place
 
@@ -584,9 +678,12 @@ def home_page():
             over = v is not None and v >= limits[key]
             if isinstance(gauge, ui.circular_progress):
                 gauge.value = 0 if v is None else min(v, 100)
+                gauge.props(f"color={'warning' if over else 'primary'}")
             else:
-                gauge.value = 0 if v is None else min(v, 100) / 100
-            gauge.props(f"color={'warning' if over else 'primary'}")
+                fill, amount = gauge
+                fill.style(f"width:{0 if v is None else min(v, 100):.1f}%")
+                fill.classes(replace="over" if over else "")
+                amount.text = _amount(key, latest)
         if "chart" in meters:
             chart = meters["chart"]
             for i, (_, key) in enumerate(GRAPH):
