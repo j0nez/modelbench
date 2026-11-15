@@ -64,7 +64,8 @@ async def test_a_chat_is_streamed_saved_listed_under_its_model_and_reopened(runn
         await user.should_see("first token")
     [saved] = running.chats("qwen-moe")
     assert saved["title"] == "Hello there"
-    user_message, answer = saved["messages"]
+    system_message, user_message, answer = saved["messages"]
+    assert system_message == {"role": "system", "content": ""}  # the profile has none; an empty one stays empty
     assert user_message == {"role": "user", "content": "Hello there"}
     assert answer["content"].startswith("w0 w1") and answer["meta"]["tps"] > 0 and answer["meta"]["tokens"] == 16
     async with user_simulation(root=ui.root) as user:
@@ -115,8 +116,8 @@ async def test_a_chat_of_a_model_not_running_offers_to_start_it(seeded, monkeypa
     monkeypatch.setitem(ui.SESSIONS.by_server, "fake", fake_session())
     async with user_simulation(root=ui.root) as user:
         await user.open(f"/chat/{other}")
-        await user.should_see("qwen-moe is running on fake")  # said, never stopped
-        await user.should_see(marker="chat-start-model")
+        await user.should_see("qwen-moe is running on fake")
+        await user.should_see("Stop qwen-moe and start gemma")  # the app's own server, stopped only on this click
         await user.should_not_see(marker="chat-input")
 
 

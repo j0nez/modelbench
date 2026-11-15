@@ -10,7 +10,7 @@ from nicegui import run, ui
 
 from .. import app, request
 from ..chat import split_inline_reasoning
-from .shared import SESSIONS, _server_state, start_dialog
+from .shared import SESSIONS, _server_state, start_dialog, stop_server
 
 TITLE_CHARS = 60
 LIVE_EVERY = 0.1  # seconds between two updates of an answer while it streams
@@ -263,7 +263,7 @@ def chat_page(chat_id: str = ""):
 
     def notice(model):
         """Why this chat can't go on, and the start that lets it."""
-        others = [(name, s) for name, s in list(SESSIONS.by_server.items())]
+        others = list(SESSIONS.by_server.items())
         with ui.row().classes("mb-notice items-center w-full no-wrap").mark("chat-notice"):
             ui.icon("info", size="18px")
             if model is None:
@@ -271,15 +271,24 @@ def chat_page(chat_id: str = ""):
                         "server modelbench started.")
             elif others:
                 name, other = others[0]
-                text = (f"This chat is with {model}; {other.model['name']} is running on {name}. Stop it to start "
-                        f"{model}.")
+                text = f"This chat is with {model}; {other.model['name']} is running on {name}."
             else:
                 text = f"This chat is with {model}. No server is running."
             ui.label(text).classes("flex-1")
-            if not others or model is not None:
+            if model is not None and others:  # one model server at a time: the app's own one stops first
+                ui.button(f"Stop {others[0][1].model['name']} and start {model}", icon="swap_horiz",
+                          on_click=lambda: switch(others[0][0], model)).props("unelevated dense no-caps").mark(
+                    "chat-start-model")
+            elif not others:
                 ui.button(f"Start {model}" if model else "Start a model", icon="play_arrow",
                           on_click=lambda: open_start(model)).props("unelevated dense no-caps").mark(
                     "chat-start-model")
+
+    async def switch(server_name, model):
+        """Stop a server of the app's (SESSIONS holds only those), then offer the start of the chat's model."""
+        await stop_server(server_name)
+        watch()
+        await open_start(model)
 
     async def send():
         box, session = state.get("box"), state.get("session")
@@ -344,10 +353,10 @@ def chat_page(chat_id: str = ""):
             state["busy"] = False
 
     def save():
-        system = state["system"].strip()
+        # kept even when empty, so a chat whose prompt was cleared reopens without the profile's
         with app.store() as s:
             s.set_chat_messages(state["chat"]["id"],
-                                ([{"role": "system", "content": system}] if system else []) + state["turns"])
+                                [{"role": "system", "content": state["system"].strip()}, *state["turns"]])
         chat_list.refresh()
 
     # the page
