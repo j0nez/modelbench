@@ -13,6 +13,7 @@ from nicegui import ui
 from .. import app
 from . import system, theme
 from .brain import brain_page
+from .chat import chat_page
 from .compare import compare_page
 from .home import home_page
 from .models import models_page, servers_page
@@ -25,21 +26,22 @@ from .shared import SESSIONS, _server_state, models_layout, start_dialog, start_
 from .suites import suites_page
 from .system import system_page
 
-ROUTES = {"/": home_page, "/results": results_page, "/overview": overview_page, "/run/{run_id}": run_page,
+ROUTES = {"/": home_page, "/chat": chat_page, "/chat/{chat_id}": chat_page, "/results": results_page,
+          "/overview": overview_page, "/run/{run_id}": run_page,
           "/compare": compare_page, "/compare/{ids}": compare_page, "/queue": queue_page, "/system": system_page,
           "/models": models_page, "/servers": servers_page, "/profiles": profiles_page,
           "/profiles/{name}": profile_page, "/sweep/{sweep_id}": sweep_page, "/suites": suites_page,
           "/settings": settings_page, "/brain": brain_page}
 
-# (group, label, path, icon). Chat (ticket 09) and the Agents group (agent runs, tuning: the agentic tickets) join
-# once their pages exist; until then no agent suite can exist, so the group stays out.
+# (group, label, path, icon). The Agents group (agent runs, tuning: the agentic tickets) joins once its pages exist;
+# until then no agent suite can exist, so the group stays out.
 MODELS_NAV = {"one": [("Run", "Models & servers", "/models", "view_in_ar")],
               "two": [("Run", "Models", "/models", "view_in_ar"), ("Run", "Servers", "/servers", "dns")]}
 
 
 def nav_items(layout="one"):
     """The sidebar's pages; `layout` (the models_layout setting) puts models and servers on one page or two."""
-    return [("", "Home", "/", "home"), *MODELS_NAV[layout],
+    return [("", "Home", "/", "home"), ("", "Chat", "/chat", "chat"), *MODELS_NAV[layout],
             ("Run", "Profiles", "/profiles", "tune"), ("Run", "Queue", "/queue", "playlist_play"),
             ("Analyze", "Results", "/results", "table_rows"), ("Analyze", "Overview", "/overview", "insights"),
             ("Analyze", "Compare", "/compare", "compare_arrows"),
@@ -310,6 +312,9 @@ def root():
                     ui.label(session.model["name"]).classes("t mt-1")
                     speeds[name] = ui.label(name).classes("text-xs text-gray-500")
                     with ui.row().classes("w-full gap-2 mt-1 no-wrap"):
+                        ui.button("Chat", icon="chat", on_click=lambda: ui.navigate.to("/chat")).props(
+                            "dense flat no-caps").classes("flex-1").mark(f"side-chat-{name}").enabled = (
+                            state_now == "ready")
                         if session.run_id:
                             ui.button("Log", icon="article",
                                       on_click=lambda run_id=session.run_id: ui.navigate.to(f"/run/{run_id}")).props(

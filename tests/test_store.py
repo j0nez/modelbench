@@ -123,6 +123,7 @@ def test_migration_3_renames_the_early_samples_column(tmp_path):
         s.db.execute("DROP TABLE bench_rows")
         s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("DROP TABLE sweeps")  # migration 11's
+        s.db.execute("DROP TABLE chats")  # the UI redesign's chats
         s.db.execute("PRAGMA user_version = 2")
     with Store(tmp_path / "m.db") as s:
         columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]
@@ -242,6 +243,7 @@ def test_the_tool_use_suite_takes_its_new_name_and_recall_stops_thinking(tmp_pat
         s.db.execute("DROP TABLE bench_rows")
         s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("DROP TABLE sweeps")  # migration 11's
+        s.db.execute("DROP TABLE chats")  # the UI redesign's chats
         s.db.execute("PRAGMA user_version = 6")  # before ticket 10's migration 7
     with Store(tmp_path / "m.db") as s:
         assert s.suite("quality") is None and s.suite("tool-use")["config"] == {"tests": ["bfcl.simple"]}
@@ -259,6 +261,7 @@ def test_the_servers_table_takes_the_new_kinds_and_keeps_its_runs(tmp_path):
         s.db.execute("DROP TABLE bench_rows")
         s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("DROP TABLE sweeps")  # migration 11's
+        s.db.execute("DROP TABLE chats")  # the UI redesign's chats
         s.db.execute("PRAGMA user_version = 7")  # before ticket 07's migration 8
     with Store(tmp_path / "m.db") as s:
         assert s.server("llama") == {**server}
@@ -337,6 +340,36 @@ def test_a_profile_names_the_server_it_cant_find(store):
 def test_the_dark_mode_setting_becomes_the_theme(tmp_path, dark, theme):
     with Store(tmp_path / "m.db") as s:
         s.set_setting("dark_mode", dark)
-        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")  # before the UI redesign's migration
+        s.db.execute("DROP TABLE chats")  # the step after it
+        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 2}")  # before the UI redesign's theme migration
     with Store(tmp_path / "m.db") as s:
         assert s.setting("theme") == theme and s.setting("dark_mode") is None
+
+
+def test_chats_are_kept_per_model_newest_first_renamed_and_deleted(store):
+    store.add_model("a", "D:/models/a-Q4_K_M.gguf")
+    store.add_model("b", "D:/models/b-Q4_K_M.gguf")
+    first = store.add_chat("a", "Hello there", [{"role": "user", "content": "Hello there"}])
+    other = store.add_chat("b", "Elsewhere", [])
+    later = store.add_chat("a", "Second", [])
+    assert [c["id"] for c in store.chats("a")] == [later, first]
+    assert [c["id"] for c in store.chats()] == [later, other, first]
+    store.set_chat_messages(first, [{"role": "user", "content": "Hello there"},
+                                    {"role": "assistant", "content": "Hi", "meta": {"tps": 50.0}}])
+    assert [c["id"] for c in store.chats("a")] == [first, later]  # the last one written to comes first
+    chat = store.chat(first)
+    assert chat["model"] == "a" and chat["title"] == "Hello there"
+    assert chat["messages"][1] == {"role": "assistant", "content": "Hi", "meta": {"tps": 50.0}}
+    store.rename_chat(first, "Greetings")
+    assert store.chat(first)["title"] == "Greetings"
+    store.delete_chat(first)
+    assert store.chat(first) is None and [c["id"] for c in store.chats("a")] == [later]
+
+
+def test_a_model_with_chats_is_not_removed(store):
+    store.add_model("a", "D:/models/a-Q4_K_M.gguf")
+    chat = store.add_chat("a", "Hi", [])
+    with pytest.raises(ValueError, match="1 chat"):
+        store.delete_model("a")
+    store.delete_chat(chat)
+    store.delete_model("a")

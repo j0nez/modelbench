@@ -27,9 +27,11 @@ def _raise_for_status(response, url):
 
 
 class _Collector:
-    """Every chunk's arrival time (perf_counter seconds) and what it carried."""
+    """Every chunk's arrival time (perf_counter seconds) and what it carried; `on_chunk(reasoning, content)` sees each
+    one as it arrives (the Chat page shows the answer as it grows)."""
 
-    def __init__(self):
+    def __init__(self, on_chunk=None):
+        self.on_chunk = on_chunk
         self.t0 = time.perf_counter()
         self.times, self.reasoning, self.answer = [], [], []
         self.reasoning_chunks, self.in_think = 0, False
@@ -38,6 +40,8 @@ class _Collector:
         if not (think or content):
             return
         self.times.append(now)
+        if self.on_chunk:
+            self.on_chunk(think, content)
         if think:
             self.reasoning.append(think)
         if content:
@@ -56,9 +60,9 @@ class _Collector:
                 "usage": usage, "timings": timings}
 
 
-def stream_chat(client, url, body):
+def stream_chat(client, url, body, on_chunk=None):
     """POST a streamed OpenAI-style chat request (SSE); what it carried and when (see _Collector.result)."""
-    c = _Collector()
+    c = _Collector(on_chunk)
     finish = usage = timings = None
     with client.stream("POST", url, json=body, timeout=REQUEST_TIMEOUT) as response:
         _raise_for_status(response, url)
@@ -79,10 +83,10 @@ def stream_chat(client, url, body):
     return c.result(finish, usage, timings)
 
 
-def stream_ollama(client, url, body):
+def stream_ollama(client, url, body, on_chunk=None):
     """POST a streamed Ollama `/api/chat` request (NDJSON): the same shape as stream_chat, its final `done` object as
     `timings` (nanosecond durations) and `usage` from its counts."""
-    c = _Collector()
+    c = _Collector(on_chunk)
     final = {}
     with client.stream("POST", url, json=body, timeout=REQUEST_TIMEOUT) as response:
         _raise_for_status(response, url)

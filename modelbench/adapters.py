@@ -127,9 +127,10 @@ class ManagedServer:
         """How many tokens `text` is to this server's model, or None when the server can't say."""
         return None
 
-    def stream(self, body):
-        """One streamed chat request (an OpenAI body): what came back and when (`chat.stream_chat`'s shape)."""
-        return stream_chat(self.client, self.base_url + "/chat/completions", body)
+    def stream(self, body, on_chunk=None):
+        """One streamed chat request (an OpenAI body): what came back and when (`chat.stream_chat`'s shape);
+        `on_chunk(reasoning, content)` sees each chunk as it arrives."""
+        return stream_chat(self.client, self.base_url + "/chat/completions", body, on_chunk)
 
     def chat(self, body):
         """One whole chat request (an OpenAI body): the OpenAI-shaped reply."""
@@ -538,8 +539,8 @@ class OllamaServer(OwnerServer):
             out["tools"] = body["tools"]
         return out
 
-    def stream(self, body):
-        return stream_ollama(self.client, self.root + "/api/chat", self.native(body))
+    def stream(self, body, on_chunk=None):
+        return stream_ollama(self.client, self.root + "/api/chat", self.native(body), on_chunk)
 
     def chat(self, body):
         response = self.client.post(self.root + "/api/chat", json=self.native({**body, "stream": False}))

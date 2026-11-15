@@ -48,6 +48,7 @@ def test_old_runs_get_the_config_they_ran_on(tmp_path):
         # the database as it was before ticket 11's migration
         s.db.execute("DROP TABLE profiles")  # ticket 13's migration, after it
         s.db.execute("DROP TABLE sweeps")  # ticket 16's
+        s.db.execute("DROP TABLE chats")  # the UI redesign's
         s.db.execute(f"PRAGMA user_version = {Store.MIGRATIONS.index(_machine_before_ticket_11)}")
     with Store(path) as s:
         prov = s.run(old)["provenance"]

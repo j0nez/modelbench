@@ -380,6 +380,9 @@ def home_page():
                             ui.button(icon="content_copy", on_click=lambda url=url: (
                                 ui.clipboard.write(url), ui.notify("copied"))).props("flat dense round size=sm")
                         with ui.row().classes("gap-2 mt-1"):
+                            ui.button("Chat", icon="chat", on_click=lambda: ui.navigate.to("/chat")).props(
+                                "unelevated dense no-caps").classes("px-2").mark(f"home-chat-{name}").enabled = (
+                                state_now == "ready")
                             ui.button("Benchmark", icon="science", on_click=lambda s=session, n=name: ui.navigate.to(
                                 f"/queue?profile={s.profile}" if s.profile else
                                 f"/queue?model={s.model['name']}&server={n}"), color=None).props(

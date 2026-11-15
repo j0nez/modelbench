@@ -302,13 +302,24 @@ MIGRATIONS = [
         FROM settings WHERE key = 'dark_mode' AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'theme');
     DELETE FROM settings WHERE key = 'dark_mode';
     """,
+    """
+    -- UI redesign ticket 09: the Chat page's conversations, kept per model
+    CREATE TABLE chats (
+        id INTEGER PRIMARY KEY,
+        model_id INTEGER NOT NULL REFERENCES models(id),
+        title TEXT NOT NULL,
+        messages TEXT NOT NULL DEFAULT '[]',  -- JSON: [{role, content, reasoning?, meta?}], a system message first
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
                 "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress",
-                "served_as", "raw", "start", "sampler", "base", "suites"}
+                "served_as", "raw", "start", "sampler", "base", "suites", "messages"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -428,8 +439,12 @@ class Store:
         return self.model_by_id(model["id"])
 
     def delete_model(self, name):
-        """Remove a model; ValueError while runs refer to it (they keep its provenance)."""
-        self._delete("models", "model_id", self.model(name)["id"], f"model {name!r}")
+        """Remove a model; ValueError while runs refer to it (they keep its provenance) or chats are kept with it."""
+        model_id = self.model(name)["id"]
+        chats = self.db.execute("SELECT COUNT(*) FROM chats WHERE model_id = ?", (model_id,)).fetchone()[0]
+        if chats:
+            raise ValueError(f"model {name!r} has {chats} chat{'s' if chats > 1 else ''}; delete them first")
+        self._delete("models", "model_id", model_id, f"model {name!r}")
 
     def _update(self, table, row_id, values):
         if values:
@@ -651,6 +666,37 @@ class Store:
         """The ids of a sweep's runs, in the order they were queued."""
         return [r[0] for r in self.db.execute(
             "SELECT id FROM runs WHERE json_extract(config, '$.sweep') = ? ORDER BY id", (sweep_id,))]
+
+    # chats
+
+    CHAT_SQL = "SELECT chats.*, models.name AS model FROM chats JOIN models ON models.id = chats.model_id"
+
+    def add_chat(self, model, title, messages):
+        """A new chat with the model `model` (a name): its id."""
+        now = time.time()
+        return self.db.execute("INSERT INTO chats (model_id, title, messages, created_at, updated_at) "
+                               "VALUES (?, ?, ?, ?, ?)",
+                               (self.model(model)["id"], title, json.dumps(messages), now, now)).lastrowid
+
+    def chat(self, chat_id):
+        """A chat with its model's name and its messages, or None."""
+        return _row(self.db.execute(self.CHAT_SQL + " WHERE chats.id = ?", (chat_id,)).fetchone())
+
+    def chats(self, model=None):
+        """The chats (of the model `model` when given), the last one written to first."""
+        where, args = (" WHERE models.name = ?", (model,)) if model else ("", ())
+        order = " ORDER BY chats.updated_at DESC, chats.id DESC"
+        return [_row(r) for r in self.db.execute(self.CHAT_SQL + where + order, args)]
+
+    def set_chat_messages(self, chat_id, messages):
+        self.db.execute("UPDATE chats SET messages = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(messages), time.time(), chat_id))
+
+    def rename_chat(self, chat_id, title):
+        self.db.execute("UPDATE chats SET title = ? WHERE id = ?", (title, chat_id))
+
+    def delete_chat(self, chat_id):
+        self.db.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
     # runs and their logs
 
