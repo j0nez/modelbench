@@ -175,7 +175,8 @@ class Session:
         family = FAMILIES[self.server["kind"]]
         with Store(self.db_path) as store:
             self.run_id = store.new_run(self.kind, family=family, model_id=self.model["id"],
-                                        server_id=self.server["id"], ctx=self.launch.ctx)
+                                        server_id=self.server["id"], ctx=self.launch.ctx,
+                                        **({"config": {"profile": self.profile}} if self.profile else {}))
             self.capture = LogCapture(self.db_path, self.run_id, family)
             if self.template:
                 self.template_file = config.run_dir(self.run_id) / chat_template.FILE

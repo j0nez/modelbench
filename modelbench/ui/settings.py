@@ -44,9 +44,34 @@ def _look():
     ui.button("Apply colours", on_click=save).mark("look-save")
 
 
+LAYOUTS = {"models_layout": ("models and servers", {"one": "one page, two tabs", "two": "two pages"}, "one"),
+           "profile_view": ("profile list", {"table": "table", "cards": "cards"}, "table")}
+
+
+def _layout():
+    """Models and servers on one page or two (the sidebar follows at the reload), the profile list as a table or
+    cards; stored at once."""
+    ui.label("Layout").classes("text-lg")
+    with app.store() as s:
+        chosen = {key: s.setting(key, default) for key, (_, _, default) in LAYOUTS.items()}
+
+    def keep(key, e):
+        with app.store() as s:
+            s.set_setting(key, e.value)
+        if key == "models_layout":
+            ui.navigate.reload()  # the sidebar takes it when built
+
+    with ui.row().classes("items-end gap-4"):
+        for key, (label, options, default) in LAYOUTS.items():
+            ui.select(options, label=label, value=chosen[key] if chosen[key] in options else default,
+                      on_change=lambda e, key=key: keep(key, e)).classes("w-48").mark(
+                f"layout-{key.split('_')[0]}")
+
+
 def settings_page():
     ui.label("Settings").classes("text-xl")
     _look()
+    _layout()
     ui.label("Limits and paths").classes("text-lg")
     ui.label(f"Database: {config.db_path()} (MODELBENCH_HOME sets where it lives)").classes("text-sm")
     with app.store() as s:

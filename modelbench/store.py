@@ -681,16 +681,23 @@ class Store:
     def run(self, run_id):
         return _row(self.db.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone())
 
-    def runs(self, limit=50, status=(), ids=()):
-        """The latest runs with their model's and server's names, newest first; only those in `status` and `ids` if
-        given."""
+    def runs(self, limit=50, status=(), ids=(), profile=None):
+        """The latest runs with their model's and server's names, newest first; only those in `status` and `ids`, and
+        of the profile named `profile` (the name it ran under), if given."""
         where = [f"runs.status IN ({', '.join('?' * len(status))})"] if status else []
         where += [f"runs.id IN ({', '.join('?' * len(ids))})"] if ids else []
+        where += ["json_extract(runs.config, '$.profile') = ?"] if profile else []
         return [_row(r) for r in self.db.execute(
             "SELECT runs.*, models.name AS model, servers.name AS server FROM runs "
             "LEFT JOIN models ON models.id = runs.model_id LEFT JOIN servers ON servers.id = runs.server_id "
             f"{'WHERE ' + ' AND '.join(where) + ' ' if where else ''}ORDER BY runs.id DESC LIMIT ?",
-            (*status, *ids, limit))]
+            (*status, *ids, *([profile] if profile else []), limit))]
+
+    def profile_use(self):
+        """{profile name: (runs under that name, when the latest started)}, for the profiles that ran."""
+        return {name: (n, last) for name, n, last in self.db.execute(
+            "SELECT json_extract(config, '$.profile') AS p, COUNT(*), MAX(started_at) FROM runs "
+            "WHERE p IS NOT NULL GROUP BY p")}
 
     def run_count(self):
         """How many runs the store holds, in any state."""

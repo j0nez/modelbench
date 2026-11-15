@@ -11,36 +11,42 @@ from typing import NamedTuple
 from nicegui import ui
 
 from .. import app
-from ..runs import ADAPTERS
 from . import system, theme
 from .brain import brain_page
 from .compare import compare_page
 from .home import home_page
 from .models import models_page, servers_page
 from .overview import overview_page
-from .profiles import profiles_page
+from .profiles import profile_page, profiles_page
 from .queue import queue_page, sweep_page
 from .results import results_page, run_page
 from .settings import settings_page
-from .shared import SESSIONS, _server_state, start_server, stop_server
+from .shared import SESSIONS, _server_state, models_layout, start_dialog, start_server, stop_server
 from .suites import suites_page
 from .system import system_page
 
 ROUTES = {"/": home_page, "/results": results_page, "/overview": overview_page, "/run/{run_id}": run_page,
           "/compare": compare_page, "/compare/{ids}": compare_page, "/queue": queue_page, "/system": system_page,
           "/models": models_page, "/servers": servers_page, "/profiles": profiles_page,
-          "/profiles/{name}": profiles_page, "/sweep/{sweep_id}": sweep_page, "/suites": suites_page,
+          "/profiles/{name}": profile_page, "/sweep/{sweep_id}": sweep_page, "/suites": suites_page,
           "/settings": settings_page, "/brain": brain_page}
 
 # (group, label, path, icon). Chat (ticket 09) and the Agents group (agent runs, tuning: the agentic tickets) join
 # once their pages exist; until then no agent suite can exist, so the group stays out.
-NAV = [("", "Home", "/", "home"),
-       ("Run", "Models", "/models", "view_in_ar"), ("Run", "Servers", "/servers", "dns"),
-       ("Run", "Profiles", "/profiles", "tune"), ("Run", "Queue", "/queue", "playlist_play"),
-       ("Analyze", "Results", "/results", "table_rows"), ("Analyze", "Overview", "/overview", "insights"),
-       ("Analyze", "Compare", "/compare", "compare_arrows"),
-       ("Setup", "Suites", "/suites", "science"), ("Setup", "System", "/system", "monitor_heart"),
-       ("Setup", "Settings", "/settings", "settings")]
+MODELS_NAV = {"one": [("Run", "Models & servers", "/models", "view_in_ar")],
+              "two": [("Run", "Models", "/models", "view_in_ar"), ("Run", "Servers", "/servers", "dns")]}
+
+
+def nav_items(layout="one"):
+    """The sidebar's pages; `layout` (the models_layout setting) puts models and servers on one page or two."""
+    return [("", "Home", "/", "home"), *MODELS_NAV[layout],
+            ("Run", "Profiles", "/profiles", "tune"), ("Run", "Queue", "/queue", "playlist_play"),
+            ("Analyze", "Results", "/results", "table_rows"), ("Analyze", "Overview", "/overview", "insights"),
+            ("Analyze", "Compare", "/compare", "compare_arrows"),
+            ("Setup", "Suites", "/suites", "science"), ("Setup", "System", "/system", "monitor_heart"),
+            ("Setup", "Settings", "/settings", "settings")]
+
+
 BRAIN_NAV = [("", "Dashboard", "/brain", "space_dashboard"),
              ("Later", "Memory", None, "psychology"), ("Later", "Notes", None, "sticky_note_2")]
 UNDER = {"/run": "/results", "/sweep": "/queue"}  # a page that belongs to another page's place in the sidebar
@@ -60,7 +66,7 @@ class Hit(NamedTuple):
 
 def search_items(store, dark=True):
     """Everything Ctrl K finds, in the order it lists them: pages, actions, models, profiles, runs (newest first)."""
-    hits = [Hit("Pages", label, icon, "go", path) for _, label, path, icon in NAV]
+    hits = [Hit("Pages", label, icon, "go", path) for _, label, path, icon in nav_items(models_layout(store))]
     hits.append(Hit("Pages", "Brain", "psychology", "go", "/brain"))
     hits += [Hit("Actions", "Start a model…", "play_arrow", "start"),
              Hit("Actions", "Queue a benchmark", "playlist_add", "go", "/queue"),
@@ -88,12 +94,15 @@ def find(hits, query):
     return found
 
 
-def _section(path):
-    """The sidebar entry a path belongs to: '/run/5' is under Results, '/profiles/x' under Profiles."""
+def _section(path, layout="one"):
+    """The sidebar entry a path belongs to: '/run/5' is under Results, '/profiles/x' under Profiles, '/servers'
+    under Models & servers when they share a page."""
     path = path.split("?")[0].rstrip("/") or "/"
     if path == "/":
         return "/"
     head = "/" + path.split("/")[1]
+    if layout == "one" and head == "/servers":
+        return "/models"
     return UNDER.get(head, head)
 
 
@@ -183,6 +192,8 @@ def root():
     ui.add_body_html(KEYS_SCRIPT)
     with app.store() as s:
         rail = s.setting("sidebar", "expanded") == "rail"
+    layout = models_layout()
+    bench_nav = nav_items(layout)
     router = ui.context.client.sub_pages_router
     state = {"rail": rail, "path": router.current_path, "app": "brain" if _section(router.current_path) == "/brain"
              else "bench", "counts": {}, "live": False}
@@ -240,7 +251,7 @@ def root():
         links.clear()
         counts.clear()
         live_dot.clear()
-        items = NAV if state["app"] == "bench" else BRAIN_NAV
+        items = bench_nav if state["app"] == "bench" else BRAIN_NAV
         with ui.column().classes("mb-navlist"):
             group = None
             for grp, label, path, icon in items:
@@ -256,7 +267,7 @@ def root():
                         if state["rail"]:
                             ui.tooltip(f"{label} · soon")
                     continue
-                with ui.link(target=path).classes("mb-nav").mark(f"nav-{label.lower()}") as link:
+                with ui.link(target=path).classes("mb-nav").mark(f"nav-{path.strip('/') or 'home'}") as link:
                     ui.icon(icon, size="19px" if state["rail"] else "16px")
                     ui.label(label).classes("q-mini-drawer-hide")
                     if path == "/":
@@ -271,7 +282,7 @@ def root():
         mark_current()
 
     def mark_current():
-        current = _section(state["path"])
+        current = _section(state["path"], layout)
         for path, link in links.items():
             if path == current:
                 link.classes(add="on")
@@ -368,8 +379,8 @@ def root():
             "Settings")
 
     def show_crumbs():
-        current = _section(state["path"])
-        items = NAV if state["app"] == "bench" else BRAIN_NAV
+        current = _section(state["path"], layout)
+        items = bench_nav if state["app"] == "bench" else BRAIN_NAV
         label = next((label for _, label, path, _ in items if path == current), current.strip("/") or "Home")
         trail = [APPS[state["app"]][0], label]
         parts = state["path"].split("?")[0].strip("/").split("/")
@@ -406,39 +417,7 @@ def root():
         await stop_server(server_name)
         live()
 
-    with ui.dialog() as start_dialog, ui.card().classes("w-[30rem] max-w-full"):
-        @ui.refreshable
-        def start_form(model_name=None):
-            with app.store() as s:
-                models = [m["name"] for m in s.models()]
-                servers = [srv["name"] for srv in s.servers() if srv["kind"] in ADAPTERS and srv["port"]]
-                saved = {p["name"]: p for p in s.profiles()}
-            ui.label("Start a server").classes("text-lg")
-            model = ui.select(models, label="model", value=model_name if model_name in models else None,
-                              with_input=True).classes("w-full").mark("start-model")
-            mine = {"": "none: the server's own flags", **{n: f"{n} · {p['model']}" for n, p in saved.items()
-                                                           if model_name in (None, p["model"])}}
-            profile = ui.select(mine, label="profile", value="").classes("w-full").mark("start-profile")
-            server = ui.select(servers, label="server", value=servers[0] if servers else None).classes("w-full").mark(
-                "start-server")
-
-            def fill(e):
-                if e.value in saved:
-                    model.value, server.value = saved[e.value]["model"], saved[e.value]["server"]
-            profile.on_value_change(fill)
-
-            async def go():
-                start_dialog.close()
-                await start(server.value, model.value, profile.value or None)
-
-            with ui.row().classes("w-full justify-end"):
-                ui.button("Cancel", on_click=start_dialog.close).props("flat")
-                ui.button("Start", icon="play_arrow", on_click=go).mark("start-go")
-        start_form()
-
-    async def open_start(model_name=None):
-        await start_form.refresh(model_name)
-        start_dialog.open()
+    open_start = start_dialog(after=lambda: live())
 
     # Ctrl K
 

@@ -9,7 +9,7 @@ from nicegui import run, ui
 from .. import app, config, procs, profiles, request, sweeps, views
 from ..procs import Busy
 from ..quality import datasets as quality_tests
-from ..runs import RunError, Session
+from ..runs import ADAPTERS, RunError, Session
 from . import theme
 
 REFRESH = 1.0  # seconds between two looks at a running run
@@ -85,6 +85,10 @@ class Sessions:
         for name in list(self.by_server):
             self.stop(name)
 
+    def of_profile(self, name):
+        """The session started from the profile `name`, or None."""
+        return next((s for s in list(self.by_server.values()) if s.profile == name), None)
+
 
 SESSIONS = Sessions()
 
@@ -133,6 +137,67 @@ async def start_server(server_name, model_name, profile_name=None):
 
 async def stop_server(server_name):
     await run.io_bound(SESSIONS.stop, server_name)
+
+
+def command_line(server_name, model_name, profile_name=None):
+    """The command a start runs, as one line (nothing started), or why it can't start; a profile's system prompt
+    adds its chat-template flags at the start."""
+    try:
+        with app.store() as s:
+            server_name, model_name, ctx, flags, prompt = launch_args(s, server_name, model_name, profile_name)
+        argv = Session(config.db_path(), server_name, model_name, ctx=ctx, flags=flags, watch=False).command()
+    except (ValueError, RunError) as exc:
+        return str(exc)
+    return views.flags_text(argv) + ("  + --jinja --chat-template-file (the profile's system prompt)" if prompt else "")
+
+
+def start_dialog(after=None):
+    """The page's "Start a server" dialog (model, its profiles, server), built once; returns `open(model_name)`,
+    which opens it with that model chosen. `after` runs once a start ended, however it went."""
+    with ui.dialog() as dialog, ui.card().classes("w-[30rem] max-w-full"):
+        @ui.refreshable
+        def form(model_name=None):
+            with app.store() as s:
+                models = [m["name"] for m in s.models()]
+                servers = [srv["name"] for srv in s.servers() if srv["kind"] in ADAPTERS and srv["port"]]
+                saved = {p["name"]: p for p in s.profiles()}
+            ui.label("Start a server").classes("text-lg")
+            model = ui.select(models, label="model", value=model_name if model_name in models else None,
+                              with_input=True).classes("w-full").mark("start-model")
+            mine = {"": "none: the server's own flags", **{n: f"{n} · {p['model']}" for n, p in saved.items()
+                                                           if model_name in (None, p["model"])}}
+            profile = ui.select(mine, label="profile", value="").classes("w-full").mark("start-profile")
+            server = ui.select(servers, label="server", value=servers[0] if servers else None).classes("w-full").mark(
+                "start-server")
+
+            def fill(e):
+                if e.value in saved:
+                    model.value, server.value = saved[e.value]["model"], saved[e.value]["server"]
+            profile.on_value_change(fill)
+
+            async def go():
+                dialog.close()
+                await start_server(server.value, model.value, profile.value or None)
+                if after:
+                    after()
+
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Cancel", on_click=dialog.close).props("flat")
+                ui.button("Start", icon="play_arrow", on_click=go).mark("start-go")
+        form()
+
+    async def open_(model_name=None):
+        await form.refresh(model_name)
+        dialog.open()
+    return open_
+
+
+def models_layout(store=None):
+    """'one' (Models & servers, one page with two tabs) or 'two' (a Models page and a Servers page)."""
+    if store is None:
+        with app.store() as s:
+            return models_layout(s)
+    return "two" if store.setting("models_layout", "one") == "two" else "one"
 
 
 def _server_state(session):

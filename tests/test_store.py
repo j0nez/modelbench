@@ -318,6 +318,15 @@ def test_profiles_add_edit_copy_rename_and_delete(store):
     assert [p["name"] for p in store.profiles()] == ["9b-fast"]
 
 
+def test_a_profiles_runs_and_how_often_each_profile_ran(store):
+    first = store.new_run("suite", status="done", started_at=100.0, config={"profile": "fast"})
+    store.new_run("suite", status="done", started_at=200.0, config={"profile": "slow"})
+    last = store.new_run("serve", status="done", started_at=300.0, config={"profile": "fast"})
+    store.new_run("suite", status="done", started_at=400.0)
+    assert [r["id"] for r in store.runs(profile="fast")] == [last, first]
+    assert store.profile_use() == {"fast": (2, 300.0), "slow": (1, 200.0)}
+
+
 def test_a_profile_names_the_server_it_cant_find(store):
     store.add_model("9b", "D:/m/9b.gguf")
     with pytest.raises(ValueError, match="no server 'gone'"):

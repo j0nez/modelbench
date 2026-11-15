@@ -7,8 +7,8 @@ import time
 
 from nicegui import ui
 
-from .. import app, config, overview, views
-from ..runs import ADAPTERS, RunError, Session
+from .. import app, overview, views
+from ..runs import ADAPTERS
 from . import system
 from .shared import (
     SESSIONS,
@@ -17,7 +17,7 @@ from .shared import (
     _other_servers,
     _progress_text,
     _server_state,
-    launch_args,
+    command_line,
     start_server,
     stop_server,
 )
@@ -224,14 +224,7 @@ def home_page():
                 facts.text = " · ".join(filter(None, (m.get("quant"), ctx and f"{ctx:,} context",
                                                       speed and f"best {speed:.1f} tok/s")))
                 show_fit()
-                try:
-                    with app.store() as s:
-                        srv, mod, ctx, flags, prompt = launch_args(s, server.value, model.value, profile.value)
-                    argv = Session(config.db_path(), srv, mod, ctx=ctx, flags=flags, watch=False).command()
-                    command.text = views.flags_text(argv) + (
-                        "  + --jinja --chat-template-file (the profile's system prompt)" if prompt else "")
-                except (ValueError, RunError) as exc:
-                    command.text = str(exc)
+                command.text = command_line(server.value, model.value, profile.value)
 
             def show_fit():
                 readings = system.MONITOR.readings()

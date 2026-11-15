@@ -549,7 +549,7 @@ async def test_ctrl_k_finds_pages_runs_models_and_profiles(profiled, monkeypatch
         user.find(marker="search").click()
         user.find(marker="search-input").type("open profile moe")
         user.find(marker="search-input").trigger("keydown.enter")
-        await user.should_see(marker="profile-save")  # its form opens
+        await user.should_see("Runs with this profile")  # its page opens
     assert started == [("fake", "qwen-moe", None, [], "", None)]
 
 

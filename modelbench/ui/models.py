@@ -1,13 +1,19 @@
-"""Models and servers: the files to load and the servers that load them."""
+"""Models and servers: the files to load and the servers that load them. One page with two tabs ("Models &
+servers") or two pages, as the models_layout setting says; /servers opens the Servers tab in one-page mode."""
 
 import asyncio
+from collections import Counter
+from urllib.parse import quote
 
 from nicegui import run, ui
 
 from .. import app, profiles, views
 from ..procs import Busy
 from ..runs import ADAPTERS
-from .shared import SESSIONS, _int, _notify_error, _other_servers
+from .shared import SESSIONS, _int, _notify_error, _other_servers, models_layout, start_dialog
+
+MODELS_ABOUT = "The GGUF files modelbench knows."
+SERVERS_ABOUT = "The programs that serve models: paths, ports and their own flags."
 
 
 def pick_file(title, pattern="GGUF models\0*.gguf\0All files\0*.*\0"):
@@ -20,10 +26,32 @@ def pick_file(title, pattern="GGUF models\0*.gguf\0All files\0*.*\0"):
         return None  # cancelled
 
 
-def models_page():
-    ui.label("Models").classes("text-xl")
+def models_page(tab: str = "models"):
+    """Models, or in one-page mode Models & servers with the tab `tab` open."""
+    if models_layout() == "two":
+        ui.label("Models").classes("text-xl")
+        ui.label(MODELS_ABOUT).classes("text-sm text-gray-500")
+        _models()
+        return
+    with app.store() as s:
+        n_models, n_servers = len(s.models()), len(s.servers())
+    ui.label("Models & servers").classes("text-xl")
+    ui.label(f"{MODELS_ABOUT} {SERVERS_ABOUT}").classes("text-sm text-gray-500")
+    tab = tab if tab in ("models", "servers") else "models"
+    with ui.tabs(value=tab).props("dense no-caps align=left").classes("mb-2").mark("models-tabs") as tabs:
+        ui.tab("models", f"Models · {n_models}")
+        ui.tab("servers", f"Servers · {n_servers}")
+    with ui.tab_panels(tabs, value=tab).props("keep-alive").classes("w-full bg-transparent"):
+        with ui.tab_panel("models").classes("p-0 gap-4"):
+            _models()
+        with ui.tab_panel("servers").classes("p-0 gap-4"):
+            _servers()
 
-    with ui.card().classes("w-full"):
+
+def _models():
+    open_start = start_dialog()
+
+    with ui.card().classes("w-full").props("flat bordered"):
         with ui.row().classes("items-end gap-4 w-full"):
             name = ui.input("name").classes("w-48").mark("model-name")
             path = ui.input("GGUF path").classes("flex-grow").mark("model-path")
@@ -69,14 +97,22 @@ def models_page():
     def listing():
         with app.store() as s:
             models = s.models()
+            used = Counter(p["model"] for p in s.profiles())
         for m in models:
-            with ui.card().classes("w-full"):
+            with ui.card().classes("w-full").props("flat bordered"):
                 with ui.row().classes("items-center gap-4 w-full"):
                     ui.label(m["name"]).classes("font-bold w-56")
                     size = f"{m['size_bytes'] / 2**30:.2f} GiB" if m["size_bytes"] else "file missing"
                     ui.label(f"{m['quant'] or '-'} · ctx {m['ctx'] or '-'} · {size}")
                     ui.label(f"sha256 {m['sha256'][:12]}…" if m["sha256"] else "not hashed").classes("text-sm")
+                    n = used[m["name"]]
+                    ui.link(f"{n} profile{'' if n == 1 else 's'}", "/profiles").classes("text-sm")
                     ui.space()
+                    ui.button("Start", icon="play_arrow", on_click=lambda m=m: open_start(m["name"])).props(
+                        "dense unelevated no-caps").mark(f"{m['name']}-start")
+                    ui.button("Test", icon="science",
+                              on_click=lambda m=m: ui.navigate.to(f"/queue?model={quote(m['name'])}")).props(
+                        "dense flat no-caps").tooltip("Queue a benchmark of this model").mark(f"{m['name']}-test")
                     ui.button("Edit", on_click=lambda m=m: edit(m)).props("flat dense")
                     ui.button("Hash", on_click=lambda m=m: hash_(m)).props("flat dense")
                     ui.button("Remove", on_click=lambda m=m: remove(m)).props("flat dense color=negative")
@@ -149,15 +185,31 @@ KINDS = ["llamacpp", "bmoe-server", "bmoe-cli", "ollama", "lmstudio", "lemonade"
 
 
 def servers_page():
+    """Servers, or in one-page mode Models & servers with the Servers tab open."""
+    if models_layout() == "one":
+        models_page("servers")
+        return
     ui.label("Servers").classes("text-xl")
+    ui.label(SERVERS_ABOUT).classes("text-sm text-gray-500")
+    _servers()
 
+
+def _servers():
     @ui.refreshable
     def others():
         running = _other_servers()
-        if running:
-            ui.label("Model servers running that this app didn't start (it never touches them; a start is refused "
-                     "while they run): " + ", ".join(f"{n} (pid {pid})" for n, pid in running)).classes(
-                "text-warning")
+        if not running:
+            return
+        ui.label("Model servers this app didn't start: it never touches them, and a start is refused while they "
+                 "run.").classes("text-warning text-sm")
+        for n, pid in running:
+            with ui.card().classes("w-full py-2").props("flat bordered").mark("foreign-server"):
+                with ui.row().classes("items-center gap-3 w-full"):
+                    ui.icon("lock", size="16px")
+                    ui.label(n).classes("font-bold")
+                    ui.label(f"pid {pid}").classes("text-sm text-gray-500")
+                    ui.space()
+                    ui.badge("not modelbench's · hands off").props("outline")
     others()
     refusal = ui.label("").classes("text-negative")
 
@@ -167,7 +219,7 @@ def servers_page():
             servers, models = s.servers(), [m["name"] for m in s.models()]
             saved = s.profiles()
         for srv in servers:
-            with ui.card().classes("w-full"):
+            with ui.card().classes("w-full").props("flat bordered"):
                 with ui.row().classes("items-center gap-4 w-full"):
                     ui.label(srv["name"]).classes("font-bold w-40")
                     ui.label(f"{srv['kind']} · " + (f"{srv['host']}:{srv['port']}" if srv["port"] else "runner"))
@@ -175,7 +227,11 @@ def servers_page():
                     ui.button("Edit", on_click=lambda srv=srv: edit(srv)).props("flat dense")
                     ui.button("Remove", on_click=lambda srv=srv: remove(srv)).props("flat dense color=negative")
                 ui.label(srv["exe"]).classes("text-xs text-gray-500")
-                ui.label(views.flags_text(srv["flags"]) or "(no flags)").classes("text-xs font-mono")
+                with ui.row().classes("gap-1 items-center"):
+                    for group in views.flag_groups(srv["flags"]):
+                        ui.badge(group).props("outline").classes("font-mono")
+                    if not srv["flags"]:
+                        ui.label("(no flags of its own)").classes("text-xs text-gray-500")
                 if srv["kind"] not in ADAPTERS:
                     continue
                 session = SESSIONS.by_server.get(srv["name"])

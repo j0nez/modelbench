@@ -98,6 +98,7 @@ async def test_quick_start_with_a_profile_starts_its_server(startable, no_other_
     session = ui.SESSIONS.by_server["fake2"]
     assert session.profile == "moe-fast" and session.launch.ctx == 8192
     assert session.launch.flags[-3:] == ["--flash-attn", "on", "--no-warmup"]
+    assert [r["id"] for r in startable[0].runs(profile="moe-fast")] == [session.run_id]  # on the profile's page
 
 
 async def test_quick_start_is_refused_while_another_model_server_runs(startable, monkeypatch):

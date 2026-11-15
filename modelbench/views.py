@@ -106,6 +106,19 @@ def flags_text(flags):
     return subprocess.list2cmdline(flags)
 
 
+def flag_groups(flags):
+    """Flags as one text per option with its values ("-ngl 99", "--no-mmap"), for chips; a negative number is a
+    value, not an option."""
+    groups = []
+    for flag in flags:
+        option = flag.startswith("-") and not flag.lstrip("-").replace(".", "", 1).isdigit()
+        if option or not groups:
+            groups.append([flag])
+        else:
+            groups[-1].append(flag)
+    return [flags_text(group) for group in groups]
+
+
 def parse_flags(text):
     """The flags in an edited line: split on spaces outside double quotes, backslashes kept (Windows paths)."""
     return [part[1:-1] if len(part) > 1 and part[0] == part[-1] == '"' else part
