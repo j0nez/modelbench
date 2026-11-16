@@ -153,3 +153,26 @@ max_tokens = 2048
 # off: no reasoning before the answer; on needs a far larger max_tokens
 thinking = "off"
 sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
+
+[suites.edit]
+kind = "quality"
+notes = """Can the model fix code with tools and tests? An Exercism Python exercise per sample: the model reads the \
+instructions and a stub, changes the file with tools, runs the tests, sees the failures and tries once more. pass@1 \
+and pass@2 as Aider's edit leaderboard (133 exercises). Needs `modelbench fetch-data` once. Thinking off; the run gets \
+the context max_steps replies need."""
+# Edit-and-test (agentic ticket 02): Aider's prompt, path-jailed tools on the exercise's own folder, pytest in the
+# sandbox on pristine test files. Published anchors on the 133 (whole-file edits, not targets): Qwen2.5-Coder-7B 57.9 %,
+# 14B 69.2 %, Llama-3.1-8B 37.6 %. Not comparable with the 225-exercise polyglot numbers.
+tests = ["exercism.python"]
+# exercises, spread evenly over the 133 by name (133+ runs all)
+limit = 133
+# whole: the model rewrites the file (write_file); search-replace: edit_file, write_file only for new files
+edit_format = "whole"
+# test runs: pass@1 is the first, pass@2 the second after the failing output
+attempts = 2
+# model turns per exercise; the run's ctx is raised to the longest exercise + max_tokens x max_steps
+max_steps = 12
+max_tokens = 1024
+sample_time_limit_s = 900
+thinking = "off"
+sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }

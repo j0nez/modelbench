@@ -121,7 +121,10 @@ def _speed_suite_card(suite, notes):
 QUALITY_NUMBERS = {"limit": "samples per test (tool use, instructions)", "max_tokens": "tokens per reply",
                    "max_steps": "agent: model turns",
                    "max_errors": "agent: failed tool calls", "sample_time_limit_s": "agent: seconds per sample",
-                   "per_cell": "recall: samples per length and depth", "recall_seed": "recall: seed"}
+                   "per_cell": "recall: samples per length and depth", "recall_seed": "recall: seed",
+                   "attempts": "edit: test runs (pass@1, pass@2)"}
+# edit tests: how the model changes a file
+EDIT_FORMATS = {"whole": "whole file (write_file)", "search-replace": "search/replace (edit_file)"}
 # recall: lists edited as comma-separated text -> (label, parse one item)
 QUALITY_LISTS = {"lengths": ("recall: prompt sizes (tokens)", int),
                  "depths": ("recall: depths (0 start - 1 end)", float)}
@@ -138,6 +141,8 @@ def _quality_suite_card(suite, notes):
         logprobs = ui.checkbox("logprobs (entropy)", value=cfg.get("logprobs", False))
         thinking = ui.select(THINKING, label="thinking", value=cfg.get("thinking", "on")).classes("w-56").mark(
             f"{name}-thinking")
+        edit_format = ui.select(EDIT_FORMATS, label="edit: edit format", value=cfg.get(
+            "edit_format", quality_suite.DEFAULTS["edit_format"])).classes("w-56").mark(f"{name}-edit_format")
     with ui.row().classes("items-end gap-4"):
         lists = {key: ui.input(label, value=", ".join(f"{v:g}" for v in cfg.get(key, quality_suite.DEFAULTS[key])))
                  .classes("w-64").mark(f"{name}-{key}") for key, (label, _) in QUALITY_LISTS.items()}
@@ -149,6 +154,7 @@ def _quality_suite_card(suite, notes):
     def save():
         try:
             new = {**cfg, "tests": list(tests.value or []), "logprobs": logprobs.value, "thinking": thinking.value,
+                   "edit_format": edit_format.value,
                    **{k: int(w.value) for k, w in numbers.items()}, "sampler": _sampler_values(knobs),
                    **{k: [QUALITY_LISTS[k][1](x) for x in w.value.split(",") if x.strip()] for k, w in lists.items()}}
         except ValueError as exc:

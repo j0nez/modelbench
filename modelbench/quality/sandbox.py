@@ -149,6 +149,7 @@ def run_python(files, main, time_limit_s, memory_mib=MEMORY_MIB):
     work.mkdir(parents=True)
     try:
         for name, text in files.items():
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
             (work / name).write_text(text, encoding="utf-8", newline="\n")
         job = _Job(memory_mib, cpu_s=time_limit_s)
         try:

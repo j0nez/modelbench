@@ -3,7 +3,7 @@
     python fake_server.py --mode llamacpp|bmoe|ollama|lmstudio|lemonade|lms|llama-bench [--load-seconds S]
                           [--die-while-loading] [--log FILE] [--ttft-ms MS] [--itl-ms MS] [--cache-n N]
                           [--reasoning N] [--empty-answer] [--models A,B] [--preloaded A] [--server-log FILE]
-                          [--tool-request] [--record FILE] <server args>
+                          [--tool-request] [--record FILE] [--script FILE] <server args>
 
 It takes the real servers' arguments (--port, --host; the rest are ignored) and prints FILE's lines to stderr while
 "loading", then serves: llama.cpp's /health (503, then 200), /props and /tokenize (one token per word), or bmoe's
@@ -14,6 +14,9 @@ the words of the messages. A whole answer to a request with `tools` calls the fi
 JSON string, as llama.cpp sends them), and answers in text once the last message is a tool result; without tools it
 answers a RULER needle's number when the last message holds one, else "ok". --version prints a version line and exits.
 --record appends JSON lines to FILE: {"argv": [...]} at the start, then {"path": ..., "body": ...} per POST.
+--script FILE plays a scripted agent: FILE is JSON {marker: [reply, ...]}; a whole answer to a conversation whose
+first user message holds `marker` is the reply at the index of the assistant messages so far, either
+{"calls": [[name, arguments], ...]} or {"content": text} ("done" past the end).
 
 The servers that serve many models know --models (comma-separated; --preloaded is loaded from the start) and load one
 in --load-seconds:
@@ -42,6 +45,25 @@ MODES = ["llamacpp", "bmoe", "ollama", "lmstudio", "lemonade", "lms", "llama-ben
 def log(text):
     sys.stderr.write(text + "\n")
     sys.stderr.flush()
+
+
+def scripted_reply(script_file, messages):
+    """(message, finish_reason) of the --script reply for this conversation, or None when no script covers it."""
+    if not script_file:
+        return None
+    with open(script_file, encoding="utf-8") as f:
+        script = json.load(f)
+    first = next((m.get("content") or "" for m in messages if m["role"] == "user"), "")
+    replies = next((v for k, v in script.items() if k in first), None)
+    if replies is None:
+        return None
+    turn = sum(1 for m in messages if m["role"] == "assistant")
+    reply = replies[turn] if turn < len(replies) else {"content": "done"}
+    if "calls" not in reply:
+        return {"role": "assistant", "content": reply["content"]}, "stop"
+    return {"role": "assistant", "content": None, "tool_calls": [
+        {"id": f"call_{turn}_{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+        for i, (name, arguments) in enumerate(reply["calls"])]}, "tool_calls"
 
 
 def words_of(messages):
@@ -122,6 +144,7 @@ def main():
     parser.add_argument("--server-log")
     parser.add_argument("--tool-request", action="store_true")
     parser.add_argument("--record")
+    parser.add_argument("--script")
     if "--mode" in sys.argv and sys.argv[sys.argv.index("--mode") + 1] == "llama-bench":
         return llama_bench(sys.argv[1:])
     args, rest = parser.parse_known_args()
@@ -241,7 +264,10 @@ def main():
                                       "def third(x):\n    return 0.0\n```")
             finish = "stop"
             words = words_of(body["messages"])
-            if body.get("tools") and body["messages"][-1]["role"] != "tool":
+            scripted = scripted_reply(args.script, body["messages"])
+            if scripted is not None:
+                message, finish = scripted
+            elif body.get("tools") and body["messages"][-1]["role"] != "tool":
                 name = body["tools"][0]["function"]["name"]
                 if args.tool_request:
                     message["content"] = (f'[TOOL_REQUEST]{{"name": "{name}", "arguments": {{"x": }}'

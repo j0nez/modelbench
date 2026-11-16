@@ -90,14 +90,16 @@ def result_row(run):
 
 def quality_rows(run):
     """The results-table rows of a quality run, one per test: the test, its model and server with their provenance,
-    and its score with the pass rate's 95 % interval (over problems), a code test's base-only score, loop rates and
+    and its score with the pass rate's 95 % interval (over problems), a code test's base-only score, an edit test's
+    pass@1, pass@2 and tool-call errors per sample, loop rates and
     how its samples ended."""
     base = result_row(run)
     keep = ("id", "started", "status", "model", "quant", "sha256", "server", "build", "backend", "ctx", "launch",
             "flags", "machine")
     return [{**{k: base[k] for k in keep}, "test": t["test"], "n": t["n"], "score": t["score"], "passed": t["passed"],
              "interval": "{:.0%} to {:.0%}".format(*t["interval"]) if t.get("interval") else None,
-             "base": t.get("base"), "errors": t["errors"], "loop_rate": t["loop_rate"],
+             "base": t.get("base"), "pass_1": t.get("pass_1"), "pass_2": t.get("pass_2"),
+             "tool_errors": t.get("tool_errors"), "errors": t["errors"], "loop_rate": t["loop_rate"],
              "text_loop_rate": t["text_loop_rate"],
              "turns": t["turns"], "ends": ", ".join(f"{k} {v}" for k, v in t["terminations"].items()),
              "output_tokens": t["output_tokens"], "time_s": _round(t["time_s"], 2)}

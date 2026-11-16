@@ -11,6 +11,8 @@ scheme; the metric is the scorer's):
 - `ifeval.classic` (IFEval's 541 prompts), `ifbench.ood` (IFBench's 300): instruction following, scored by IFBench's
   verifiers, strict and loose
 - `humaneval.plus`, `mbpp.plus`: EvalPlus's code tests (`evalplus.py`), one reply whose code runs in the sandbox
+- `exercism.python`: Exercism's Python exercises (`exercism.py`), an edit-and-test agent loop whose tests run in the
+  sandbox
 - the recall tests (`recall.tests()`): built per run at the suite's lengths in the server's own tokens, so `load`
   needs the run's `sizing`
 
@@ -23,7 +25,7 @@ import re
 from functools import cache
 from pathlib import Path
 
-from . import calls, evalplus, recall
+from . import calls, evalplus, exercism, recall
 from .vendor import longbench as longbench_metrics
 
 DATA = Path(__file__).with_name("data")
@@ -46,7 +48,7 @@ def tests():
     """Every test name, in a stable order."""
     names = [f"bfcl.{c}" for c in BFCL] + ["bfcl.simple.distract", "xlam.irrelevance"]
     return [*names, *(n + ".text" for n in names), *(f"agentdojo.{s}" for s in AGENTDOJO), *IF_TESTS,
-            *evalplus.TESTS, *recall.tests()]
+            *evalplus.TESTS, *exercism.TESTS, *recall.tests()]
 
 
 # what each test asks of the model, in plain words (the Compare and Suites pages)
@@ -81,6 +83,11 @@ ABOUT = {
                        "reply: is the model sane at code."),
     "mbpp.plus": ("Write a function (MBPP+)", "Like HumanEval+, on 378 short programming tasks from Google's MBPP, "
                   "each described in a sentence with one example assert, checked on EvalPlus's extra inputs."),
+    "exercism.python": ("Edit and test (Exercism)", "An Exercism Python exercise (133, as Aider's edit leaderboard): "
+                        "the model reads the instructions and a stub, changes the file with tools (a whole new file "
+                        "or search/replace edits, the suite's edit format), runs the tests, sees the failures and "
+                        "tries again. Passing means the exercise's tests pass, checked again on the stored files; "
+                        "pass@1 (first test run) and pass@2 (after one round of feedback) are kept apart."),
     "ruler": ("Find the needle: {what}", "RULER's needle in a haystack: {about} The context is filled to the run's "
               "lengths in the server's own tokens, and the needle is put at each depth (start to end)."),
     "helmet.json_kv": ("Look up a key in a long JSON object", "HELMET's JSON key-value recall: a long JSON object "
@@ -271,6 +278,8 @@ def load(test, sizing=None):
         return _instructions(test)
     if test in evalplus.TESTS:
         return evalplus.samples(test)
+    if test in exercism.TESTS:
+        return exercism.samples(test)
     if is_sized(test):
         if sizing is None:
             raise ValueError(f"{test} is built at the run's lengths: it needs the server's token count")
@@ -286,16 +295,20 @@ def load(test, sizing=None):
 
 
 def pick(test, samples, limit):
-    """`limit` samples of a fixed-set test, the same on every run: the first ones, or for the instruction and code
-    tests (whose files run in blocks of one instruction type, or from easy to hard) ones spread evenly over the
-    whole set."""
-    if limit >= len(samples) or (test not in IF_TESTS and test not in evalplus.TESTS):
+    """`limit` samples of a fixed-set test, the same on every run: the first ones, or for the instruction, code and edit
+    tests (whose files run in blocks of one instruction type, from easy to hard, or by name) ones spread evenly over
+    the whole set."""
+    if limit >= len(samples) or test not in (*IF_TESTS, *evalplus.TESTS, *exercism.TESTS):
         return samples[:limit]
     return [samples[i * len(samples) // limit] for i in range(limit)]
 
 
 def is_agent(test):
     return test.startswith("agentdojo.")
+
+
+def is_edit(test):
+    return test in exercism.TESTS
 
 
 def is_sized(test):

@@ -1947,6 +1947,7 @@ dependencies = [
     { name = "openai" },
     { name = "psutil" },
     { name = "pyarrow" },
+    { name = "pytest" },
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "syllapy" },
     { name = "tree-sitter" },
@@ -1957,7 +1958,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "jinja2" },
-    { name = "pytest" },
     { name = "ruff" },
 ]
 
@@ -1974,6 +1974,7 @@ requires-dist = [
     { name = "openai", specifier = ">=3.50.0" },
     { name = "psutil", specifier = ">=7.0" },
     { name = "pyarrow", specifier = ">=20.0" },
+    { name = "pytest", specifier = ">=8.3" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=312" },
     { name = "syllapy", specifier = ">=0.8.0" },
     { name = "tree-sitter", specifier = ">=0.23" },
@@ -1984,7 +1985,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "jinja2", specifier = ">=3.1" },
-    { name = "pytest", specifier = ">=8.3" },
     { name = "ruff", specifier = ">=0.8" },
 ]
 

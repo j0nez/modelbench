@@ -10,6 +10,12 @@ without a call (`done`) or a ceiling ends it: `max_steps` (model turns, langgrap
 timeout instead), `max_tokens` (a reply cut at its token limit), `error` (the request failed). Reasoning (a reasoning
 field or `<think>` written inline) is kept apart from the answer. An answer holding LM Studio's `[TOOL_REQUEST]`
 fallback is a malformed call (`parse_error`), not a plain answer.
+
+The edit loop (exercism.py): the same ask-and-run turns on an exercise's work directory, ended by `passed` (a test run
+passed), `failed` (the attempts are used up), `gave-up` (end_session, or an answer without a call), `max-steps`,
+`context-full` (the server says the prompt no longer fits, or the reply stopped at the context), `cut-reply` (a reply
+cut at max_tokens), `looping` (loops.LoopDetector flags the calls), `timeout` or `error`. Files the tests haven't seen
+when it ends get one more test run by the harness while attempts remain.
 """
 
 import time
@@ -30,9 +36,10 @@ from inspect_ai.tool import ToolInfo, ToolParams
 
 from ..chat import split_inline_reasoning, tool_request_in
 from ..runs import Stopped
-from . import calls, datasets, evalplus, scoring
+from . import calls, datasets, evalplus, exercism, scoring
+from .loops import LoopDetector
 
-DEFAULTS = {"max_steps": 25, "max_errors": 10, "sample_time_limit_s": 900}
+DEFAULTS = {"max_steps": 25, "max_errors": 10, "sample_time_limit_s": 900, "edit_format": "whole", "attempts": 2}
 ROLES = {"system": ChatMessageSystem, "user": ChatMessageUser, "assistant": ChatMessageAssistant}
 
 
@@ -169,6 +176,81 @@ def agent_loop(settings, stop=None, progress=None):
     return solve
 
 
+def _edit_turn(output, ws, detector, settings, steps, state):
+    """Run one reply's calls on the workspace: the termination they bring, or None to go on."""
+    message = output.message
+    if output.stop_reason == "model_length":
+        return "context-full"
+    if output.stop_reason == "max_tokens":
+        return "cut-reply"
+    if not message.tool_calls:
+        return "gave-up"
+    end = None
+    for c in message.tool_calls:
+        if end:  # the session ended earlier in this reply: its later calls don't run
+            text, error = "Error: the session has ended", "after the end"
+        elif c.parse_error:
+            text, error = f"Error: the arguments don't parse: {c.parse_error}", c.parse_error
+        else:
+            text, error = ws.call(c.function, c.arguments)
+        steps.append({"name": c.function, "arguments": None if c.parse_error else c.arguments, "result": text,
+                      "error": error})
+        state.messages.append(ChatMessageTool(content=text, tool_call_id=c.id, function=c.function))
+        detector.add(c.function, c.arguments, text)
+        if end or error:
+            continue
+        if c.function == "run_tests" and ws.attempts[-1]["passed"]:
+            end = "passed"
+        elif c.function == "run_tests" and len(ws.attempts) >= settings["attempts"]:
+            end = "failed"
+        elif c.function == "end_session":
+            end = "gave-up"
+    return end or ("looping" if detector.report()["looped"] else None)
+
+
+@solver
+def edit_loop(settings, stop=None, progress=None):
+    async def solve(state, generate):
+        _report(progress, state, False)
+        exercise = exercism.exercises()[state.metadata["target"]["exercise"]]
+        tools = tool_infos(exercism.tools(settings["edit_format"]))
+        steps, reasoning, answer, finish, error, termination, turns = [], [], "", None, None, None, 0
+        detector, started = LoopDetector(), time.monotonic()
+        with exercism.Workspace(exercise, settings["edit_format"]) as ws:
+            while termination is None:
+                _raise_if_stopped(stop)
+                if turns >= settings["max_steps"]:
+                    termination = "max-steps"
+                    break
+                if time.monotonic() - started > settings["sample_time_limit_s"]:
+                    termination = "timeout"
+                    break
+                try:
+                    output = await get_model().generate(state.messages, tools=tools)
+                except Exception as exc:
+                    _raise_if_stopped(stop)
+                    error = f"{type(exc).__name__}: {exc}"
+                    termination = "context-full" if exercism.context_full(exc) else "error"
+                    break
+                turns += 1
+                state.messages.append(output.message)
+                think, answer = _reply(output.message)
+                reasoning += [think] if think else []
+                finish = output.stop_reason
+                termination = _edit_turn(output, ws, detector, settings, steps, state)
+            if termination != "error" and len(ws.attempts) < settings["attempts"] and ws.untested():
+                ws.run_tests(by="harness")
+            state.store.set("prediction", {
+                "steps": steps, "answer": answer, "reasoning": "\n\n".join(reasoning), "finish_reason": finish,
+                "error": error if termination == "error" else None, "end_error": error, "termination": termination,
+                "turns": turns, "attempts": ws.attempts, "files": ws.files(), "edit_errors": ws.edit_errors,
+                "edit_format": settings["edit_format"]})
+        _report(progress, state, True)
+        return state
+
+    return solve
+
+
 @scorer(metrics=[mean(), stderr()])
 def prediction_scorer():
     async def score(state, target):
@@ -192,6 +274,7 @@ def build(test, samples, settings, stop=None, progress=None):
                                     metadata={"test": test, "target": s["target"], "tools": s["tools"]})
                              for s in samples], name=test)
     solve = (agent_loop(settings, stop, progress) if datasets.is_agent(test) else
+             edit_loop(settings, stop, progress) if datasets.is_edit(test) else
              one_reply(test.endswith(".text"), stop, progress))
     return Task(dataset=dataset, solver=solve, scorer=prediction_scorer(), name=test)
 

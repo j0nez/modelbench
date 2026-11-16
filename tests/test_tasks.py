@@ -6,7 +6,7 @@ import pytest
 from inspect_ai import eval as inspect_eval
 from inspect_ai.model import ModelOutput, get_model
 
-from modelbench.quality import datasets, evalplus, tasks
+from modelbench.quality import datasets, evalplus, exercism, tasks
 
 MOCK = "mockllm/model"
 
@@ -94,11 +94,16 @@ def test_a_stop_request_ends_the_sample(tmp_path):
 
 
 @pytest.mark.parametrize("test", [t for t in datasets.tests() if not datasets.is_agent(t) and not datasets.is_sized(t)
-                                  and t not in evalplus.TESTS]  # code tests: fetched data, no tools
+                                  and t not in evalplus.TESTS and not datasets.is_edit(t)]  # fetched data
                          + ["agentdojo.travel", "agentdojo.workspace"])
 def test_every_tool_schema_converts_for_inspect(test):
     for s in datasets.load(test)[:50]:
         tasks.tool_infos(s["tools"])
+
+
+@pytest.mark.parametrize("edit_format", exercism.EDIT_FORMATS)
+def test_the_edit_tools_convert_for_inspect(edit_format):
+    assert len(tasks.tool_infos(exercism.tools(edit_format))) == (4 if edit_format == "whole" else 5)
 
 
 def test_agentdojo_schemas_have_their_refs_inlined():

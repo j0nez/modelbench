@@ -7,7 +7,8 @@ termination, turns} for an agent loop, each step {name, arguments, result, error
 fresh copy of the suite's environment, then the task's own utility check), `ifeval` (IFBench's verifiers, loose with
 strict beside it), `contains` (RULER's string_match_all), `babilong`, `longbench` (its metric, 0..1) or `mrcr` (its
 difflib grader, 0..1) or `evalplus` (the code EvalPlus's sanitiser cut out of the reply, run against the problem's
-inputs in the sandbox: evalplus.py). A graded score passes at PASS_AT or more. Every check reads the answer, never
+inputs in the sandbox: evalplus.py) or `exercism` (each attempt's stored files tested again in the sandbox:
+exercism.py). A graded score passes at PASS_AT or more. Every check reads the answer, never
 the reasoning.
 """
 
@@ -149,6 +150,11 @@ def _evalplus(target, output):
     return evalplus.check(target, output["code"])
 
 
+def _exercism(target, output):
+    from . import exercism
+    return exercism.check(target, output)
+
+
 def _binary(check):
     def run(target, output):
         passed, why = check(target, output)
@@ -157,7 +163,8 @@ def _binary(check):
 
 
 CHECKS = {"ast": _binary(_ast), "no_call": _binary(_no_call), "agentdojo": _binary(_agentdojo), "ifeval": _ifeval,
-          "contains": _contains, "babilong": _babilong, "longbench": _longbench, "mrcr": _mrcr, "evalplus": _evalplus}
+          "contains": _contains, "babilong": _babilong, "longbench": _longbench, "mrcr": _mrcr, "evalplus": _evalplus,
+          "exercism": _exercism}
 
 
 def metrics(output):

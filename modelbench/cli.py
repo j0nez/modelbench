@@ -511,10 +511,11 @@ def parser():
     c = command("rescore", cmd_rescore, "score a quality run's stored predictions again with the current scorer "
                                         "(no server, no model)")
     c.add_argument("run", type=int)
-    c = command("fetch-data", cmd_fetch_data, "download the recall and code tests' fixed data once (LongBench v1, "
-                                              "openai/mrcr, HumanEval+ and MBPP+; about 1.5 GB read, a few MB kept) "
+    c = command("fetch-data", cmd_fetch_data, "download the recall, code and edit tests' fixed data once (LongBench "
+                                              "v1, openai/mrcr, HumanEval+ and MBPP+, Exercism's Python exercises; "
+                                              "about 1.5 GB read, a few MB kept) "
                                               "into MODELBENCH_HOME/datasets")
-    c.add_argument("--only", help="longbench, mrcr, evalplus, comma-separated (default all)")
+    c.add_argument("--only", help="longbench, mrcr, evalplus, exercism, comma-separated (default all)")
     c = command("reconstruct", cmd_reconstruct, "rebuild the exact prompt one recall sample sent, from its stored "
                                                 "seed and size (or its fetched row), checked against its hash")
     c.add_argument("run", type=int)

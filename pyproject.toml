@@ -45,6 +45,9 @@ dependencies = [
     # model's reply with them to cut out the function under test and what it needs, as EvalPlus scores its leaderboard
     "tree-sitter>=0.23",
     "tree-sitter-python>=0.23",
+    # pytest: runs an edit exercise's tests in the sandbox (agentic ticket 02, Aider's fixed test command); also this
+    # repo's own test runner
+    "pytest>=8.3",
 ]
 
 [project.scripts]
@@ -52,8 +55,6 @@ modelbench = "modelbench.cli:main"
 
 [dependency-groups]
 dev = [
-    # pytest: the test runner
-    "pytest>=8.3",
     # ruff: the linter
     "ruff>=0.8",
     # jinja2 (already installed through inspect-ai and nicegui): renders a server's wrapped chat template in tests, as

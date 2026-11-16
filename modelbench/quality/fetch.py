@@ -8,6 +8,8 @@ at pinned revisions (too big for the repo).
   count. A parquet file is streamed a megabyte at a time, never held whole in memory.
 - EvalPlus (Apache-2.0): HumanEval+ and MBPP+ release files (`evalplus.RELEASES`: version and sha256 checked),
   unpacked unchanged into evalplus/<dataset>.jsonl (about 3 MB in all).
+- exercism/python (MIT): GitHub's zip of commit `exercism.RELEASE` (2 MB, sha256 checked), its
+  `exercises/practice/` unpacked unchanged into exercism/python/<slug>/ (133 exercises); the zip is deleted afterwards.
 
 Each step takes a `source` so tests feed local files instead of the network.
 """
@@ -23,6 +25,7 @@ from pathlib import Path
 import httpx
 
 from . import evalplus as code_tests  # the module; `evalplus` below is this file's fetch step
+from . import exercism as edit_tests
 from . import recall
 
 LONGBENCH_URL = ("https://huggingface.co/datasets/zai-org/LongBench/resolve/5e628be450b7e67fb7ae6e201bd6d8f7056f7672/"
@@ -180,11 +183,43 @@ def evalplus(dest, source=None, log=print):
     return counts
 
 
-SETS = ("longbench", "mrcr", "evalplus")
+def exercism(dest, source=None, log=print):
+    """exercism/python's practice exercises at the pinned commit into dest/exercism/python/<slug>/; their count."""
+    folder = Path(dest) / "exercism"
+    folder.mkdir(parents=True, exist_ok=True)
+    zip_path = Path(source) if source else folder / "python.zip"
+    if source is None:
+        log(f"downloading exercism/python {edit_tests.RELEASE[:12]} into {folder}")
+        download(edit_tests.URL, zip_path, edit_tests.SHA256, log)
+    else:
+        found = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+        if found != edit_tests.SHA256:
+            raise ValueError(f"{zip_path} has sha256 {found}, not the pinned {edit_tests.SHA256}")
+    prefix = f"python-{edit_tests.RELEASE}/exercises/practice/"
+    part = folder / "python.part"
+    shutil.rmtree(part, ignore_errors=True)
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            name = info.filename.removeprefix(prefix)
+            if info.is_dir() or name == info.filename:
+                continue
+            target = part.joinpath(*name.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(z.read(info))
+    shutil.rmtree(folder / "python", ignore_errors=True)
+    part.replace(folder / "python")
+    if source is None:
+        zip_path.unlink()
+    count = sum(1 for d in (folder / "python").iterdir() if (d / ".meta" / "config.json").exists())
+    log(f"  exercism.python: {count} exercises")
+    return {"python": count}
+
+
+SETS = ("longbench", "mrcr", "evalplus", "exercism")
 
 
 def fetch(which=SETS, dest=None, log=print):
     """Fetch the chosen sets into <MODELBENCH_HOME>/datasets (or `dest`); {set: {test: rows}}."""
     dest = Path(dest) if dest else recall.datasets_dir()
-    steps = {"longbench": longbench, "mrcr": mrcr, "evalplus": evalplus}
+    steps = {"longbench": longbench, "mrcr": mrcr, "evalplus": evalplus, "exercism": exercism}
     return {name: steps[name](dest, log=log) for name in which}

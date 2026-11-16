@@ -35,7 +35,7 @@ from .. import request, runs, telemetry
 from ..runs import RunError, Stopped
 from ..speed import CTX_MARGIN, TokenCounter
 from ..store import Store
-from . import datasets, recall, scoring, tasks
+from . import datasets, exercism, recall, scoring, tasks
 
 DEFAULTS = {"limit": 25, "max_tokens": 2048, "logprobs": False, "lengths": list(recall.LENGTHS),
             "depths": list(recall.DEPTHS), "per_cell": 2, "recall_seed": 1234, "thinking": "on", **tasks.DEFAULTS}
@@ -56,9 +56,11 @@ def check_config(config):
     unknown = [t for t in tests if t not in datasets.tests()]
     if unknown:
         raise ValueError(f"tests: no test {', '.join(unknown)}; the tests are: {', '.join(datasets.tests())}")
-    for key in ("limit", "max_tokens", "max_steps", "max_errors", "sample_time_limit_s", "per_cell"):
+    for key in ("limit", "max_tokens", "max_steps", "max_errors", "sample_time_limit_s", "per_cell", "attempts"):
         if key in config and not _whole(config[key]):
             raise ValueError(f"{key}: a whole number, 1 or more")
+    if config.get("edit_format", "whole") not in exercism.EDIT_FORMATS:
+        raise ValueError(f"edit_format: {' or '.join(exercism.EDIT_FORMATS)}")
     if config.get("thinking", "on") not in THINKING:
         raise ValueError("thinking: on (the model's default) or off")
     if "recall_seed" in config and not _whole(config["recall_seed"], 0):
@@ -120,12 +122,18 @@ def fitting_lengths(lengths, max_tokens, ctx):
 
 
 def needs_ctx(config):
-    """The context the longest recall prompt needs with the reply beside it: (tokens, that prompt's length), or None
-    when no test is sized to a length (the fixed sets' prompts are short)."""
+    """The context the suite's longest prompt needs with its replies beside it: (tokens, that prompt's length), or None
+    when no test needs more than a short prompt. A recall test: its longest length and one reply. An edit test: the
+    longest exercise and a reply for each of `max_steps` turns (its prompt grows by every turn)."""
     cfg = {**DEFAULTS, **config}
-    if not any(datasets.is_sized(t) for t in cfg.get("tests") or []):
-        return None
-    return max(cfg["lengths"]) + cfg["max_tokens"] + CTX_MARGIN, max(cfg["lengths"])
+    tests = cfg.get("tests") or []
+    needs = []
+    if any(datasets.is_sized(t) for t in tests):
+        needs.append((max(cfg["lengths"]) + cfg["max_tokens"] + CTX_MARGIN, max(cfg["lengths"])))
+    if any(datasets.is_edit(t) for t in tests):
+        longest = exercism.LONGEST_EXERCISE_TOKENS
+        needs.append((longest + cfg["max_tokens"] * cfg["max_steps"] + CTX_MARGIN, longest))
+    return max(needs, default=None)
 
 
 def server_ctx(info, launch_ctx):
@@ -240,7 +248,7 @@ def summarize(predictions):
             "text_loop_rate": _mean(float(_looped(m, "answer") or _looped(m, "reasoning")) for m in metrics),
             "terminations": dict(terminations), "turns": _mean(m.get("turns") for m in metrics),
             "output_tokens": _mean((p["output_tokens"] for p in group), 0), "time_s": _mean(p["time_s"] for p in group),
-            **_strict(group), **_base(group), **_by_length(group),
+            **_strict(group), **_base(group), **_by_length(group), **_edits(group),
         })
     return {"tests": out, "score": _mean(p["value"] for p in ran), "n": len(ran), "not_run": sum(not_run.values()),
             **({"depth_grid": grid} if (grid := depth_grid(ran)) else {})}
@@ -260,6 +268,16 @@ def _base(group):
     values = [float(bool((p["metrics"] or {}).get("base"))) for p in group
               if (p["target"] or {}).get("kind") == "evalplus"]
     return {"base": _mean(values)} if values else {}
+
+
+def _edits(group):
+    """An edit test's pass@1 and pass@2 and its tool-call errors per sample, beside the score."""
+    metrics = [p["metrics"] or {} for p in group if (p["target"] or {}).get("kind") == "exercism"]
+    if not metrics:
+        return {}
+    return {"pass_1": _mean(float(m.get("pass_1", False)) for m in metrics),
+            "pass_2": _mean(float(m.get("pass_2", False)) for m in metrics),
+            "tool_errors": _mean(m.get("tool_errors", 0) for m in metrics)}
 
 
 def _strict(group):

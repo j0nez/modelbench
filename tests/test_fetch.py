@@ -69,3 +69,26 @@ def test_an_evalplus_file_with_another_checksum_is_refused(tmp_path):
     with pytest.raises(ValueError, match="sha256"):
         fetch.evalplus(tmp_path / "out", source=lambda d: bad, log=lambda _: None)
     assert not (tmp_path / "out" / "evalplus" / "humaneval.jsonl").exists()
+
+
+def test_exercism_unpacks_the_practice_exercises_of_the_pinned_commit(tmp_path, monkeypatch):
+    import hashlib
+
+    import pytest
+
+    from modelbench.quality import exercism
+    prefix = f"python-{exercism.RELEASE}/"
+    packed = tmp_path / "python.zip"
+    with zipfile.ZipFile(packed, "w") as z:
+        z.writestr(prefix + "README.md", "not an exercise")
+        for slug in ("two-fer", "leap"):
+            z.writestr(f"{prefix}exercises/practice/{slug}/.meta/config.json", "{}")
+            z.writestr(f"{prefix}exercises/practice/{slug}/{slug}.py", "pass\n")
+        z.writestr(f"{prefix}exercises/concept/x/.meta/config.json", "{}")
+    with pytest.raises(ValueError, match="sha256"):
+        fetch.exercism(tmp_path / "out", source=packed, log=lambda _: None)
+    monkeypatch.setattr(exercism, "SHA256", hashlib.sha256(packed.read_bytes()).hexdigest())
+    assert fetch.exercism(tmp_path / "out", source=packed, log=lambda _: None) == {"python": 2}
+    root = tmp_path / "out" / "exercism" / "python"
+    assert sorted(p.name for p in root.iterdir()) == ["leap", "two-fer"]
+    assert (root / "leap" / "leap.py").read_text(encoding="utf-8") == "pass\n"
