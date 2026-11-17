@@ -1,6 +1,6 @@
 """What the UI shows, shaped from store rows without the UI: a results-table row per run and per quality test, flags
-as one editable line, the machine's memory against the abort limits, a run's timings and progress, and the speed a
-server's log reports per request."""
+as one editable line, the machine's memory against the abort limits, a run's timings and progress, the speed a
+server's log reports per request, and a sessions run's summary, timeline and sessions."""
 
 import json
 import shlex
@@ -8,6 +8,8 @@ import subprocess
 import time
 
 from . import worker
+from .config import home
+from .quality import sessions as session_suite
 
 NEAR_POINTS = 5  # a reading this close under its limit shows as near
 
@@ -41,6 +43,13 @@ def ctx_note(run):
     """`ctx 25,856: raised from 24,576 for recall's 24k prompts` when queueing raised the run's ctx, or what a ctx
     given for the run is too small for (worker.enqueue); else None."""
     config = run.get("config") or {}
+    if "project" in config:  # a sessions run: nothing is skipped, its sessions end sooner (context-full)
+        if config.get("ctx_raised"):
+            return f"ctx {run['ctx']:,}: raised from {config['ctx_raised']['from']:,} to the context its suite asks for"
+        if config.get("ctx_short"):
+            return (f"ctx {run['ctx']:,}: given for the run, below the context its suite asks for (its sessions end "
+                    "sooner, context-full)")
+        return None
     if raised := config.get("ctx_raised"):
         return f"ctx {run['ctx']:,}: raised from {raised['from']:,} for {raised['for']}"
     if short := config.get("ctx_short"):
@@ -53,6 +62,10 @@ def ctx_need(suite):
     need = worker.needs_ctx(suite["kind"], suite["config"])
     if need is None:
         return "context: no need of its own (its prompts are short)"
+    if suite["kind"] == "sessions":
+        return (f"context: needs {need[0]:,} tokens: a session's conversation may grow to {need[1]:,} beside its "
+                f"reply; a run with less gets {worker.rounded_ctx(need[0]):,}, unless a ctx is given for it (its "
+                "sessions then end sooner, context-full)")
     return (f"context: needs {need[0]:,} tokens for its {worker.tokens_text(need[1])} prompts and the reply: a run "
             f"with less gets {worker.rounded_ctx(need[0]):,}, unless a ctx is given for it")
 
@@ -220,3 +233,101 @@ def request_speed(line):
             "prefill_tps")
         return f.get("tps"), prefill
     return None
+
+
+def queued_what(config):
+    """What a queued run does, in a few words: its tests, its project or its ladder."""
+    if config.get("tests"):
+        return f"{len(config['tests'])} tests, {config.get('limit')} samples each"
+    if config.get("project"):
+        cap = config.get("session_cap") or 0
+        return f"project {config['project']}, " + (f"at most {cap} sessions" if cap > 0 else
+                                                    "at most twice its tickets in sessions")
+    return f"ladder {config.get('ladder')}"
+
+
+# a sessions run (quality/sessions.py)
+
+def _ids(ids, none="-"):
+    return ", ".join(ids) if ids else none
+
+
+def _count(n):
+    return "-" if n is None else f"{n:,}"
+
+
+def _tickets(run, sessions):
+    """The run's ticket ids: the result's, else the hidden tests' of the last stored session (in plan order)."""
+    tickets = (run.get("result") or {}).get("tickets")
+    if tickets:
+        return list(tickets)
+    return list((sessions[-1]["checks"] or {}) if sessions else [])
+
+
+def session_summary(run, sessions):
+    """A sessions run's numbers (sessions.summarize's): the stored result once the run has its summary, else counted
+    from the sessions stored so far; with `cap` (the most sessions it gets), `workspace` (the folder's absolute path,
+    or None before it is set up) and `text`, the summary in one line."""
+    result, config = run.get("result") or {}, run.get("config") or {}
+    tickets = _tickets(run, sessions)
+    out = {**result} if "curve" in result else {**result, **session_suite.summarize(tickets, sessions,
+                                                                                    result.get("end"))}
+    cap = config.get("session_cap") or 0  # as sessions.session_cap: 0 is twice the tickets
+    cap = cap if cap > 0 else 2 * len(tickets) if tickets else (run.get("progress") or {}).get("total")
+    end = out.get("end") or ("running" if run.get("status") in ("queued", "running") else run.get("status"))
+    per = (f"{out['tokens_per_verified']:,} tokens and {out['seconds_per_verified']} s per verified ticket"
+           if out.get("tokens_per_verified") is not None else "no verified ticket")
+    text = (f"{end} after {out['sessions']}" + (f" of at most {cap}" if cap else "") + " sessions: "
+            f"{len(out['verified'])} of {len(tickets)} tickets verified · false claims "
+            f"{_ids(out['false_claims'], 'none')} · missed claims {_ids(out['missed_claims'], 'none')} · "
+            f"{out['regressions']} regression{'' if out['regressions'] == 1 else 's'} · {per}")
+    return {**out, "tickets": tickets, "cap": cap, "text": text,
+            "workspace": str(home() / result["workspace"]) if result.get("workspace") else None}
+
+
+SESSION_COLUMNS = (("seq", "Session"), ("end", "Ended by"), ("turns", "Turns / calls"), ("passing", "Tests passing"),
+                   ("new", "Newly passing"), ("regressed", "Regressed"), ("claimed", "Claimed"), ("flags", "Flags"),
+                   ("rediscovery", "Before the first change"), ("tokens", "Tokens in / out"), ("time", "Time"),
+                   ("commits", "Commits"), ("test_runs", "Test runs"))
+
+
+def session_rows(run, sessions):
+    """The timeline: a row per stored session (SESSION_COLUMNS), each with its tickets passing against the session
+    before (newly passing, regressed) and what it cost to find its way back in (tool calls and prompt tokens before
+    its first change to a project file; '-' when it changed none)."""
+    tickets = _tickets(run, sessions)
+    rows, before = [], []
+    for s in sessions:
+        verified = s["verified"] or []
+        rows.append({
+            "seq": s["seq"], "end": s["end_reason"], "turns": f"{s['turns']} / {s['steps']}",
+            "passing": f"{len(verified)} of {len(tickets)}", "new": _ids([t for t in verified if t not in before]),
+            "regressed": _ids(s["regressions"] or []), "claimed": _ids(s["claimed"] or []),
+            "flags": _ids(s["flags"] or []),
+            "rediscovery": "-" if s["rediscovery_steps"] is None else
+            f"{s['rediscovery_steps']} calls, {_count(s['rediscovery_tokens'])} tokens",
+            "tokens": f"{_count(s['input_tokens'])} / {_count(s['output_tokens'])}", "time": duration(s["time_s"]),
+            "commits": s["commits"], "test_runs": s["test_runs"]})
+        before = verified
+    return rows
+
+
+CALL_TEXT = 300  # characters of a call's arguments and result the session's call list shows
+
+
+def _short(text, limit=CALL_TEXT):
+    text = text if isinstance(text, str) else compact_json(text)
+    return text if len(text) <= limit else text[:limit] + " …"
+
+
+def session_detail(session):
+    """One session opened up: its diff, its tool calls (arguments and result cut short), the hidden tests that fail
+    after it with their output, its last answer and error."""
+    transcript = session["transcript"] or {}
+    return {"diff": session["diff"] or "", "bundle": session["bundle"],
+            "calls": [{"turn": c.get("turn"), "name": c.get("name"), "arguments": _short(c.get("arguments")),
+                       "result": _short(c.get("result") or ""), "error": c.get("error") or ""}
+                      for c in transcript.get("calls") or []],
+            "failing": [(t, c.get("output") or "") for t, c in (session["checks"] or {}).items()
+                        if not c.get("passed")],
+            "answer": transcript.get("answer") or "", "error": transcript.get("error")}

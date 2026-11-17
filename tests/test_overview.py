@@ -203,3 +203,18 @@ def test_the_charts_draw_score_against_speed_the_best_per_model_and_speed_by_pro
     assert bars["speed"]["values"] == [25.0, 50.0]
     by_ctx = {line["model"]: line for line in charts["by_ctx"]}
     assert by_ctx["35b"]["config"] == "fast" and by_ctx["35b"]["points"] == [[532, 26.0], [4116, 25.0]]
+
+
+def test_a_sessions_suites_score_counts_as_quality_and_its_lead_has_no_paired_test(store):
+    store.add_suite("project", "sessions", {"project": "todo"})
+    store.add_server("llama", "llamacpp", "D:/llama/llama-server.exe", port=8090)
+    for name, score in (("9b", 0.8), ("4b", 0.4)):
+        store.add_model(name, f"D:/models/{name}-Q4_K_M.gguf", ctx=8192)
+        store.new_run("suite", status="done", suite="project", model_id=store.model(name)["id"],
+                      server_id=store.server("llama")["id"], ctx=8192, config={"project": "todo", "profile": "fast"},
+                      result={"score": score, "curve": [score], "memory": {"gpu_used_mib": 6000.0}})
+    page = overview.view(overview.build(store))
+    assert page["components"] == ["quality", "needs"]
+    assert [(r["model"], r["quality"], r["balanced"]) for r in page["rows"]] == [("9b", 0.8, 90.0), ("4b", 0.4, 70.0)]
+    [best] = overview.best_for(store, page)
+    assert (best["top"]["model"], best["runner_up"]["model"], best["verdict"]) == ("9b", "4b", "no paired test")

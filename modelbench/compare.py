@@ -316,10 +316,10 @@ def to_json(comparison):
 
 
 def run_json(store, run_id):
-    """A run with its samples, quality predictions with their scores, and telemetry."""
+    """A run with its samples, quality predictions with their scores, a sessions run's sessions, and telemetry."""
     return json.dumps({"run": store.run(run_id), "samples": store.samples(run_id),
-                       "predictions": store.predictions(run_id), "telemetry": store.telemetry(run_id)}, default=str,
-                      indent=1)
+                       "predictions": store.predictions(run_id), "sessions": store.sessions(run_id),
+                       "telemetry": store.telemetry(run_id)}, default=str, indent=1)
 
 
 def run_csv(store, run_id):

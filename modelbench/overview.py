@@ -6,10 +6,10 @@ profile with the swept value. Each config shows its latest done run per suite, a
 (everything the suite set: tests, limits, lengths, ladder) sit side by side: per suite the version most configs ran
 (the newest on a tie). A config that ran the suite only in another version says "other settings".
 
-The balanced score (0-100) is the weighted mean of quality (the mean score over the quality suites in view), speed
-(decode and prefill tok/s at the 4k prompt, each over the best on the page) and needs (VRAM peak + RAM added + commit
-added, the least on the page over this one's). A config missing a suite in view isn't ranked overall, only per suite.
-On the frontier: no other ranked config is at least as good on all three and better on one.
+The balanced score (0-100) is the weighted mean of quality (the mean score over the quality and sessions suites in
+view), speed (decode and prefill tok/s at the 4k prompt, each over the best on the page) and needs (VRAM peak + RAM
+added + commit added, the least on the page over this one's). A config missing a suite in view isn't ranked overall,
+only per suite. On the frontier: no other ranked config is at least as good on all three and better on one.
 """
 
 import json
@@ -158,7 +158,7 @@ def view(data, weights=None, models=(), servers=(), machines=(), suites=()):
         r["values"] = {"quality": r["quality"], "speed": r["speed_score"], "needs": r["needs_score"]}
 
     kinds = {s["kind"] for s in shown}
-    components = [c for c, there in (("quality", "quality" in kinds), ("speed", "speed" in kinds),
+    components = [c for c, there in (("quality", bool(kinds - {"speed"})), ("speed", "speed" in kinds),
                                      ("needs", any(r["needs_score"] is not None for r in rows))) if there]
     w = {**DEFAULT_WEIGHTS, **(weights or {})}
     total = sum(w[c] for c in components)
@@ -204,6 +204,8 @@ def best_for(store, page):
         return predictions[run_id]
 
     def verdict(kind, test, top, runner, rung):
+        if kind == "sessions":  # one score per run, no samples to pair
+            return "no paired test"
         if kind == "speed":
             deltas = [d for d in compare.paired_deltas(store.samples(runner), store.samples(top))
                       if d["metric"] == "decode_tps" and d["rung"] == rung]

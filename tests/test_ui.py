@@ -234,6 +234,105 @@ async def test_the_quality_suite_is_edited_with_its_own_fields(seeded):
     assert cfg["limit"] == 5 and cfg["lengths"] == [4096, 8192] and cfg["thinking"] == "off"
 
 
+# the sessions suite
+
+async def test_the_sessions_suite_is_edited_with_its_own_fields(seeded):
+    store, _ = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/suites")
+        await user.should_see("sessions: a project over many sessions")
+        await user.should_see("context: needs 32,768 tokens: a session's conversation may grow to 30,656 beside its "
+                              "reply")
+        assert user.find(marker="sessions-project").elements.pop().value == "todo"
+        user.find(marker="sessions-max_steps").clear().type("40")
+        user.find(marker="sessions-session_cap").clear().type("12")
+        user.find(marker="sessions-thinking").elements.pop().value = "on"
+        user.find(marker="sessions-save").click()
+        await user.should_see("sessions saved")
+        user.find(marker="sessions-context_tokens").clear().type("1000")  # no room for a 2,048-token reply
+        user.find(marker="sessions-save").click()
+        await user.should_see("not saved: context_tokens")
+    cfg = store.suite("sessions")["config"]
+    assert (cfg["max_steps"], cfg["session_cap"], cfg["thinking"], cfg["context_tokens"]) == (40, 12, "on", 32768)
+    assert cfg["project"] == "todo" and cfg["sampler"]["seed"] == 1234
+
+
+async def test_the_queue_forms_queue_a_sessions_suite_and_the_list_says_its_project(profiled):
+    store, _ = profiled
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/queue")
+        user.find(marker="queue-suite").elements.pop().value = "sessions"
+        user.find(marker="queue-model").elements.pop().value = "qwen-moe"
+        user.find(marker="queue-server").elements.pop().value = "fake"
+        user.find(marker="queue-add").click()
+        await user.should_see("queued run")
+        await user.should_see("project todo, at most twice its tickets in sessions", retries=20)
+        await user.should_see("ctx 32,768: raised from 16,384 to the context its suite asks for")
+        user.find(marker="queue-profiles").elements.pop().value = ["moe-brain"]
+        user.find(marker="queue-suites").elements.pop().value = ["sessions"]
+        user.find(marker="queue-profiles-add").click()
+        await user.should_see("queued 1 run")
+    one_off, from_profile = (store.run(i) for i in store.queued()[1:])
+    assert one_off["suite"] == "sessions" and one_off["ctx"] == 32768 and "ladder" not in one_off["config"]
+    assert from_profile["config"]["profile"] == "moe-brain" and from_profile["config"]["thinking"] == "off"
+
+
+def _sessions_run(store, status="done", sessions=None):
+    from test_views import SESSIONS
+
+    from modelbench.quality import sessions as harness
+    sessions = SESSIONS if sessions is None else sessions
+    run_id = store.new_run("suite", status=status, suite="sessions", model_id=store.model("qwen-moe")["id"],
+                           server_id=store.server("fake")["id"], ctx=32768,
+                           config={**store.suite("sessions")["config"], "session_cap": 3})
+    for row in sessions:
+        store.add_session(run_id, row)
+    store.set_progress(run_id, done=len(sessions), total=3, unit="sessions")
+    facts = {"project": "todo", "workflow": "default", "workspace": f"work/run-{run_id}/workspace"}
+    summary = harness.summarize(["T1", "T2", "T3"], store.sessions(run_id), "session-cap") if status == "done" else {}
+    store.update_run(run_id, result={**facts, **summary})
+    return run_id
+
+
+async def test_a_sessions_runs_page_shows_its_timeline_curve_each_diff_and_the_workspace(seeded):
+    from test_views import SESSIONS, session
+
+    from modelbench import config as app_config
+    store, _ = seeded
+    diffed = [*SESSIONS[:2], {**SESSIONS[2], "diff": "+def add(a, b):\n+    return a + b",
+                              "checks": {"T3": {"passed": False, "output": "assert subtract(3, 1) == 2"}}}]
+    run_id = _sessions_run(store, sessions=diffed)
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/run/{run_id}")
+        await user.should_see("session-cap after 3 of at most 3 sessions: 2 of 3 tickets verified · false claims T3")
+        table = user.find(marker="sessions-table").elements.pop()
+        assert [(r["seq"], r["passing"], r["new"], r["regressed"]) for r in table.rows] == [
+            (1, "1 of 3", "T1", "-"), (2, "0 of 3", "-", "T1"), (3, "2 of 3", "T1, T2", "-")]
+        chart = user.find(marker="sessions-curve").elements.pop()
+        assert chart.options["series"][0]["data"] == [33.3, 0.0, 66.7]
+        await user.should_see("+def add(a, b):")
+        await user.should_see("assert subtract(3, 1) == 2")
+        await user.should_see(str(app_config.home() / "work" / f"run-{run_id}" / "workspace"))
+        # a running run: its page shows each session as it is stored
+        running = _sessions_run(store, status="running", sessions=[])
+        await user.open(f"/run/{running}")
+        await user.should_see("No session stored yet.")
+        store.add_session(running, session(1, ["T1"], ["T1"], checks={"T1": {"passed": True, "output": ""}}))
+        store.set_progress(running, done=1)
+        await user.should_see("running after 1 of at most 3 sessions: 1 of 1 tickets verified", retries=50)
+        assert len(user.find(marker="sessions-table").elements.pop().rows) == 1
+
+
+async def test_a_sessions_run_shows_on_the_overview_as_a_score(seeded):
+    store, _ = seeded
+    _sessions_run(store)
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/overview")
+        table = user.find(marker="overview-table").elements.pop()
+        [column] = [c for c in table.columns if c["label"] == "sessions"]
+        assert column[":format"].endswith("' %'")
+
+
 async def test_a_running_run_shows_its_progress_timing_live_speed_and_stops(seeded):
     store, _ = seeded
     model, server = store.model("qwen-moe")["id"], store.server("fake")["id"]

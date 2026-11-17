@@ -26,3 +26,8 @@ Fetched by `modelbench fetch-data` into `<MODELBENCH_HOME>/datasets/` (`../fetch
 
 The code and edit tests' problems are data: their canonical solutions run only inside the sandbox (`../sandbox.py`), beside the
 model's code, to give the expected outputs.
+
+`projects/<name>/` holds the fixed-plan projects of the `sessions` suites (`../project.py`), written for this app:
+`spec.md` and `tickets.json` (what the agent is given), `skeleton/` (the repo it starts from), `hidden/` (one test file
+per ticket, never copied into the workspace) and `reference/` (a solution that passes them all, used only by the tests).
+One so far: `todo`, 10 tickets, standard library only.

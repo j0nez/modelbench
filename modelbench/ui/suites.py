@@ -1,13 +1,15 @@
-"""Suites: the speed and quality suites a run runs."""
+"""Suites: the speed, quality and sessions suites a run runs."""
 
 from nicegui import ui
 
 from .. import app, speed, views
 from ..quality import datasets as quality_tests
+from ..quality import project, sessions
 from ..quality import suite as quality_suite
 from .shared import QUALITY_ABOUT, THINKING, _notify_error, _sampler_inputs, _sampler_values, _speed_about, _test_list
 
-SUITE_KINDS = {"speed": "speed", "quality": "quality: scored answers"}
+SUITE_KINDS = {"speed": "speed", "quality": "quality: scored answers", "sessions": "sessions: a project over many "
+               "sessions"}
 
 
 def suites_page():
@@ -73,7 +75,7 @@ def suites_page():
                 notes = ui.textarea("description: what this suite checks and how long it takes",
                                     value=suite["notes"]).props("autogrow").classes("w-full").mark(f"{name}-notes")
                 ui.label(views.ctx_need(suite)).classes("text-sm text-gray-600").mark(f"{name}-ctx")
-                (_quality_suite_card if suite["kind"] == "quality" else _speed_suite_card)(suite, notes)
+                CARDS.get(suite["kind"], _speed_suite_card)(suite, notes)
 
     cards()
 
@@ -163,3 +165,50 @@ def _quality_suite_card(suite, notes):
         _save_suite(name, new, quality_suite.check_config, notes)
 
     ui.button("Save", on_click=save).mark(f"{name}-save")
+
+
+SESSIONS_NUMBERS = {"max_steps": "model turns per session", "max_tokens": "tokens per reply",
+                    "session_cap": "sessions at most (0: twice the tickets)",
+                    "session_time_limit_s": "seconds per session", "time_cap_s": "seconds per run",
+                    "context_tokens": "context a session may fill (tokens)"}
+SESSIONS_ABOUT = ("The model works through a small project (a fixed plan of tickets) over many sessions, each a fresh "
+                  "conversation: all it knows of earlier work is what the project's files and git say. It works only "
+                  "through the project's tools. After every session the harness runs each ticket's hidden tests, "
+                  "which the model never sees: the score is the share of tickets whose tests pass at the end, and "
+                  "what the model marked as passing is checked against them. A session ends when the model ends it, "
+                  "stops calling tools, runs out of turns, context or time, or loops; the run ends when every test "
+                  f"passes, at the session cap or the run's time cap, or after {sessions.STALL_SESSIONS} sessions in a "
+                  "row with no newly passing ticket.")
+
+
+def _sessions_suite_card(suite, notes):
+    cfg, name = suite["config"], suite["name"]
+    names = project.names()
+    workflow = cfg.get("workflow", sessions.DEFAULTS["workflow"])
+    with ui.row().classes("items-end gap-4"):
+        proj = ui.select(names, label="project", value=cfg.get("project") if cfg.get("project") in names else None
+                         ).classes("w-48").mark(f"{name}-project")
+        flow = ui.select(list(sessions.WORKFLOWS), label="workflow", value=workflow if workflow in sessions.WORKFLOWS
+                         else None).classes("w-48").mark(f"{name}-workflow")
+        thinking = ui.select(THINKING, label="thinking", value=cfg.get("thinking", sessions.DEFAULTS["thinking"])
+                             ).classes("w-56").mark(f"{name}-thinking")
+    with ui.row().classes("items-end gap-4"):
+        numbers = {key: ui.input(label, value=str(cfg.get(key, sessions.DEFAULTS[key]))).classes("w-48").mark(
+            f"{name}-{key}") for key, label in SESSIONS_NUMBERS.items()}
+    knobs = _sampler_inputs(name, cfg.get("sampler") or {})
+    with ui.expansion("What this suite does", icon="help_outline").classes("w-full"):
+        ui.label(SESSIONS_ABOUT).classes("text-sm max-w-[60rem]")
+
+    def save():
+        try:
+            new = {**cfg, "project": proj.value, "workflow": flow.value, "thinking": thinking.value,
+                   **{k: int(w.value) for k, w in numbers.items()}, "sampler": _sampler_values(knobs)}
+        except ValueError as exc:
+            _notify_error(f"not saved: {exc}")
+            return
+        _save_suite(name, new, sessions.check_config, notes)
+
+    ui.button("Save", on_click=save).mark(f"{name}-save")
+
+
+CARDS = {"speed": _speed_suite_card, "quality": _quality_suite_card, "sessions": _sessions_suite_card}

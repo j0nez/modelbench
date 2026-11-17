@@ -176,3 +176,30 @@ max_tokens = 1024
 sample_time_limit_s = 900
 thinking = "off"
 sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
+
+[suites.sessions]
+kind = "sessions"
+notes = """Can the model finish a small project over many sessions? The `todo` project: a fixed plan of 10 tickets, \
+a fresh context every session, state only in the repo (the feature list, progress.md, git). After each session the \
+harness runs every ticket's hidden tests on a copy of the workspace, so what the model marks as passing is checked \
+from outside. Thinking off. Ends when all tickets pass, after 20 sessions, 4 hours, or 3 sessions without a new \
+passing ticket."""
+# Multi-session harness (agentic ticket 03): quality/sessions.py runs it, quality/workspace.py holds the agent's tools
+# (path-jailed, tests in the sandbox, no shell), quality/project.py the fixture and its hidden tests. A session's
+# claims count only as `passes` flips in feature_list.json; any other change to that file is put back (`tampered`).
+# Each session leaves a git bundle in the run's folder, so `modelbench rescore` needs no model. No published anchor
+# at 9B: Handoff Debt (arXiv 2606.02875) measured 24B and larger.
+project = "todo"
+# this ticket has one workflow; ticket 04 adds variants
+workflow = "default"
+# model turns per session
+max_steps = 30
+max_tokens = 2048
+# sessions per run; 0: twice the project's tickets
+session_cap = 0
+session_time_limit_s = 1800
+time_cap_s = 14400
+# the context a session may fill; a request that would pass it ends the session as context-full
+context_tokens = 32768
+thinking = "off"
+sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }

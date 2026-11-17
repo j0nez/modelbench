@@ -116,3 +116,85 @@ def test_a_code_tests_row_shows_its_pass_rate_interval_and_base_score():
     code, older = views.quality_rows(run)
     assert (code["interval"], code["base"]) == ("42% to 58%", 0.55)
     assert (older["interval"], older["base"]) == (None, None)  # a run summarised before intervals
+
+
+# a sessions run
+
+def session(seq, verified, claimed, regressions=(), flags=(), rediscovery=(3, 1200), checks=None, calls=(), diff=""):
+    """One stored session as Store.sessions returns it."""
+    return {"seq": seq, "started_at": 1000.0 + seq, "time_s": 62.0, "end_reason": "ended", "turns": 5, "steps": 9,
+            "input_tokens": 12000, "output_tokens": 800, "rediscovery_steps": rediscovery[0],
+            "rediscovery_tokens": rediscovery[1], "commits": 1, "test_runs": 2, "files_changed": ["calc.py"],
+            "claimed": list(claimed), "flags": list(flags), "loop": {"looped": False},
+            "transcript": {"calls": list(calls), "answer": "", "reasoning": "", "finish_reason": "tool_calls",
+                           "error": None, "tampered": []},
+            "diff": diff, "bundle": f"session-{seq:02d}.bundle", "verified": list(verified),
+            "regressions": list(regressions), "checks": checks or {}}
+
+
+SESSIONS = [session(1, ["T1"], ["T1"]),
+            session(2, [], ["T1"], regressions=["T1"], flags=["uncommitted"], rediscovery=(None, None)),
+            session(3, ["T1", "T2"], ["T1", "T2", "T3"])]
+
+
+def sessions_run(status="done", **result):
+    from modelbench.quality import sessions
+    summary = sessions.summarize(["T1", "T2", "T3"], SESSIONS, "session-cap") if status == "done" else {}
+    return {"id": 5, "suite": "sessions", "status": status, "ctx": 32768, "progress": {},
+            "config": {"project": "todo", "session_cap": 3},
+            "result": {"project": "todo", "workflow": "default", "workspace": "work/run-5/workspace", **summary,
+                       **result}}
+
+
+def test_a_sessions_runs_timeline_has_a_row_per_session_with_its_tests_claims_and_rediscovery():
+    rows = views.session_rows(sessions_run(), SESSIONS)
+    assert [(r["seq"], r["passing"], r["new"], r["regressed"], r["claimed"]) for r in rows] == [
+        (1, "1 of 3", "T1", "-", "T1"), (2, "0 of 3", "-", "T1", "T1"), (3, "2 of 3", "T1, T2", "-", "T1, T2, T3")]
+    assert (rows[0]["rediscovery"], rows[1]["rediscovery"]) == ("3 calls, 1,200 tokens", "-")  # 2 changed no file
+    assert (rows[1]["flags"], rows[0]["flags"]) == ("uncommitted", "-")
+    assert (rows[0]["turns"], rows[0]["tokens"], rows[0]["time"], rows[0]["commits"], rows[0]["test_runs"]) == (
+        "5 / 9", "12,000 / 800", "1 m 02 s", 1, 2)
+    assert set(rows[0]) == {field for field, _ in views.SESSION_COLUMNS}
+
+
+def test_a_sessions_runs_summary_comes_from_its_result_or_from_the_sessions_while_it_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODELBENCH_HOME", str(tmp_path))
+    done = views.session_summary(sessions_run(), SESSIONS)
+    assert done["text"] == ("session-cap after 3 of at most 3 sessions: 2 of 3 tickets verified · false claims T3 · "
+                            "missed claims none · 1 regression · 19,200 tokens and 93.0 s per verified ticket")
+    assert done["curve"] == [0.333, 0.0, 0.667] and done["workspace"] == str(tmp_path / "work" / "run-5" / "workspace")
+    # running: no summary stored yet, the tickets from the last session's hidden tests, the cap twice the tickets
+    first = session(1, ["T1"], ["T1"], checks={t: {"passed": t == "T1", "output": ""} for t in ("T1", "T2", "T3")})
+    running = {**sessions_run("running"), "config": {"project": "todo"}}
+    live = views.session_summary(running, [first])
+    assert live["text"] == ("running after 1 of at most 6 sessions: 1 of 3 tickets verified · false claims none · "
+                            "missed claims none · 0 regressions · 12,800 tokens and 62.0 s per verified ticket")
+    assert views.session_summary({**running, "result": {}}, [])["workspace"] is None
+
+
+def test_a_session_opened_shows_its_diff_cut_tool_calls_and_failing_hidden_tests():
+    calls = [{"turn": 1, "name": "read_file", "arguments": {"path": "AGENTS.md"}, "result": "x" * 400, "error": None},
+             {"turn": 2, "name": "run_tests", "arguments": {}, "result": "1 failed", "error": "tests failed"}]
+    checks = {"T1": {"passed": True, "output": "ok"}, "T2": {"passed": False, "output": "assert 0 == 3"}}
+    detail = views.session_detail(session(1, ["T1"], [], calls=calls, checks=checks, diff="+def add(a, b):"))
+    assert detail["diff"] == "+def add(a, b):" and detail["bundle"] == "session-01.bundle"
+    assert detail["calls"][0]["arguments"] == '{"path": "AGENTS.md"}'
+    assert detail["calls"][0]["result"] == "x" * views.CALL_TEXT + " …"
+    assert detail["calls"][1]["error"] == "tests failed"
+    assert detail["failing"] == [("T2", "assert 0 == 3")]
+
+
+def test_a_sessions_suite_says_the_context_a_session_may_fill_and_its_queued_runs_their_project():
+    need = views.ctx_need({"kind": "sessions", "config": {"project": "todo", "context_tokens": 8192,
+                                                          "max_tokens": 512}})
+    assert need == ("context: needs 8,192 tokens: a session's conversation may grow to 7,616 beside its reply; a run "
+                    "with less gets 8,192, unless a ctx is given for it (its sessions then end sooner, context-full)")
+    run = {"ctx": 32768, "suite": "sessions", "config": {"project": "todo", "ctx_raised": {"from": 16384, "for": "x"}}}
+    assert views.ctx_note(run) == "ctx 32,768: raised from 16,384 to the context its suite asks for"
+    short = {**run, "ctx": 8192, "config": {"project": "todo", "ctx_short": "x"}}
+    assert "end sooner, context-full" in views.ctx_note(short) and "skipped" not in views.ctx_note(short)
+    assert views.queued_what({"project": "todo", "session_cap": 0}) == "project todo, at most twice its tickets in " \
+                                                                        "sessions"
+    assert views.queued_what({"project": "todo", "session_cap": 4}) == "project todo, at most 4 sessions"
+    assert views.queued_what({"tests": ["a", "b"], "limit": 5}) == "2 tests, 5 samples each"
+    assert views.queued_what({"ladder": [512]}) == "ladder [512]"

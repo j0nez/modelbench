@@ -7,6 +7,7 @@ import time
 
 from . import app, config, gguf, hwinfo, machine, profiles, runs, views, worker
 from .procs import Busy
+from .quality import sessions
 from .quality import suite as quality
 from .store import Store
 
@@ -119,8 +120,13 @@ def _show_result(store, run):
     if config.get("profile"):
         print(f"  profile  {config['profile']}" + (f" ({note})" if (note := views.sampler_note(config)) else "")
               + (", with a system prompt" if config.get("system_prompt") else ""))
-    if (store.suite(run["suite"]) or {}).get("kind") == "quality":
+    kind = (store.suite(run["suite"]) or {}).get("kind")
+    if kind == "quality":
         _show_quality(run)
+        return
+    if kind == "sessions":
+        _show_sessions(store, run)
+        _show_memory(run["result"] or {})
         return
     print(f"  suite    {run['suite']}: ladder {config.get('ladder')}, {config.get('output_tokens')} output tokens, "
           f"{config.get('repetitions')} repetitions" + (f", {result.get('failed')} failed requests"
@@ -137,6 +143,31 @@ def _show_result(store, run):
         print("           times in ms; prompt and output are real token counts (medians)")
     for metric, c in result.get("timing_check", {}).items():
         print(f"  check    {metric}: client {c['client']}, server {c['server']} ({c['diff_pct']:+} %)")
+    _show_memory(result)
+
+
+def _show_sessions(store, run):
+    """A sessions run's result: the summary, the progress curve, one line per session."""
+    rows = store.sessions(run["id"])
+    cfg = {**sessions.DEFAULTS, **(run["config"] or {})}
+    summary = views.session_summary(run, rows)
+    print(f"  suite    {run['suite']}: project {cfg.get('project')}, workflow {cfg['workflow']}, thinking "
+          f"{cfg['thinking']}, {cfg['max_steps']} turns per session")
+    print(f"  end      {summary['text']}")
+    print("  curve    " + (" ".join(f"{v:.2f}" for v in summary["curve"]) or "-")
+          + "  (share of the hidden tests passing after each session)")
+    if summary["workspace"]:
+        print(f"  folder   {summary['workspace']}")
+    print(f"  {'#':>3} {'ended by':<13} {'turns/calls':>11} {'passing':>8}  {'new':<14} {'regressed':<10} "
+          f"{'claimed':<14} {'rediscovery':<23} {'tokens in/out':<15} {'time':>9}  flags")
+    for r in views.session_rows(run, rows):
+        print(f"  {r['seq']:>3} {r['end']:<13} {r['turns']:>11} {r['passing']:>8}  {r['new']:<14} "
+              f"{r['regressed']:<10} {r['claimed']:<14} {r['rediscovery']:<23} {r['tokens']:<15} {r['time']:>9}  "
+              f"{r['flags']}")
+
+
+def _show_memory(result):
+    """A suite run's memory peaks and spill check."""
     mem = result.get("memory", {})
     if mem:
         def gib(key):
@@ -256,9 +287,9 @@ def cmd_reparse(store, args):
 
 def cmd_suites(store, args):
     for s in store.suites():
-        print(f"{s['name']:<14} {s['kind']:<7} {s['notes']}")
-        print(f"{'':<22} {views.ctx_need(s)}")
-        print(f"{'':<22} {json.dumps(s['config'])}")
+        print(f"{s['name']:<14} {s['kind']:<8} {s['notes']}")
+        print(f"{'':<23} {views.ctx_need(s)}")
+        print(f"{'':<23} {json.dumps(s['config'])}")
     print(f"quality tests: {', '.join(quality.datasets.tests())}")
 
 
@@ -341,6 +372,11 @@ def cmd_result(store, args):
 
 
 def cmd_rescore(store, args):
+    run = store.run(args.run)
+    if run and run["suite"] and (store.suite(run["suite"]) or {}).get("kind") == "sessions":
+        sessions.rescore(store, args.run)
+        _show_sessions(store, store.run(args.run))
+        return
     quality.rescore(store, args.run)
     _show_quality(store.run(args.run))
 
@@ -508,8 +544,9 @@ def parser():
     c = command("result", cmd_result, "a suite run's percentiles, timing check, memory and spill")
     c.add_argument("run", type=int)
     c.add_argument("--json", action="store_true")
-    c = command("rescore", cmd_rescore, "score a quality run's stored predictions again with the current scorer "
-                                        "(no server, no model)")
+    c = command("rescore", cmd_rescore, "score a quality run's stored predictions again with the current scorer, or "
+                                        "run a sessions run's hidden tests again on each session's git bundle (no "
+                                        "server, no model)")
     c.add_argument("run", type=int)
     c = command("fetch-data", cmd_fetch_data, "download the recall, code and edit tests' fixed data once (LongBench "
                                               "v1, openai/mrcr, HumanEval+ and MBPP+, Exercism's Python exercises; "

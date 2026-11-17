@@ -16,9 +16,11 @@ OVERVIEW_COLUMNS = [
 WEIGHT_LABELS = {"quality": "quality (mean score)", "speed": "speed (decode and prefill at 4k)",
                  "needs": "needs (less memory is better)"}
 BEST_WORDS = {"better": "a real lead", "no difference": "inside the noise: no real lead",
-              "too few pairs": "too few repeats to tell", "only one config": "the only config that ran it"}
+              "too few pairs": "too few repeats to tell", "only one config": "the only config that ran it",
+              "no paired test": "one score per run: no test of the gap"}
 SUITE_CELL_FORMAT = {"speed": "v => v == null ? '-' : typeof v === 'string' ? v : v.toFixed(1) + ' tok/s'",
                      "quality": "v => v == null ? '-' : typeof v === 'string' ? v : v.toFixed(0) + ' %'"}
+SUITE_CELL_FORMAT["sessions"] = SUITE_CELL_FORMAT["quality"]  # the share of hidden tests passing
 
 
 def _gib_of(mib):

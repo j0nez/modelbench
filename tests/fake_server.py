@@ -16,7 +16,10 @@ answers a RULER needle's number when the last message holds one, else "ok". --ve
 --record appends JSON lines to FILE: {"argv": [...]} at the start, then {"path": ..., "body": ...} per POST.
 --script FILE plays a scripted agent: FILE is JSON {marker: [reply, ...]}; a whole answer to a conversation whose
 first user message holds `marker` is the reply at the index of the assistant messages so far, either
-{"calls": [[name, arguments], ...]} or {"content": text} ("done" past the end).
+{"calls": [[name, arguments], ...]} or {"content": text} ("done" past the end), with an optional "finish_reason"
+(`length`: a reply cut at its limit). An agent over several sessions is {marker: {"sessions": [[reply, ...], ...]}}:
+the server counts the conversations it has seen start for the marker (a request with no assistant message yet), and
+the k-th plays the k-th list; past the last list every conversation answers "done" at once.
 
 The servers that serve many models know --models (comma-separated; --preloaded is loaded from the start) and load one
 in --load-seconds:
@@ -47,23 +50,31 @@ def log(text):
     sys.stderr.flush()
 
 
-def scripted_reply(script_file, messages):
-    """(message, finish_reason) of the --script reply for this conversation, or None when no script covers it."""
+def scripted_reply(script_file, messages, started=None):
+    """(message, finish_reason) of the --script reply for this conversation, or None when no script covers it.
+    `started` counts, per marker, the conversations seen start (a scripted agent over several sessions)."""
     if not script_file:
         return None
     with open(script_file, encoding="utf-8") as f:
         script = json.load(f)
     first = next((m.get("content") or "" for m in messages if m["role"] == "user"), "")
-    replies = next((v for k, v in script.items() if k in first), None)
+    marker, replies = next(((k, v) for k, v in script.items() if k in first), (None, None))
     if replies is None:
         return None
     turn = sum(1 for m in messages if m["role"] == "assistant")
+    if isinstance(replies, dict):  # {"sessions": [[reply, ...], ...]}: the k-th conversation plays the k-th list
+        started = {} if started is None else started
+        if turn == 0:
+            started[marker] = started.get(marker, 0) + 1
+        k = started.get(marker, 1) - 1
+        replies = replies["sessions"][k] if k < len(replies["sessions"]) else []
     reply = replies[turn] if turn < len(replies) else {"content": "done"}
+    finish = reply.get("finish_reason")
     if "calls" not in reply:
-        return {"role": "assistant", "content": reply["content"]}, "stop"
+        return {"role": "assistant", "content": reply["content"]}, finish or "stop"
     return {"role": "assistant", "content": None, "tool_calls": [
         {"id": f"call_{turn}_{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
-        for i, (name, arguments) in enumerate(reply["calls"])]}, "tool_calls"
+        for i, (name, arguments) in enumerate(reply["calls"])]}, finish or "tool_calls"
 
 
 def words_of(messages):
@@ -164,6 +175,7 @@ def main():
     known = args.models.split(",")
     resident = {args.preloaded} if args.preloaded else set()  # models loaded, on the servers that serve many
     last = {}  # lemonade's /v1/stats: the last request's numbers
+    started = {}  # --script: the conversations seen start, per marker
 
     def load(name):
         if name not in known:
@@ -264,7 +276,7 @@ def main():
                                       "def third(x):\n    return 0.0\n```")
             finish = "stop"
             words = words_of(body["messages"])
-            scripted = scripted_reply(args.script, body["messages"])
+            scripted = scripted_reply(args.script, body["messages"], started)
             if scripted is not None:
                 message, finish = scripted
             elif body.get("tools") and body["messages"][-1]["role"] != "tool":

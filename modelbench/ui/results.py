@@ -11,11 +11,13 @@ from .shared import (
     LEVEL_COLOURS,
     LIVE,
     REFRESH,
+    SAVE_PNG,
     SESSIONS,
     STATUS_BADGE,
     STATUS_COLOURS,
     LiveChart,
     _depth_heatmap,
+    _echart,
     _notify_error,
     _progress_text,
     _table_columns,
@@ -182,8 +184,10 @@ def run_page(run_id: str):
             ui.label(f"No run {run_id}.")
             return
         limits = (s.setting("ram_limit_pct", 85), s.setting("commit_limit_pct", 90))
-        speed_suite = bool(first["suite"]) and (s.suite(first["suite"]) or {}).get("kind") == "speed"
-    state = {"tick": -1, "line": -1, "sample": 0, "status": first["status"]}
+        kind = (s.suite(first["suite"]) or {}).get("kind") if first["suite"] else None
+    speed_suite = kind == "speed"
+    state = {"tick": -1, "line": -1, "sample": 0, "status": first["status"],
+             "sessions": (first["progress"] or {}).get("done")}
 
     async def stop_run():
         with app.store() as s:
@@ -277,6 +281,15 @@ def run_page(run_id: str):
                         f"time-{label}")
 
     header()
+
+    @ui.refreshable
+    def sessions_part():
+        with app.store() as s:
+            r, rows = s.run(run_id), s.sessions(run_id)
+        _sessions_detail(r, rows)
+
+    if kind == "sessions":
+        sessions_part()
 
     progress_card = ui.card().props("flat bordered").classes("w-full p-3 gap-1")
     with progress_card:
@@ -374,6 +387,10 @@ def run_page(run_id: str):
             if r["status"] not in LIVE:
                 chart.settle()
             chart.flush()
+        done = (r["progress"] or {}).get("done")  # a sessions run counts a session once it is stored
+        if kind == "sessions" and (done != state["sessions"] or r["status"] != state["status"]):
+            state["sessions"] = done
+            sessions_part.refresh()
         if r["status"] != state["status"]:
             state["status"] = r["status"]
             header.refresh()
@@ -405,6 +422,58 @@ def _quality_detail(r):
             for i, log in enumerate(logs):
                 ui.button(names[i] if i < len(names) else log, on_click=lambda log=log: _open_inspect(log)).props(
                     "dense flat no-caps").mark(f"inspect-{i}")
+
+
+CALL_COLUMNS = ("turn", "name", "arguments", "result", "error")
+
+
+def _sessions_detail(r, rows):
+    """A sessions run: its summary, the progress curve, a timeline row per session, each session opened up (its diff,
+    tool calls and failing hidden tests) and the workspace's folder."""
+    summary = views.session_summary(r, rows)
+    ui.label("Sessions").classes("text-lg mt-2")
+    ui.label(summary["text"]).classes("text-sm").mark("sessions-summary")
+    if summary["workspace"]:
+        with ui.row().classes("items-center gap-2"):
+            ui.label("workspace" + (" (as the last session left it)" if r["status"] not in LIVE else "") + ":").classes(
+                "text-sm text-gray-500")
+            ui.label(summary["workspace"]).classes("text-sm font-mono select-all break-all").mark("sessions-workspace")
+            ui.button(icon="content_copy", on_click=lambda: (ui.clipboard.write(summary["workspace"]),
+                                                            ui.notify("copied"))).props("flat dense round size=sm")
+    if curve := summary["curve"]:
+        _echart({
+            "title": {"text": "Hidden tests passing after each session", "textStyle": {"fontSize": 13}},
+            "animation": False, "tooltip": {"trigger": "axis"}, "toolbox": SAVE_PNG,
+            "grid": {"left": 55, "right": 20, "top": 45, "bottom": 40},
+            "xAxis": {"type": "category", "name": "session", "data": [str(i + 1) for i in range(len(curve))]},
+            "yAxis": {"type": "value", "name": "%", "min": 0, "max": 100},
+            "series": [{"name": "tests passing", "type": "line", "data": [round(100 * v, 1) for v in curve]}],
+        }).classes("w-full h-64").mark("sessions-curve")
+    if not rows:
+        ui.label("No session stored yet.").classes("text-sm text-gray-500")
+        return
+    ui.table(columns=[{"name": f, "label": h, "field": f, "align": "left"} for f, h in views.SESSION_COLUMNS],
+             rows=views.session_rows(r, rows), row_key="seq").props("dense flat bordered wrap-cells").classes(
+        "w-full").mark("sessions-table")
+    for s in rows:
+        detail = views.session_detail(s)
+        with ui.expansion(f"Session {s['seq']}: its diff, tool calls and failing tests").classes("w-full").mark(
+                f"session-{s['seq']}"):
+            if detail["error"]:
+                ui.label(detail["error"]).classes("text-sm text-negative")
+            ui.label(f"diff against the session before (git bundle {detail['bundle']} in the run's folder)").classes(
+                "text-sm text-gray-500")
+            ui.label(detail["diff"] or "(no change)").classes(
+                "font-mono text-xs whitespace-pre overflow-auto max-h-96 w-full").mark(f"session-{s['seq']}-diff")
+            if detail["calls"]:
+                ui.table(columns=[{"name": c, "label": c, "field": c, "align": "left"} for c in CALL_COLUMNS],
+                         rows=[{**c, "key": i} for i, c in enumerate(detail["calls"])], row_key="key").props(
+                    "dense flat wrap-cells").classes("w-full")
+            for ticket, output in detail["failing"]:
+                ui.label(f"{ticket} fails:").classes("text-sm font-medium")
+                ui.label(output or "(no output)").classes("font-mono text-xs whitespace-pre overflow-auto max-h-48")
+            if detail["answer"]:
+                ui.label(f"last answer: {detail['answer']}").classes("text-sm")
 
 
 async def _open_inspect(log):

@@ -181,6 +181,8 @@ def _value_row(store, value, runs):
     speed = [r for r in done if kinds[r["id"]] == "speed"]
     scored = [p["value"] for r in done if kinds[r["id"]] == "quality" for p in store.predictions(r["id"])
               if p["value"] is not None and not stopped(p)]
+    scored += [r["result"]["score"] for r in done if kinds[r["id"]] == "sessions"  # a sessions run: one score each
+               and (r.get("result") or {}).get("score") is not None]
     peaks = {m: max((v for r in runs if (v := ((r.get("result") or {}).get("memory") or {}).get(f)) is not None),
                     default=None) for m, f in MEMORY.items()}
     state = _state(runs)

@@ -159,7 +159,7 @@ def test_a_run_exports_its_samples(seed):
     run_id = make([50.0, 51.0, 49.0])
     data = json.loads(compare.run_json(store, run_id))
     assert data["run"]["id"] == run_id
-    assert len(data["samples"]) == 4 and len(data["telemetry"]) == 4
+    assert len(data["samples"]) == 4 and len(data["telemetry"]) == 4 and data["sessions"] == []  # a sessions run's
     rows = list(csv.DictReader(io.StringIO(compare.run_csv(store, run_id))))
     assert [r["rep"] for r in rows] == ["-1", "0", "1", "2"]
     assert rows[1]["decode_tps"] == "50.0"
