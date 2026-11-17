@@ -75,10 +75,6 @@ def extract(answer, entry_point):
     return code if code and vendor.syntax_check(code) else ""
 
 
-def _count(results):
-    return [sum(results), len(results)]
-
-
 def check(target, code):
     """(value, passed, explanation, metrics) of `code` on the problem's inputs, run in the sandbox."""
     problem = {**problems(target["dataset"])[target["task_id"]], "dataset": target["dataset"]}
@@ -90,13 +86,15 @@ def check(target, code):
         return 0.0, False, f"timed out after {TIME_LIMIT_S} s", {**metrics, "base": False}
     if run.over_memory:
         return 0.0, False, f"over the sandbox's {sandbox.MEMORY_MIB} MiB", {**metrics, "base": False}
-    if not lines:
-        return 0.0, False, f"the check crashed: {run.stderr[-300:]}", {**metrics, "base": False}
+    if not lines:  # the harness always prints its line when it ends normally: a clean exit without it is ours
+        why = ("harness defect: exit code 0 but no result line in the sandbox's stdout, not a model failure"
+               if run.exit_code == 0 else f"the check crashed (exit code {run.exit_code}): {run.stderr[-300:]}")
+        return 0.0, False, why, {**metrics, "base": False}
     result = json.loads(lines[-1].removeprefix(RESULT))
-    tests = {part: _count(result[part]) for part in ("base", "plus")}
-    base = all(result["base"]) and bool(result["base"])
-    passed = base and all(result["plus"]) and not result["error"]
+    tests = {part: result[part] for part in ("base", "plus")}
+    base = tests["base"][0] == tests["base"][1] > 0
+    passed = base and tests["plus"][0] == tests["plus"][1] and not result["error"]
     why = (f"passes all {tests['base'][1]} base and {tests['plus'][1]} plus inputs" if passed else
            f"base {tests['base'][0]}/{tests['base'][1]}, plus {tests['plus'][0]}/{tests['plus'][1]}"
            + (f"; {result['error']}" if result["error"] else ""))
-    return float(passed), passed, why, {**metrics, "base": base, "tests": tests}
+    return float(passed), passed, why, {**metrics, "base": base, "tests": tests, "first_fail": result["first_fail"]}

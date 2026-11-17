@@ -1,6 +1,6 @@
 """EvalPlus's differential check, run as a script in the sandbox (quality/sandbox.py) on one problem:
-`python harness.py` reads problem.json and candidate.py beside it and prints one line, RESULT + JSON
-{"base": [bool per base input], "plus": [bool per plus input], "error": text or null}.
+`python harness.py` reads problem.json and candidate.py beside it and prints one short line, RESULT + JSON
+{"base": [passed, total], "plus": [passed, total], "first_fail": {"part", "index"} or null, "error": text or null}.
 
 From github.com/evalplus/evalplus at 26d6d00bb1fd (2025-10-02): the special oracles (eval/_special_oracle.py) and
 mbpp_deserialize_inputs (data/mbpp.py) verbatim, is_floats (eval/__init__.py) with numpy only when it is loaded, and
@@ -300,21 +300,23 @@ def expected(problem, inputs):
 
 
 def check(problem, code):
-    """{base: [bool], plus: [bool], error} of `code` on the problem's inputs."""
+    """{base: [passed, total], plus: [passed, total], first_fail: {part, index} or None, error} of `code` on the
+    problem's inputs: its size does not grow with the number of inputs (the sandbox keeps only stdout's tail)."""
     dataset, entry_point = problem["dataset"], problem["entry_point"]
     inputs = {part: problem[part + "_input"] for part in ("base", "plus")}
     if dataset == "mbpp":
         inputs = {part: mbpp_deserialize_inputs(problem["task_id"], x) for part, x in inputs.items()}
     wanted = {part: expected(problem, x) for part, x in inputs.items()}
-    result = {"base": [], "plus": [], "error": None}
+    result = {part: [0, len(x)] for part, x in inputs.items()}
+    result.update(first_fail=None, error=None)
     try:
         fn = _function(code, entry_point)
     except BaseException as exc:
-        result["error"] = f"{type(exc).__name__}: {exc}"[:500]
-        return {**result, **{part: [False] * len(x) for part, x in inputs.items()}}
+        result["error"] = f"{type(exc).__name__}: {exc}"[:500]  # no input ran: first_fail stays None
+        return result
     for part in ("base", "plus"):
         atol = problem["atol"]
-        for inp, exp in zip(inputs[part], wanted[part]):
+        for index, (inp, exp) in enumerate(zip(inputs[part], wanted[part])):
             try:
                 with _swallow_io():
                     out = fn(*inp)
@@ -322,8 +324,11 @@ def check(problem, code):
             except BaseException as exc:
                 passed = False
                 if result["error"] is None:
-                    result["error"] = f"{part} input {len(result[part])}: {type(exc).__name__}: {exc}"[:500]
-            result[part].append(passed)
+                    result["error"] = f"{part} input {index}: {type(exc).__name__}: {exc}"[:500]
+            if passed:
+                result[part][0] += 1
+            elif result["first_fail"] is None:
+                result["first_fail"] = {"part": part, "index": index}
     return result
 
 

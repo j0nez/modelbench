@@ -16,7 +16,9 @@ from . import loops
 from .calls import parse_arguments
 from .vendor.bfcl.ast_checker import Language, ast_checker
 
-SCORER = "modelbench-4"  # stored with each score; bump it when a rule below changes
+# stored with each score; bump it when a rule below changes. modelbench-5: HumanEval+ scores before it are void
+# (a problem with more than ~660 inputs never passed: its result line overflowed the sandbox's stdout tail)
+SCORER = "modelbench-5"
 
 
 CUT = ("max_tokens", "model_length")  # finish reasons of a reply that hit its token limit

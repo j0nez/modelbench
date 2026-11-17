@@ -17,6 +17,9 @@ SHARED = {"task_id": "Mbpp/2", "entry_point": "similar_elements", "atol": 0,
           "prompt": '"""\nWrite a function to find the shared elements from the given two lists.\n"""\n',
           "canonical_solution": "\ndef similar_elements(a, b):\n  return tuple(set(a) & set(b))\n",
           "base_input": [[[3, 4, 5, 6], [5, 7, 4, 10]]], "plus_input": [[[1, 2], [2, 1]]]}
+# as many inputs as HumanEval+'s largest problems: one boolean each no longer fits the sandbox's stdout tail
+MANY = {**ADD, "task_id": "HumanEval/2", "base_input": [[i, 1] for i in range(10)],
+        "plus_input": [[i, 2] for i in range(1000)]}
 
 
 @pytest.fixture
@@ -62,6 +65,36 @@ def test_a_solution_that_fails_only_the_plus_inputs_passes_base_but_not_plus(dat
     s = _score("humaneval.plus", "HumanEval/0", "def add(a, b):\n    return a + b if a < 1000 else 0")
     assert not s["passed"] and s["metrics"]["base"] is True
     assert s["metrics"]["tests"]["plus"] == [1, 2]
+
+
+@pytest.fixture
+def many(data):
+    with open(evalplus.path("humaneval"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(MANY) + "\n")
+
+
+def test_a_correct_solution_passes_a_problem_with_a_thousand_inputs(many):
+    s = _score("humaneval.plus", "HumanEval/2", "def add(a, b):\n    return a + b")
+    assert s["passed"], s["explanation"]
+    assert s["metrics"]["tests"] == {"base": [10, 10], "plus": [1000, 1000]}
+    assert s["metrics"]["first_fail"] is None
+
+
+def test_one_failing_plus_input_gives_the_counts_and_its_index(many):
+    s = _score("humaneval.plus", "HumanEval/2", "def add(a, b):\n    return 0 if a == 500 else a + b")
+    assert not s["passed"] and s["metrics"]["base"] is True
+    assert s["metrics"]["tests"] == {"base": [10, 10], "plus": [999, 1000]}
+    assert s["metrics"]["first_fail"] == {"part": "plus", "index": 500}
+    assert s["explanation"] == "base 10/10, plus 999/1000; plus input 500: AssertionError: "
+
+
+def test_no_result_line_with_exit_code_0_is_a_harness_defect_not_a_model_failure(data, tmp_path, monkeypatch):
+    silent = tmp_path / "harness.py"
+    silent.write_text("print('no result')\n", encoding="utf-8")
+    monkeypatch.setattr(evalplus, "HARNESS", silent)
+    s = _score("humaneval.plus", "HumanEval/0", "def add(a, b):\n    return a + b")
+    assert not s["passed"] and s["explanation"].startswith("harness defect")
+    assert s["metrics"]["sandbox"]["exit_code"] == 0
 
 
 def test_floats_compare_within_a_tolerance(data):
