@@ -124,6 +124,7 @@ def test_migration_3_renames_the_early_samples_column(tmp_path):
         s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("DROP TABLE sweeps")  # migration 11's
         s.db.execute("DROP TABLE chats")  # the UI redesign's chats
+        s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
         s.db.execute("PRAGMA user_version = 2")
     with Store(tmp_path / "m.db") as s:
         columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]
@@ -244,6 +245,7 @@ def test_the_tool_use_suite_takes_its_new_name_and_recall_stops_thinking(tmp_pat
         s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("DROP TABLE sweeps")  # migration 11's
         s.db.execute("DROP TABLE chats")  # the UI redesign's chats
+        s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
         s.db.execute("PRAGMA user_version = 6")  # before ticket 10's migration 7
     with Store(tmp_path / "m.db") as s:
         assert s.suite("quality") is None and s.suite("tool-use")["config"] == {"tests": ["bfcl.simple"]}
@@ -262,6 +264,7 @@ def test_the_servers_table_takes_the_new_kinds_and_keeps_its_runs(tmp_path):
         s.db.execute("DROP TABLE profiles")  # migration 10's
         s.db.execute("DROP TABLE sweeps")  # migration 11's
         s.db.execute("DROP TABLE chats")  # the UI redesign's chats
+        s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
         s.db.execute("PRAGMA user_version = 7")  # before ticket 07's migration 8
     with Store(tmp_path / "m.db") as s:
         assert s.server("llama") == {**server}
@@ -341,7 +344,8 @@ def test_the_dark_mode_setting_becomes_the_theme(tmp_path, dark, theme):
     with Store(tmp_path / "m.db") as s:
         s.set_setting("dark_mode", dark)
         s.db.execute("DROP TABLE chats")  # the step after it
-        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 2}")  # before the UI redesign's theme migration
+        s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
+        s.db.execute("PRAGMA user_version = 11")  # before the UI redesign's theme migration, the 12th
     with Store(tmp_path / "m.db") as s:
         assert s.setting("theme") == theme and s.setting("dark_mode") is None
 
@@ -373,3 +377,40 @@ def test_a_model_with_chats_is_not_removed(store):
         store.delete_model("a")
     store.delete_chat(chat)
     store.delete_model("a")
+
+
+SESSION = {"seq": 1, "started_at": 100.0, "time_s": 12.5, "end_reason": "ended", "turns": 6, "steps": 7,
+           "input_tokens": 4000, "output_tokens": 300, "rediscovery_steps": 3, "rediscovery_tokens": 900, "commits": 1,
+           "test_runs": 2, "files_changed": ["calc.py"], "claimed": ["T1"], "flags": [], "loop": {"looped": False},
+           "transcript": {"calls": [{"turn": 1, "name": "read_file", "arguments": {"path": "calc.py"}, "result": "x",
+                                     "error": None}], "answer": "", "tampered": []},
+           "diff": "+def add", "bundle": "session-01.bundle", "verified": ["T1"], "regressions": [],
+           "checks": {"T1": {"passed": True, "output": "1 passed", "seconds": 0.5}}}
+
+
+def test_a_sessions_suite_and_its_sessions_rescored_apart(store):
+    assert store.add_suite("project", "sessions", {"project": "todo"})["kind"] == "sessions"
+    run = store.new_run("suite", suite="project")
+    store.add_session(run, SESSION)
+    store.add_session(run, {**SESSION, "seq": 2, "end_reason": "context-full", "rediscovery_steps": None,
+                            "claimed": ["T1", "T2"], "flags": ["tampered"]})
+    first, second = store.sessions(run)
+    assert first == {"run_id": run, **SESSION}
+    assert (second["seq"], second["end_reason"], second["rediscovery_steps"]) == (2, "context-full", None)
+    store.set_session_checks(run, 2, ["T2"], ["T1"], {"T1": {"passed": False, "output": "1 failed", "seconds": 0.4}})
+    first, second = store.sessions(run)
+    assert first["verified"] == ["T1"] and (second["verified"], second["regressions"]) == (["T2"], ["T1"])
+    assert second["checks"]["T1"]["output"] == "1 failed" and second["claimed"] == ["T1", "T2"]
+    store.delete_run(run)
+    assert store.sessions(run) == []
+
+
+def test_the_suites_table_takes_the_sessions_kind_and_keeps_its_suites(tmp_path):
+    with Store(tmp_path / "old.db") as s:
+        s.add_suite("mine", "quality", {"tests": ["bfcl.simple"]}, notes="kept")
+        s.db.execute("DROP TABLE sessions")
+        s.db.execute("PRAGMA user_version = 13")  # before agentic ticket 03's migration, the 14th
+    with Store(tmp_path / "old.db") as s:
+        assert s.suite("mine")["notes"] == "kept" and s.suite("mine")["config"] == {"tests": ["bfcl.simple"]}
+        assert s.add_suite("project", "sessions", {})["kind"] == "sessions"
+        assert s.sessions(1) == []

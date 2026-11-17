@@ -8,11 +8,11 @@ tests, sees the failures and tries again.
   solution and test files; `.meta/example.py` (the reference solution) never reaches the model.
 - Prompt: Aider's benchmark prompt: the exercise's introduction, instructions and appendix, then its addendum
   naming the files to change; a failed test run is answered with the output and Aider's `test_failures` note.
-- Tools, path-jailed to the exercise's own work directory (spec decision 2): `read_file`, `write_file`, `edit_file`
-  (search/replace), `run_tests`, `end_session`. `edit_format` decides which edit tools there are: `whole` (the model
-  rewrites a file with `write_file`, no `edit_file`) or `search-replace` (`edit_file`; `write_file` only makes new
-  files). A refused path, a lost edit (`old` not found, or found more than once) or a test file written to is an
-  error the model reads, never a crash.
+- Tools, path-jailed (jail.py) to the exercise's own work directory (spec decision 2): `read_file`, `write_file`,
+  `edit_file` (search/replace), `run_tests`, `end_session`. `edit_format` decides which edit tools there are: `whole`
+  (the model rewrites a file with `write_file`, no `edit_file`) or `search-replace` (`edit_file`; `write_file` only
+  makes new files). A refused path, a lost edit (`old` not found, or found more than once) or a test file written to
+  is an error the model reads, never a crash.
 - Tests: pytest on the solution files and pristine copies of the test files (the model cannot change what it is
   scored on), in the sandbox (sandbox.py), a fixed command, Aider's 3 minutes.
 - Attempts: each `run_tests` is one; pass@1 is the first, pass@2 passes by the second (Aider's `pass_rate_2`). The
@@ -26,13 +26,13 @@ import difflib
 import json
 import re
 import shutil
-import sys
 import time
 import uuid
 from functools import cache
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 from . import recall, sandbox
+from .jail import ToolError, hidden_module, jailed
 
 # exercism/python, the last commit before 2023-06-01: 133 practice exercises, as Aider's edit leaderboard
 RELEASE = "cb75dfa7dfb936f75dbd44bffdc08767ecf42054"
@@ -50,8 +50,6 @@ RUNNER = ("import os\nimport sys\nos.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD'] =
 RUNNER_NAME = "_run_tests.py"
 # its own ini file, no conftest.py and the run's folder as rootdir: nothing the model writes configures pytest
 RUNNER_FILES = {RUNNER_NAME: RUNNER, "_run_tests.ini": "[pytest]\n"}
-RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", *(f"COM{i}" for i in range(1, 10)),
-            *(f"LPT{i}" for i in range(1, 10))}
 
 SYSTEM = ("You are an expert Python programmer working on an exercise in a folder of its own. Use the tools to read "
           "and change the files, then call run_tests to check your work. The tests are correct: change the code, "
@@ -138,39 +136,6 @@ def tools(edit_format):
             _tool("end_session", "End the session: you are done.")]
 
 
-class ToolError(Exception):
-    """A tool call the model got wrong: its message goes back to the model."""
-
-
-def jailed(root, path):
-    """`path` under `root`, or ToolError: absolute paths, drive letters, `..`, streams, reserved device names and
-    links out are refused."""
-    if not isinstance(path, str) or not path.strip():
-        raise ToolError("path is empty: give a file name relative to the exercise folder, e.g. two_fer.py")
-    pure = PureWindowsPath(path.strip())
-    if pure.drive or pure.root:
-        raise ToolError(f"{path!r} is absolute: give a path relative to the exercise folder, e.g. two_fer.py")
-    parts = [p for p in pure.parts if p != "."]
-    if not parts:
-        raise ToolError(f"{path!r} is the folder itself, not a file")
-    for part in parts:
-        if part == "..":
-            raise ToolError(f"{path!r} leaves the exercise folder: '..' is not allowed")
-        if ":" in part:
-            raise ToolError(f"{path!r}: ':' is not allowed in a file name")
-        if part.split(".")[0].rstrip(" ").upper() in RESERVED:
-            raise ToolError(f"{path!r}: {part} is a reserved device name on Windows")
-    full = Path(root).joinpath(*parts)
-    for p in [full, *full.parents]:
-        if p == Path(root):
-            break
-        if p.is_symlink() or p.is_junction():
-            raise ToolError(f"{path!r} goes through a link, which is not allowed")
-    if not full.resolve().is_relative_to(Path(root).resolve()):
-        raise ToolError(f"{path!r} leaves the exercise folder")
-    return full
-
-
 def run_tests(exercise, files):
     """pytest on `files` ({name: text}, the solution's side) with the exercise's pristine tests: a sandbox Result."""
     tests = {n: exercise["files"][n] for n in exercise["test"]}
@@ -226,8 +191,8 @@ class Workspace:
         full = jailed(self.root, path)
         if full.name in self.exercise["test"] or full.name in RUNNER_FILES:
             raise ToolError(f"{path} is a test file: the tests are correct and can't be changed")
-        module = full.name.split(".")[0]
-        if not full.exists() and (module in sys.stdlib_module_names or module in ("pytest", "_pytest", "conftest")):
+        module = hidden_module(full.name)
+        if module and not full.exists():
             # the tests import stdlib modules (unittest) and pytest: a file of that name would replace them
             raise ToolError(f"{path} would hide Python's own {module} module: choose another name")
         return full

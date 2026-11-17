@@ -159,3 +159,14 @@ def test_a_speed_only_llama_cpp_sweep_offers_llama_bench(swept):
                                         "-fa", "on", "-ub", "256,512,1024"]
     temp = store.sweep(sweeps.queue(store, "9b-brain", "temperature", ["0", "1"], ["speed"]))
     assert sweeps.bench_command(temp) is None
+
+
+def test_a_sessions_runs_score_is_its_values_quality_score(swept):
+    store = swept
+    store.add_suite("project", "sessions", {"project": "todo"})
+    sweep_id = sweeps.queue(store, "9b-brain", "temperature", ["0", "0.6"], ["project"])
+    for run_id, score in zip(store.runs_of_sweep(sweep_id), (0.5, 0.8), strict=True):
+        store.finish_run(run_id, "done", result={"score": score, "curve": [score]})
+    result = sweeps.result(store, sweep_id)
+    assert [r["score"]["mean"] for r in result["rows"]] == [0.5, 0.8]  # one score per run: no predictions
+    assert result["best"]["score"]["verdict"] == "too few repetitions to tell"

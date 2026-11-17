@@ -164,7 +164,9 @@ def compare_page(ids: str = ""):
 
     with ui.row().classes("gap-3 mt-4"):
         for i, (run_, label) in enumerate(zip(runs, labels, strict=True)):
-            kind = "quality run" if (run_.get("result") or {}).get("tests") else "speed run"
+            result_ = run_.get("result") or {}
+            kind = ("quality run" if result_.get("tests") else "sessions run: one score, nothing paired"
+                    if "curve" in result_ else "speed run")
             _run_card("ABCD"[i], i, label, ("baseline, " if i == 0 else "") + kind)
     for note in result["notes"]:
         ui.label(f"Note: {note}").classes("text-warning")

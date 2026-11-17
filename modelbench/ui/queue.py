@@ -22,6 +22,7 @@ def queue_page(profile: str = "", model: str = "", server: str = ""):
     ui.label("Queue").classes("text-xl")
     with app.store() as s:
         about = {x["name"]: x["notes"] for x in s.suites()}
+        kinds = {x["name"]: x["kind"] for x in s.suites()}
         suites = list(about)
         models = [m["name"] for m in s.models()]
         servers = [x["name"] for x in s.servers() if x["kind"] in ADAPTERS]
@@ -70,20 +71,24 @@ def queue_page(profile: str = "", model: str = "", server: str = ""):
             reps = ui.number("repetitions", format="%d").classes("w-28")
             out = ui.number("output tokens", format="%d").classes("w-32")
             limit = ui.number("samples per test (tool use, instructions)", format="%d").classes("w-64")
+            for field in (ladder, reps, out, limit):  # a sessions suite has none of these
+                field.bind_visibility_from(suite, "value", backward=lambda name: kinds.get(name) != "sessions")
             thinking = ui.select({"": "the suite's", **THINKING}, label="thinking", value="").classes("w-56")
         flags = ui.input("extra server flags for this run", placeholder="--n-cpu-moe 30").classes("w-full")
         description = ui.label().classes("text-sm text-gray-600 max-w-[60rem]").mark("queue-suite-about")
         description.bind_text_from(suite, "value", lambda name: about.get(name) or "")
 
         def add():
+            shown = kinds.get(suite.value) != "sessions"  # the hidden fields' values are not the run's
             try:
                 with app.store() as s:
                     run_id = worker.enqueue(
                         s, suite.value, server.value, model.value, ctx=_int(ctx.value),
                         flags=views.parse_flags(flags.value or ""),
-                        ladder=[int(x) for x in ladder.value.replace(",", " ").split()] if ladder.value else None,
-                        repetitions=_int(reps.value), output_tokens=_int(out.value), limit=_int(limit.value),
-                        thinking=thinking.value or None)
+                        ladder=[int(x) for x in ladder.value.replace(",", " ").split()] if shown and ladder.value
+                        else None, repetitions=_int(reps.value) if shown else None,
+                        output_tokens=_int(out.value) if shown else None,
+                        limit=_int(limit.value) if shown else None, thinking=thinking.value or None)
             except (RunError, ValueError) as exc:
                 _notify_error(exc)
                 return
@@ -121,8 +126,7 @@ def queue_page(profile: str = "", model: str = "", server: str = ""):
             with ui.row().classes("items-center gap-2"):
                 ui.label(f"{place + 1}.")
                 ui.link(f"run {run_id}", f"/run/{run_id}")
-                what = (f"{len(r['config']['tests'])} tests, {r['config'].get('limit')} samples each"
-                        if r["config"].get("tests") else f"ladder {r['config'].get('ladder')}")
+                what = views.queued_what(r["config"])
                 profile = f" (profile {r['config']['profile']})" if r["config"].get("profile") else ""
                 ui.label(f"queued: {r['suite']} {r['model']} on {r['server']}{profile}, {what}"
                          + (f", flags {views.flags_text(r['config']['flags'])}" if r["config"].get("flags") else "")

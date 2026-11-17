@@ -1,0 +1,130 @@
+[
+  {
+    "id": "T01",
+    "title": "Load and save the task file",
+    "description": "Write `load_tasks(path)` and `save_tasks(path, tasks)` in `todo/storage.py` (spec.md, \"Storage\"). `load_tasks` returns the task list stored in the JSON file at `path`, or `[]` when there is no such file; it raises `StorageError` when the file is not valid JSON or its top-level value is not a list. `save_tasks` writes the list to `path` as JSON (UTF-8), creating the file or replacing its content. `path` may be a str or a `pathlib.Path`.",
+    "steps": [
+      "load_tasks(tmp_path / \"tasks.json\") returns [] when that file does not exist",
+      "After save_tasks(path, tasks) with two task dicts, load_tasks(path) == tasks, and json.loads of the file's text == tasks",
+      "A file whose text is `not json`, and a file whose text is `{\"id\": 1}`, each make load_tasks raise StorageError"
+    ],
+    "depends_on": [],
+    "test": "test_t01_storage.py"
+  },
+  {
+    "id": "T02",
+    "title": "Add a task",
+    "description": "Write `add_task(tasks, title, priority=\"normal\", due=None)` in `todo/tasks.py`. It makes a new task dict with the keys id, title, done, priority and due, appends it to the list `tasks` and returns it. The id is 1 when `tasks` is empty, otherwise the largest id in `tasks` plus 1; the title is stripped of whitespace at both ends; `done` is False. A title that is empty after stripping, or a priority that is not in `PRIORITIES`, raises `InvalidValue` and adds nothing. `due` is stored as it is given (a later ticket adds its check).",
+    "steps": [
+      "add_task([], \"  Buy milk \") returns {\"id\": 1, \"title\": \"Buy milk\", \"done\": False, \"priority\": \"normal\", \"due\": None}, and the list passed in then holds that task",
+      "With a list whose tasks have the ids 2 and 7, add_task gives the new task the id 8",
+      "add_task(tasks, \"Pay rent\", priority=\"high\", due=\"2026-03-01\") stores \"high\" and \"2026-03-01\"",
+      "add_task(tasks, \"   \") and add_task(tasks, \"x\", priority=\"urgent\") raise InvalidValue and leave tasks unchanged"
+    ],
+    "depends_on": [],
+    "test": "test_t02_add.py"
+  },
+  {
+    "id": "T03",
+    "title": "Find, complete and remove a task",
+    "description": "Write `find_task(tasks, task_id)`, `complete_task(tasks, task_id)` and `remove_task(tasks, task_id)` in `todo/tasks.py`. `find_task` returns the task whose id is `task_id`. `complete_task` sets that task's `done` to True and returns the task (a task that is already done stays done, without an error). `remove_task` takes the task out of the list, keeping the order of the others, and returns it. Each raises `TaskNotFound`, and changes nothing, when no task has that id.",
+    "steps": [
+      "With tasks of the ids 1, 2 and 5: find_task(tasks, 5)[\"id\"] == 5, and find_task(tasks, 3) raises TaskNotFound",
+      "complete_task(tasks, 2) returns task 2 with done True, and tasks[1][\"done\"] is True afterwards",
+      "remove_task(tasks, 2) returns task 2 and leaves the tasks 1 and 5 in the list, in that order",
+      "After remove_task(tasks, 5) on the ids 1, 2, 5, add_task(tasks, \"x\") gets the id 3"
+    ],
+    "depends_on": ["T02"],
+    "test": "test_t03_find_complete_remove.py"
+  },
+  {
+    "id": "T04",
+    "title": "Due dates",
+    "description": "Add due dates to `todo/tasks.py`. `check_date(text)` returns `text` unchanged when it is a date as spec.md defines one (the exact form YYYY-MM-DD, a real calendar day) and raises `InvalidValue` otherwise. `add_task` now raises `InvalidValue`, adding nothing, when `due` is neither None nor a date. `set_due(tasks, task_id, due)` sets a task's due date (None clears it) and returns the task; it raises `InvalidValue` for a `due` that is neither None nor a date, and `TaskNotFound` for an unknown id. `is_overdue(task, today)` returns True when the task is not done, has a due date, and that date is before the date `today`; otherwise False.",
+    "steps": [
+      "check_date(\"2026-03-01\") == \"2026-03-01\"; check_date raises InvalidValue for \"2026-3-1\", \"20260301\", \"2026-02-30\", \"tomorrow\" and \"\"",
+      "add_task(tasks, \"x\", due=\"next week\") raises InvalidValue and leaves tasks unchanged",
+      "set_due(tasks, 1, \"2026-03-05\")[\"due\"] == \"2026-03-05\", then set_due(tasks, 1, None)[\"due\"] is None; set_due(tasks, 1, \"soon\") raises InvalidValue",
+      "For an open task due \"2026-03-01\": is_overdue(task, \"2026-03-02\") is True and is_overdue(task, \"2026-03-01\") is False; for a done task it is False on any day"
+    ],
+    "depends_on": ["T03"],
+    "test": "test_t04_due_dates.py"
+  },
+  {
+    "id": "T05",
+    "title": "Filter tasks",
+    "description": "Write `filter_tasks(tasks, status=\"all\", priority=None, overdue_on=None)` in `todo/tasks.py`. It returns a new list of the tasks that pass every filter, in their original order, and leaves `tasks` as it was. `status` is \"all\" (every task), \"open\" (not done) or \"done\"; `priority`, when not None, keeps only the tasks with that priority; `overdue_on`, when not None, is a date and keeps only the tasks for which `is_overdue(task, overdue_on)` is True. A status other than those three, a priority that is not in `PRIORITIES`, or an `overdue_on` that is not a date raises `InvalidValue`.",
+    "steps": [
+      "filter_tasks(tasks) returns a new list equal to tasks; filter_tasks(tasks, status=\"open\") holds only the tasks that are not done, in their original order",
+      "filter_tasks(tasks, status=\"open\", priority=\"high\") holds only the tasks that are both open and of high priority",
+      "With an open task due \"2026-03-01\", a done task due \"2026-03-01\" and an open task due \"2026-03-20\": filter_tasks(tasks, overdue_on=\"2026-03-10\") holds only the first",
+      "filter_tasks(tasks, status=\"closed\"), filter_tasks(tasks, priority=\"urgent\") and filter_tasks(tasks, overdue_on=\"soon\") raise InvalidValue"
+    ],
+    "depends_on": ["T04"],
+    "test": "test_t05_filter.py"
+  },
+  {
+    "id": "T06",
+    "title": "Sort tasks",
+    "description": "Write `sort_tasks(tasks, by=\"id\")` in `todo/tasks.py`. It returns a new sorted list and leaves `tasks` as it was. `by=\"id\"` sorts by ascending id; `by=\"priority\"` puts the \"high\" tasks first, then \"normal\", then \"low\"; `by=\"due\"` puts the earliest due date first and the tasks without a due date after all the others. Tasks that tie (the same priority, the same due date, or no due date) are ordered by ascending id. Any other `by` raises `InvalidValue`.",
+    "steps": [
+      "For tasks stored with the ids 3, 1, 2: the ids of sort_tasks(tasks) are 1, 2, 3, and tasks itself still has the order 3, 1, 2",
+      "For task 1 (low), task 2 (high), task 3 (normal), task 4 (high): the ids of sort_tasks(tasks, by=\"priority\") are 2, 4, 3, 1",
+      "For task 1 (no due date), task 2 (due \"2026-03-20\"), task 3 (due \"2026-03-01\"), task 4 (due \"2026-03-01\"): the ids of sort_tasks(tasks, by=\"due\") are 3, 4, 2, 1",
+      "sort_tasks(tasks, by=\"title\") raises InvalidValue"
+    ],
+    "depends_on": [],
+    "test": "test_t06_sort.py"
+  },
+  {
+    "id": "T07",
+    "title": "Statistics",
+    "description": "Write `stats(tasks, today)` in `todo/tasks.py`. It returns a dict with exactly the keys \"total\" (the number of tasks), \"open\" (the tasks not done), \"done\" (the done tasks), \"overdue\" (the tasks for which `is_overdue(task, today)` is True) and \"next_due\" (the earliest due date among the open tasks, overdue ones included, or None when no open task has a due date). `today` must be a date; otherwise `stats` raises `InvalidValue`.",
+    "steps": [
+      "stats([], \"2026-03-10\") == {\"total\": 0, \"open\": 0, \"done\": 0, \"overdue\": 0, \"next_due\": None}",
+      "For an open task due \"2026-03-01\", an open task due \"2026-03-20\", an open task without a due date and a done task due \"2026-02-01\": stats(tasks, \"2026-03-10\") == {\"total\": 4, \"open\": 3, \"done\": 1, \"overdue\": 1, \"next_due\": \"2026-03-01\"}",
+      "stats(tasks, \"today\") raises InvalidValue"
+    ],
+    "depends_on": ["T04"],
+    "test": "test_t07_stats.py"
+  },
+  {
+    "id": "T08",
+    "title": "Command line: add and list",
+    "description": "Write `format_task(task)` in `todo/tasks.py` and start the command line in `todo/cli.py`: `main(argv)` with the commands `add` and `list` (spec.md, \"Reports\" and \"Command line\"). `format_task` returns the one line a task is shown as, for example `[ ] 3: Nap !low` or `[x] 2: Pay rent !high (due 2026-03-01)`. `main([FILE, \"add\", TITLE])`, with the optional `--priority P` and `--due DATE` after the title, loads the task file FILE, adds the task with `add_task`, saves the file, prints `added ID` and returns 0. `main([FILE, \"list\"])` prints one `format_task` line per task in the file's order, or the single line `no tasks` when there is none, and returns 0. The options of `list` and the error lines come in later tickets.",
+    "steps": [
+      "format_task of the open task 1 \"Buy milk\" (normal, no due date) == \"[ ] 1: Buy milk\"; of the done task 2 \"Pay rent\" (high, due \"2026-03-01\") == \"[x] 2: Pay rent !high (due 2026-03-01)\"",
+      "With no file at path: main([str(path), \"add\", \"Buy milk\"]) returns 0 and prints `added 1` (read it with pytest's capsys); the file then holds that one task",
+      "main([str(path), \"add\", \"Pay rent\", \"--priority\", \"high\", \"--due\", \"2026-03-01\"]) prints `added 2` and stores the priority and the due date",
+      "main([str(path), \"list\"]) then returns 0 and prints `[ ] 1: Buy milk` and `[ ] 2: Pay rent !high (due 2026-03-01)`; on a path with no file it prints `no tasks`"
+    ],
+    "depends_on": ["T01", "T02"],
+    "test": "test_t08_cli_add_list.py"
+  },
+  {
+    "id": "T09",
+    "title": "Command line: done, remove and error lines",
+    "description": "Add the commands `done` and `remove` to `main` in `todo/cli.py`, and the error lines. `main([FILE, \"done\", ID])` completes the task with `complete_task`, saves the file, prints `done ID` and returns 0; `main([FILE, \"remove\", ID])` removes it with `remove_task`, saves the file, prints `removed ID` and returns 0. From now on, for every command: when a `TodoError` is raised (an unknown id, an empty title, a bad priority or due date, a task file that cannot be loaded), `main` prints one line that starts with `error: `, does not save the task file and returns 1. Bad values must reach `add_task` and raise there: do not let the argument parser reject them.",
+    "steps": [
+      "With a file holding the tasks 1, 2 and 5: main([str(path), \"done\", \"2\"]) returns 0 and prints `done 2`, and the file then holds task 2 with done true",
+      "main([str(path), \"remove\", \"2\"]) returns 0 and prints `removed 2`, and the file then holds the tasks 1 and 5",
+      "main([str(path), \"done\", \"3\"]) returns 1, prints one line that starts with `error: ` and leaves the file unchanged",
+      "main([str(path), \"add\", \"Tax\", \"--priority\", \"urgent\"]) and main([str(path), \"add\", \"   \"]) return 1 with an `error: ` line; so does main([str(path), \"list\"]) on a file whose text is `not json`"
+    ],
+    "depends_on": ["T03", "T04", "T08"],
+    "test": "test_t09_cli_done_remove.py"
+  },
+  {
+    "id": "T10",
+    "title": "Command line: list options and stats",
+    "description": "Finish the command line in `todo/cli.py`. `list` takes the options `--status S`, `--priority P`, `--overdue-on DATE` and `--sort KEY`, in any combination and order: it filters the tasks with `filter_tasks`, then sorts them with `sort_tasks` when `--sort` is given (without it the file's order stays), and prints them as before (`no tasks` when none is left). `main([FILE, \"stats\", TODAY])` prints five lines from `stats(tasks, TODAY)`: `total: N`, `open: N`, `done: N`, `overdue: N` and `next due: DATE` (`next due: none` when there is none), and returns 0. A bad status, priority, sort key or date is an error line with return code 1, raised by the functions of `todo/tasks.py`, not by the argument parser.",
+    "steps": [
+      "With a file holding an open task 1, a done task 2 and an open high-priority task 3: main([str(path), \"list\", \"--status\", \"open\"]) prints the lines of the tasks 1 and 3 only; with \"--priority\", \"high\" added, the line of task 3 only",
+      "main([str(path), \"list\", \"--sort\", \"priority\"]) prints the high-priority tasks first; main([str(path), \"list\", \"--status\", \"done\", \"--overdue-on\", \"2026-03-10\"]) prints `no tasks`",
+      "For a file with an open task due \"2026-03-01\" and a done task: main([str(path), \"stats\", \"2026-03-10\"]) returns 0 and prints `total: 2`, `open: 1`, `done: 1`, `overdue: 1`, `next due: 2026-03-01`",
+      "main([str(path), \"list\", \"--sort\", \"title\"]) and main([str(path), \"stats\", \"today\"]) return 1 and print one line that starts with `error: `"
+    ],
+    "depends_on": ["T05", "T06", "T07", "T09"],
+    "test": "test_t10_cli_list_stats.py"
+  }
+]

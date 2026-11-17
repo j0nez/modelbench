@@ -313,13 +313,56 @@ MIGRATIONS = [
         updated_at REAL NOT NULL
     );
     """,
+    """
+    -- agentic ticket 03: suites.kind gains `sessions` (a CHECK changes only by rebuilding the table)
+    CREATE TABLE suites_new (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('speed', 'quality', 'sessions')),
+        config TEXT NOT NULL DEFAULT '{}',
+        notes TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO suites_new (id, name, kind, config, notes) SELECT id, name, kind, config, notes FROM suites;
+    DROP TABLE suites;
+    ALTER TABLE suites_new RENAME TO suites;
+    CREATE TABLE sessions (          -- one session of a multi-session run: what the agent did, and what the hidden
+        run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,  -- tests say of the workspace it left
+        seq INTEGER NOT NULL,        -- the session's number, from 1
+        started_at REAL NOT NULL,
+        time_s REAL,
+        end_reason TEXT NOT NULL,    -- ended | no-call | max-steps | context-full | cut-reply | timeout | looping |
+                                     -- memory | cancelled | error
+        turns INTEGER NOT NULL,      -- model replies
+        steps INTEGER NOT NULL,      -- tool calls
+        input_tokens INTEGER,        -- prompt tokens, summed over the session's requests
+        output_tokens INTEGER,
+        rediscovery_steps INTEGER,   -- tool calls before the first change to a project file; NULL: it changed none
+        rediscovery_tokens INTEGER,  -- the prompt tokens of the request whose reply made that change
+        commits INTEGER NOT NULL,
+        test_runs INTEGER NOT NULL,
+        files_changed TEXT NOT NULL, -- JSON list: against the session before
+        claimed TEXT NOT NULL,       -- JSON list: ticket ids marked `passes` when it ended (after the guard)
+        flags TEXT NOT NULL,         -- JSON list: tampered, violation, uncommitted, progress-rewritten
+        loop TEXT NOT NULL,          -- JSON: the loop detector's report
+        transcript TEXT NOT NULL,    -- JSON: {calls: [{turn, name, arguments, result, error}], answer, reasoning,
+                                     -- finish_reason, error, tampered: [what the guard put back]}
+        diff TEXT NOT NULL,          -- the workspace against the session before, unified
+        bundle TEXT NOT NULL,        -- the session's git bundle: a file name in the run's folder
+        -- what `rescore` writes again from the bundle, with no model:
+        verified TEXT NOT NULL,      -- JSON list: ticket ids whose hidden tests pass
+        regressions TEXT NOT NULL,   -- JSON list: verified after the session before, failing now
+        checks TEXT NOT NULL,        -- JSON: {ticket id: {passed, output, seconds}}, each hidden test file's run
+        PRIMARY KEY (run_id, seq)
+    );
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
                 "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress",
-                "served_as", "raw", "start", "sampler", "base", "suites", "messages"}
+                "served_as", "raw", "start", "sampler", "base", "suites", "messages", "files_changed", "claimed",
+                "loop", "transcript", "verified", "regressions", "checks"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -897,3 +940,18 @@ class Store:
         return [_row(r) for r in self.db.execute(
             "SELECT p.*, s.value, s.passed, s.explanation, s.metrics, s.scorer FROM predictions p LEFT JOIN scores s "
             "ON s.run_id = p.run_id AND s.seq = p.seq WHERE p.run_id = ? ORDER BY p.seq", (run_id,))]
+
+    # the sessions of a multi-session run (agentic ticket 03)
+
+    def add_session(self, run_id, session):
+        """Store one session (the sessions columns but run_id; `seq` is its number, from 1)."""
+        self._insert("sessions", [{"run_id": run_id, **session}])
+
+    def sessions(self, run_id):
+        """A run's sessions in order."""
+        return self._select("sessions", run_id)
+
+    def set_session_checks(self, run_id, seq, verified, regressions, checks):
+        """Replace what the hidden tests say of one session (a rescore)."""
+        self.db.execute("UPDATE sessions SET verified = ?, regressions = ?, checks = ? WHERE run_id = ? AND seq = ?",
+                        (json.dumps(verified), json.dumps(regressions), json.dumps(checks), run_id, seq))

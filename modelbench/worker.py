@@ -13,13 +13,18 @@ import time
 import psutil
 
 from . import gguf, runs, speed
+from .quality import sessions
 from .quality import suite as quality
 from .runs import RunError
 
-EXECUTORS = {"speed": speed.execute, "quality": quality.execute}
-REQUIRED = {"speed": ("ladder", "output_tokens", "repetitions"), "quality": ("tests",)}  # config keys a run needs
+EXECUTORS = {"speed": speed.execute, "quality": quality.execute, "sessions": sessions.execute}
+REQUIRED = {"speed": ("ladder", "output_tokens", "repetitions"), "quality": ("tests",),  # config keys a run needs
+            "sessions": ("project",)}
+# overrides a kind has no use for: refused rather than kept in a config they would only seem to change
+UNUSED = {"sessions": ("ladder", "repetitions", "output_tokens", "warmup", "limit", "tests", "per_cell")}
 CANCELLABLE = ("queued", "running")
-NEEDS_CTX = {"speed": speed.needs_ctx, "quality": quality.needs_ctx}  # (tokens, longest prompt) or None
+NEEDS_CTX = {"speed": speed.needs_ctx, "quality": quality.needs_ctx,  # (tokens, longest prompt) or None
+             "sessions": sessions.needs_ctx}
 CTX_STEP = 256  # a raised ctx is rounded up to this
 
 
@@ -92,7 +97,7 @@ def _fit_ctx(suite_name, kind, config, model, ctx, given):
         return ctx, {**config, "ctx_short": why}
     trained = gguf.trained_ctx(model["path"])
     if trained and tokens > trained:
-        what = "ladder or output_tokens" if kind == "speed" else "lengths or max_tokens"
+        what = {"speed": "ladder or output_tokens", "sessions": "context_tokens"}.get(kind, "lengths or max_tokens")
         raise RunError(f"suite {suite_name!r} needs ctx {tokens:,} for its {tokens_text(longest)} prompts, above the "
                        f"{trained:,} {model['name']} was trained for: lower the suite's {what}")
     raised = min(rounded_ctx(tokens), trained) if trained else rounded_ctx(tokens)
@@ -107,6 +112,8 @@ def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, fla
     suite = store.suite(suite_name)
     if suite is None:
         raise RunError(f"no suite {suite_name!r}; `modelbench suites` lists them")
+    if unused := [k for k in UNUSED.get(suite["kind"], ()) if overrides.get(k) is not None]:
+        raise RunError(f"suite {suite_name!r} is a {suite['kind']} suite: {', '.join(unused)} mean nothing for it")
     server, model = runs.resolve(store, server_name, model_name, runs.ADAPTERS)
     config = {**suite["config"], **{k: v for k, v in overrides.items() if v is not None}}
     if flags:
@@ -125,6 +132,11 @@ def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, fla
             raise RunError(f"suite {suite_name!r}: limit counts samples of the fixed-set tests, and every test here "
                            "is a generated recall test: a shorter run takes per_cell 1, fewer lengths or depths, or "
                            "fewer tests")
+    if suite["kind"] == "sessions":
+        try:
+            config = sessions.check_config(config)
+        except ValueError as exc:
+            raise RunError(f"suite {suite_name!r}: {exc}") from exc
     ctx, config = _fit_ctx(suite_name, suite["kind"], config, model,
                            ctx or profile_ctx or model["ctx"] or runs.DEFAULT_CTX, given=bool(ctx))
     return store.new_run("suite", status="queued", suite=suite_name, config=config, model_id=model["id"],

@@ -123,3 +123,46 @@ def test_profiles_list_and_queue_a_run(home, capsys):
     assert run["config"]["profile"] == "9b-brain" and run["ctx"] == 12800
     with pytest.raises(SystemExit, match="--model and --server"):
         main(["run", "speed", "--queue-only"])
+
+
+def test_a_sessions_run_is_shown_and_rescored_as_one(home, capsys, monkeypatch):
+    from test_views import SESSIONS
+
+    from modelbench.quality import sessions
+    from modelbench.store import Store
+    main(["init"])
+    main(["add-model", "9b", "D:/x/Q-9B-Q4_K_M.gguf", "--ctx", "4096"])
+    with Store(home / "modelbench.db") as store:
+        config = {**store.suite("sessions")["config"], "session_cap": 3}
+        run_id = store.new_run("suite", status="done", suite="sessions", model_id=store.model("9b")["id"],
+                               config=config, result={"workspace": "work/run-1/workspace",
+                                                      **sessions.summarize(["T1", "T2", "T3"], SESSIONS, "stalled")})
+        for row in SESSIONS:
+            store.add_session(run_id, row)
+        empty = store.new_run("suite", status="done", suite="sessions", config=config, result={})
+    capsys.readouterr()
+    main(["result", str(run_id)])
+    out = capsys.readouterr().out
+    assert "suite    sessions: project todo, workflow default, thinking off, 30 turns per session" in out
+    assert "end      stalled after 3 of at most 3 sessions: 2 of 3 tickets verified · false claims T3" in out
+    assert "curve    0.33 0.00 0.67" in out and f"folder   {home / 'work' / 'run-1' / 'workspace'}" in out
+    lines = [line.split() for line in out.splitlines()]
+    assert ["2", "ended", "5", "/", "9", "0", "of", "3", "-", "T1", "T1", "-"] == lines[-3][:12]  # session 2
+    assert "spill    no" in out
+
+    def rescore(store, rid):  # the bundles' tests pass for every ticket now
+        store.update_run(rid, result={**store.run(rid)["result"], "end": "all-pass"})
+    real = sessions.rescore
+    monkeypatch.setattr(sessions, "rescore", rescore)
+    main(["rescore", str(run_id)])
+    assert "end      all-pass after 3" in capsys.readouterr().out
+    monkeypatch.setattr(sessions, "rescore", real)
+    with pytest.raises(SystemExit, match=f"run {empty} has no sessions to verify"):
+        main(["rescore", str(empty)])
+    with pytest.raises(SystemExit, match="'sessions' is a sessions suite: ladder, repetitions mean nothing for it"):
+        main(["run", "sessions", "--model", "9b", "--server", "llama-server", "--ladder", "512", "--reps", "2",
+              "--queue-only"])
+    main(["suites"])
+    out = capsys.readouterr().out
+    assert "sessions       sessions Can the model finish" in out
+    assert "\n                        context: needs 32,768 tokens: a session's conversation" in out
