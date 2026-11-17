@@ -159,6 +159,17 @@ def test_a_sessions_run_is_shown_and_rescored_as_one(home, capsys, monkeypatch):
     monkeypatch.setattr(sessions, "rescore", real)
     with pytest.raises(SystemExit, match=f"run {empty} has no sessions to verify"):
         main(["rescore", str(empty)])
+    with pytest.raises(SystemExit, match=f"run {run_id} can't be continued: it finished \\(all-pass\\)"):
+        main(["continue", str(run_id)])
+    from modelbench.quality import workspace
+    with Store(home / "modelbench.db") as store:
+        store.update_run(run_id, status="interrupted")
+    workspace.run_dir(run_id).mkdir(parents=True)
+    for row in SESSIONS:
+        (workspace.run_dir(run_id) / row["bundle"]).write_bytes(b"")
+    capsys.readouterr()
+    main(["continue", str(run_id), "--queue-only"])
+    assert capsys.readouterr().out == f"queued run {empty + 1}: run {run_id} from after its session 3\n"
     with pytest.raises(SystemExit, match="'sessions' is a sessions suite: ladder, repetitions mean nothing for it"):
         main(["run", "sessions", "--model", "9b", "--server", "llama-server", "--ladder", "512", "--reps", "2",
               "--queue-only"])

@@ -28,10 +28,15 @@ passed for the first time (`stalled`), at the session cap (`session-cap`: the co
 run's time cap (`time-cap`, checked between sessions), on the memory guard or a cancel (`memory`, `cancelled`), or when
 a session's request failed (`error`, flagged `request-error`). `rescore` reads each session's files back from its
 bundle and runs the hidden tests again, with no server and no model.
+
+A run that a hang, a stop, an error or the memory guard cut off goes on as a new run (`worker.continue_run`, agentic
+ticket 12): its config names the old run in `continue_from`, the old sessions and bundles are copied in, the workspace
+is rebuilt from the last bundle, and it carries on with the next session. It is flagged `continued`.
 """
 
 import json
 import math
+import shutil
 import time
 from collections import Counter
 
@@ -278,13 +283,14 @@ def _workspace_path(run_id):
 
 
 def _run_facts(cfg, run_id):
-    return {"project": cfg.get("project"), "workflow": cfg.get("workflow", DEFAULTS["workflow"]),
-            "workspace": _workspace_path(run_id)}
+    facts = {"project": cfg.get("project"), "workflow": cfg.get("workflow", DEFAULTS["workflow"]),
+             "workspace": _workspace_path(run_id)}
+    return {**facts, "continued_from": cfg["continue_from"]} if cfg.get("continue_from") else facts
 
 
 def _flags(sessions, ids, cfg):
     """The run flags its stored sessions earn."""
-    flags = set()
+    flags = {"continued"} if cfg.get("continue_from") else set()  # its sessions came from two server starts
     for flag in ("tampered", "oracle-reach"):
         if any(flag in (s["flags"] or []) for s in sessions):
             flags.add(flag)
@@ -298,23 +304,60 @@ def _flags(sessions, ids, cfg):
     return flags
 
 
+def check_continuable(store, run):
+    """RunError unless `run` (a cut-off sessions run) has what a continuation starts from: stored sessions, each
+    with its bundle on disk, the last not all-pass."""
+    rows = store.sessions(run["id"])
+    if not rows:
+        raise RunError(f"run {run['id']} has no stored session to continue from: queue it again instead")
+    folder = workspace.run_dir(run["id"])
+    for s in rows:
+        if not (folder / s["bundle"]).is_file():
+            raise RunError(f"run {run['id']} can't be continued: {s['bundle']} is gone from {folder}")
+    if set(_tickets(run["config"] or {}, run["result"])) <= set(rows[-1]["verified"] or []):
+        raise RunError(f"run {run['id']} passed every ticket already: there is nothing to continue")
+
+
+def _carry_over(store, old, run_id, ws):
+    """A continued run's start (agentic ticket 12): run `old`'s sessions and bundles copied into this run, the
+    workspace rebuilt from the last bundle. The copied rows."""
+    rows = store.sessions(old)
+    for s in rows:
+        shutil.copyfile(workspace.run_dir(old) / s["bundle"], ws.folder / s["bundle"])
+        store.add_session(run_id, {k: v for k, v in s.items() if k != "run_id"})
+    ws.restore(ws.folder / rows[-1]["bundle"], rows[-1]["seq"])
+    return rows
+
+
 def measure(store, run_id, suite):
-    """The run's sessions until a run end; the flags the run earns."""
+    """The run's sessions until a run end; the flags the run earns. A continued run (`continue_from`) starts after
+    the sessions it carries over, and they count for its session cap, stall and time cap."""
     cfg = {**DEFAULTS, **suite.config}
     proj = project.load(cfg["project"])
     ids = proj.ticket_ids()
     ws = workspace.Workspace(workspace.run_dir(run_id), proj)
     try:
-        ws.setup()
+        carried = _carry_over(store, cfg["continue_from"], run_id, ws) if cfg.get("continue_from") else []
+        if not carried:
+            ws.setup()
     except GitError as exc:
         raise ValueError(f"the workspace's git: {exc}") from exc
     ctx = quality.server_ctx(suite.info, suite.launch.ctx)
     cap = session_cap(cfg, proj)
     facts = _run_facts(cfg, run_id)
     store.update_run(run_id, result=facts)
-    suite.capture.event(f"sessions on project {proj.name}: {len(ids)} tickets, at most {cap} sessions, ctx {ctx}")
+    suite.capture.event(f"sessions on project {proj.name}: {len(ids)} tickets, at most {cap} sessions, ctx {ctx}"
+                        + (f", continuing run {cfg['continue_from']} after its session {len(carried)}"
+                           if carried else ""))
     flags = set(quality.template_flags(suite.info))
     started, before, ever, stall, n, end = time.monotonic(), [], set(), 0, 0, None
+    for s in carried:
+        new = set(s["verified"] or []) - ever
+        ever |= new
+        stall = 0 if new else stall + 1
+        before, n, started = s["verified"] or [], s["seq"], started - (s["time_s"] or 0)
+    if carried and n >= cap:
+        end = "session-cap"
     while end is None:
         n += 1
         store.set_progress(run_id, done=n - 1, total=cap, unit="sessions", current=f"session {n}")

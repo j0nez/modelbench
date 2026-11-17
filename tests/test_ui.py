@@ -695,3 +695,24 @@ async def test_the_colours_are_stored_and_become_the_tokens(seeded):
     assert (t["accent"], t["bg"], t["s1"]) == ("#e11d48", "#f4f3ef", "#2a78d6")
     assert theme.chart_theme(t)["color"][:2] == ["#2a78d6", "#eb6834"]
     assert theme.tokens({"theme": "dark", "accent": "#123456", "tone": "slate"}, "dark")["accent"] == "#123456"
+
+
+async def test_a_cut_off_sessions_run_offers_to_continue_and_the_new_run_links_back(seeded):
+    from test_views import SESSIONS
+
+    from modelbench.quality import workspace
+    store, _ = seeded
+    cut = _sessions_run(store, status="interrupted")
+    workspace.run_dir(cut).mkdir(parents=True)
+    for row in SESSIONS:
+        (workspace.run_dir(cut) / row["bundle"]).write_bytes(b"")
+    done = _sessions_run(store)
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/run/{done}")
+        await user.should_see("session-cap after 3")
+        await user.should_not_see(marker="sessions-continue")
+        await user.open(f"/run/{cut}")
+        user.find(marker="sessions-continue").click()
+        await user.should_see(f"continues run {cut} after its last stored session", retries=50)  # the new run's page
+        new = store.runs(limit=1)[0]
+        assert new["status"] == "queued" and new["config"]["continue_from"] == cut and new["id"] != cut

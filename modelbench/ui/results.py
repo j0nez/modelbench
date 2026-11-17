@@ -433,6 +433,21 @@ def _sessions_detail(r, rows):
     summary = views.session_summary(r, rows)
     ui.label("Sessions").classes("text-lg mt-2")
     ui.label(summary["text"]).classes("text-sm").mark("sessions-summary")
+    if old := (r.get("config") or {}).get("continue_from"):  # queued, it has no result yet
+        ui.link(f"continues run {old} after its last stored session", f"/run/{old}").classes("text-sm").mark(
+            "sessions-continues")
+    if r["status"] in worker.CONTINUABLE and rows:
+        def carry_on():
+            try:
+                with app.store() as s:
+                    new = worker.continue_run(s, r["id"])
+            except RunError as exc:
+                _notify_error(exc)
+                return
+            ui.notify(f"queued run {new}: this run from after its session {rows[-1]['seq']}")
+            ui.navigate.to(f"/run/{new}")
+        ui.button(f"Continue from session {rows[-1]['seq']}", icon="play_arrow", on_click=carry_on).props(
+            "flat dense").mark("sessions-continue")
     if summary["workspace"]:
         with ui.row().classes("items-center gap-2"):
             ui.label("workspace" + (" (as the last session left it)" if r["status"] not in LIVE else "") + ":").classes(

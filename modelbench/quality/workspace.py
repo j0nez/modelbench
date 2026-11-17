@@ -81,7 +81,8 @@ def session_name(n):
 
 
 class Workspace:
-    """A run's workspace: `setup()` once, then per session `begin_session()`, the model's `call`s, `close_session(n)`.
+    """A run's workspace: `setup()` once (or `restore()` from a cut-off run's last bundle), then per session
+    `begin_session()`, the model's `call`s, `close_session(n)`.
     `revision` goes up with every change to a file; `code_edits` counts the session's changes to files other than the
     state files; `commits` the session's commits."""
 
@@ -103,6 +104,19 @@ class Workspace:
         self.git.init(self.root)
         self.git.commit_all(self.root, "Project skeleton")
         self.last = self.git.snapshot(self.root, session_name(0))
+
+    def restore(self, bundle, n):
+        """Make the workspace as session `n` left it, from its bundle (a continued run, agentic ticket 12): the
+        agent's commits as HEAD, what it left uncommitted as uncommitted changes, the guarded plan."""
+        self.root.mkdir(parents=True)
+        self.git.init(self.root)
+        snapshot = f"refs/snapshots/{session_name(n)}"
+        self.git.run(self.root, "fetch", "-q", str(bundle), f"{snapshot}:{snapshot}")
+        self.git.run(self.root, "update-ref", "refs/heads/main", f"{snapshot}^")  # its parent: HEAD at the snapshot
+        self.git.run(self.root, "read-tree", "-u", "--reset", snapshot)  # the working tree, deletions included
+        self.git.run(self.root, "reset", "-q")  # the index back to HEAD
+        self.plan = self._read(feature_list.NAME)
+        self.last = self.git.text(self.root, "rev-parse", snapshot)
 
     def files(self):
         """{relative posix name: text} of the working tree, git's own folder left out."""

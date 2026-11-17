@@ -235,6 +235,30 @@ def test_a_sessions_bundle_gives_its_files_back_with_no_workspace(ws, tmp_path):
     assert list((tmp_path / "rescore").iterdir()) == [tmp_path / "rescore" / "gitconfig"]
 
 
+def test_a_workspace_is_rebuilt_from_a_sessions_bundle_as_that_session_left_it(ws):
+    ws.call("write_file", {"path": "calc.py", "content": ws.project.reference["calc.py"]})
+    ws.call("git_commit", {"message": "T1: add"})
+    ws.call("write_file", {"path": "notes/later.txt", "content": "not committed\n"})
+    (ws.root / "calc.py").unlink()  # a deletion left uncommitted
+    plan = _plan(ws)
+    plan[0]["passes"] = True
+    _set_plan(ws, plan)
+    first = ws.close_session(1)
+
+    again = Workspace(run_dir(8), ws.project)
+    (again.folder / first["bundle"]).write_bytes((ws.folder / first["bundle"]).read_bytes())
+    again.restore(again.folder / first["bundle"], 1)
+    assert again.files() == first["files"] and "calc.py" not in again.files()
+    assert again.git.text(again.root, "log", "--format=%s") == "T1: add\nProject skeleton"  # HEAD: the agent's commit
+    assert again.git.uncommitted(again.root, first["snapshot"])
+    assert again.plan == (ws.root / feature_list.NAME).read_text(encoding="utf-8") and _plan(again) == plan
+    again.begin_session()
+    again.call("write_file", {"path": "progress.md", "content": (again.root / "progress.md").read_text() + "\nS2.\n"})
+    second = again.close_session(2)
+    assert second["claimed"] == ["T1"] and second["tampered"] == [] and second["files_changed"] == ["progress.md"]
+    assert second["flags"] == ["uncommitted"]
+
+
 def test_git_runs_with_the_harness_config_not_the_owners(ws, tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_AUTHOR_NAME", "The Owner")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "owner.gitconfig"))

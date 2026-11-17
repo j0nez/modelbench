@@ -342,6 +342,16 @@ def cmd_run(store, args):
         _show_run(store, run_id)
 
 
+def cmd_continue(store, args):
+    run_id = worker.continue_run(store, args.run)
+    print(f"queued run {run_id}: run {args.run} from after its session {len(store.sessions(args.run))}")
+    if args.queue_only:
+        return
+    _drain(store)
+    if store.run(run_id)["status"] not in ("queued", "running"):
+        _show_run(store, run_id)
+
+
 def cmd_resume(store, args):
     ran = _drain(store)
     print(f"ran {ran}" if ran else "nothing queued")
@@ -538,6 +548,11 @@ def parser():
     c.add_argument("--thinking", choices=["on", "off"], help="quality: let the model think (default: the suite's)")
     c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
     command("resume", cmd_resume, "run what is queued (after a restart, or runs queued with --queue-only)")
+    c = command("continue", cmd_continue, "carry a sessions run that a hang, a stop, an error or the memory guard cut "
+                                          "off on from its last stored session, as a new run (loads a real model: "
+                                          "owner's call)")
+    c.add_argument("run", type=int)
+    c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
     command("queue", cmd_queue, "the worker, the running run and what waits")
     c = command("cancel", cmd_cancel, "cancel a queued run, or stop a running one")
     c.add_argument("run", type=int)

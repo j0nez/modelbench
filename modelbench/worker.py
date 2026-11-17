@@ -144,6 +144,30 @@ def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, fla
                          ctx=ctx, queued_at=time.time())
 
 
+CONTINUABLE = ("interrupted", "failed", "aborted-memory", "cancelled")
+
+
+def continue_run(store, run_id):
+    """Queue a new run that carries a cut-off sessions run on from its last stored session (agentic ticket 12): the
+    same config, server, model and ctx, with `continue_from`. The old run is left as it is. Its id."""
+    run = store.run(run_id)
+    if run is None:
+        raise RunError(f"no run {run_id}")
+    suite = store.suite(run["suite"]) if run["kind"] == "suite" and run["suite"] else None
+    if (suite or {}).get("kind") != "sessions":
+        raise RunError(f"run {run_id} is not a sessions run: only a sessions run can be continued")
+    if run["status"] in CANCELLABLE:
+        raise RunError(f"run {run_id} is still {run['status']}: let it finish or cancel it first")
+    if run["status"] not in CONTINUABLE:
+        end = (run["result"] or {}).get("end") or run["status"]
+        raise RunError(f"run {run_id} can't be continued: it finished ({end}); only a run cut off by a hang, a stop, "
+                       "an error or the memory guard can")
+    sessions.check_continuable(store, run)
+    config = {**run["config"], "continue_from": run_id}
+    return store.new_run("suite", status="queued", suite=run["suite"], config=config, model_id=run["model_id"],
+                         server_id=run["server_id"], family=run["family"], ctx=run["ctx"], queued_at=time.time())
+
+
 def drain(store, probe=None, stop=lambda: False):
     """Run queued runs until none is left or `stop()` says so: (the ids run, None), or (None, the live worker's
     {pid, created}) when another process is the worker. A Ctrl+C ends the current run as `interrupted` and leaves the

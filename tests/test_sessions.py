@@ -290,3 +290,54 @@ def test_the_memory_guard_mid_run_keeps_the_sessions_done_so_far(store, calc, tm
     assert rows[0]["verified"] == rows[1]["verified"] == ["T1"]
     result = finished["result"]
     assert result["end"] == "memory" and result["sessions"] == 2 and result["curve"] == [0.333, 0.333]
+
+
+def test_a_run_cut_off_after_its_first_session_is_continued_from_its_bundle(store, calc, tmp_path, free_port,
+                                                                           no_other_servers):
+    from conftest import FakeProbe
+    cut, rows = run(store, tmp_path, free_port, GOOD[:1], session_cap=1)
+    assert cut["status"] == "done" and [r["verified"] for r in rows] == [["T1"]]
+    config = {k: v for k, v in cut["config"].items() if k != "session_cap"}
+    store.update_run(cut["id"], status="interrupted", config=config)  # as a hang leaves it, the cap as the suite's
+    (workspace.run_dir(cut["id"]) / "workspace" / "half.py").write_text("x = 1\n")  # the cut session's edit
+    (tmp_path / "script.json").write_text(json.dumps({MARKER: {"sessions": GOOD[1:]}}), encoding="utf-8")
+
+    run_id = worker.continue_run(store, cut["id"])
+    worker.drain(store, probe=FakeProbe())
+    finished, rows = store.run(run_id), store.sessions(run_id)
+    assert finished["status"] == "done", finished["error"]
+    assert finished["config"]["continue_from"] == cut["id"] and finished["ctx"] == cut["ctx"]
+    result = finished["result"]
+    assert result["end"] == "all-pass" and result["curve"] == [0.333, 0.667, 1.0] and result["sessions"] == 3
+    assert result["continued_from"] == cut["id"] and "continued" in finished["flags"]
+    assert [r["seq"] for r in rows] == [1, 2, 3] and rows[0]["diff"] == store.sessions(cut["id"])[0]["diff"]
+    assert rows[1]["rediscovery_steps"] == 2 and rows[1]["flags"] == [] and rows[1]["claimed"] == ["T1", "T2"]
+    folder = workspace.run_dir(run_id)
+    assert sorted(p.name for p in folder.glob("*.bundle")) == ["session-01.bundle", "session-02.bundle",
+                                                                "session-03.bundle"]
+    assert not (folder / "workspace" / "half.py").exists()  # the cut session's edit is lost with it
+    assert store.run(cut["id"])["status"] == "interrupted" and len(store.sessions(cut["id"])) == 1  # left as it was
+    again = sessions.rescore(store, run_id)
+    assert again["curve"] == result["curve"] and again["verified"] == result["verified"]
+
+
+def test_only_a_cut_sessions_run_with_its_sessions_and_bundles_can_be_continued(store, calc, tmp_path, free_port,
+                                                                               no_other_servers):
+    done, _ = run(store, tmp_path, free_port, GOOD[:1], session_cap=1)
+    with pytest.raises(RunError, match="it finished"):
+        worker.continue_run(store, done["id"])
+    store.update_run(done["id"], status="running")
+    with pytest.raises(RunError, match="still running"):
+        worker.continue_run(store, done["id"])
+    store.update_run(done["id"], status="failed")
+    (workspace.run_dir(done["id"]) / "session-01.bundle").unlink()
+    with pytest.raises(RunError, match="session-01.bundle is gone"):
+        worker.continue_run(store, done["id"])
+    empty = store.new_run("suite", status="interrupted", suite="project", config={"project": "calc"})
+    with pytest.raises(RunError, match="no stored session"):
+        worker.continue_run(store, empty)
+    speed = store.new_run("bench", status="interrupted")
+    with pytest.raises(RunError, match="not a sessions run"):
+        worker.continue_run(store, speed)
+    with pytest.raises(RunError, match="no run 999"):
+        worker.continue_run(store, 999)
