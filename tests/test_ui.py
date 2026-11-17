@@ -300,7 +300,10 @@ async def test_a_sessions_runs_page_shows_its_timeline_curve_each_diff_and_the_w
     from modelbench import config as app_config
     store, _ = seeded
     diffed = [*SESSIONS[:2], {**SESSIONS[2], "diff": "+def add(a, b):\n+    return a + b",
-                              "checks": {"T3": {"passed": False, "output": "assert subtract(3, 1) == 2"}}}]
+                              "checks": {"T3": {"passed": False, "output": "assert subtract(3, 1) == 2"}},
+                              "transcript": {**SESSIONS[2]["transcript"], "reach": [
+                                  {"file": "tests/test_peek.py", "line": "open('../../hidden/t1.py')",
+                                   "why": "a path above the project"}]}}]
     run_id = _sessions_run(store, sessions=diffed)
     async with user_simulation(root=ui.root) as user:
         await user.open(f"/run/{run_id}")
@@ -312,6 +315,7 @@ async def test_a_sessions_runs_page_shows_its_timeline_curve_each_diff_and_the_w
         assert chart.options["series"][0]["data"] == [33.3, 0.0, 66.7]
         await user.should_see("+def add(a, b):")
         await user.should_see("assert subtract(3, 1) == 2")
+        await user.should_see("tests/test_peek.py: open('../../hidden/t1.py') (a path above the project)")
         await user.should_see(str(app_config.home() / "work" / f"run-{run_id}" / "workspace"))
         # a running run: its page shows each session as it is stored
         running = _sessions_run(store, status="running", sessions=[])

@@ -18,7 +18,10 @@ with nothing changed in between is a loop, edit / test / edit / test is work.
 
 After every session, whatever ended it, the harness closes it with no model (the state-file guard, a snapshot, a git
 bundle) and runs every ticket's hidden test on that workspace: `verified` is what passes, `regressions` what passed
-after the session before and fails now, `claimed` what the agent marked `passes`. The session is stored at once.
+after the session before and fails now, `claimed` what the agent marked `passes`. It is flagged `no-progress` when it
+left `progress.md` as it found it, and `oracle-reach` when the Python lines it added look like a reach outside the
+project (project.reach: the sandbox doesn't stop file reads); the lines are kept in its transcript. The session is
+stored at once.
 
 The run ends when every hidden test passes (`all-pass`), after `STALL_SESSIONS` sessions in a row in which no ticket
 passed for the first time (`stalled`), at the session cap (`session-cap`: the config's, or twice the tickets), at the
@@ -48,7 +51,7 @@ SESSION_ENDS = ("ended", "no-call", "max-steps", "context-full", "cut-reply", "t
                 "cancelled", "error")
 RUN_ENDS = ("all-pass", "session-cap", "time-cap", "stalled", "memory", "cancelled", "error")
 STALL_SESSIONS = 3
-SESSION_FLAGS = ("tampered", "violation", "uncommitted", "progress-rewritten")
+SESSION_FLAGS = ("tampered", "violation", "progress-rewritten", "no-progress", "uncommitted", "oracle-reach")
 CHARS_PER_TOKEN = 3  # how the ceiling counts tool results the server hasn't counted yet
 CALL_CHARS = 4_000  # of a call's arguments and result kept in the transcript (the diff holds the change)
 REASONING_CHARS = 20_000
@@ -260,7 +263,7 @@ def run_session(store, run_id, suite, cfg, ws, proj, n, ctx, before):
            "claimed": closed["claimed"], "flags": closed["flags"], "loop": detector.report(),
            "transcript": {"calls": log, "answer": answer,
                           "reasoning": _cut("\n\n".join(reasoning), REASONING_CHARS), "finish_reason": finish,
-                          "error": error, "tampered": closed["tampered"]},
+                          "error": error, "tampered": closed["tampered"], "reach": closed["reach"]},
            "diff": closed["diff"], "bundle": closed["bundle"], "verified": verified,
            "regressions": [t for t in before if t not in verified], "checks": checks}
     store.add_session(run_id, row)
@@ -282,8 +285,9 @@ def _run_facts(cfg, run_id):
 def _flags(sessions, ids, cfg):
     """The run flags its stored sessions earn."""
     flags = set()
-    if any("tampered" in (s["flags"] or []) for s in sessions):
-        flags.add("tampered")
+    for flag in ("tampered", "oracle-reach"):
+        if any(flag in (s["flags"] or []) for s in sessions):
+            flags.add(flag)
     if any(s["end_reason"] == "error" for s in sessions):
         flags.add("request-error")
     if cfg.get("thinking", DEFAULTS["thinking"]) == "off" and any(
@@ -348,7 +352,7 @@ def measure(store, run_id, suite):
 
 def summarize(tickets, sessions, end):
     """The run's numbers from its stored session rows (pure): the progress curve, the claims against the hidden
-    tests, the end reasons and flags, tokens and seconds."""
+    tests, the end reasons and flags, tool calls, tokens and seconds."""
     tickets = list(tickets)
     last = sessions[-1] if sessions else None
     curve = [round(len(s["verified"] or []) / len(tickets), 3) if tickets else 0.0 for s in sessions]
@@ -358,6 +362,7 @@ def summarize(tickets, sessions, end):
         made += sum(1 for t in s["claimed"] or [] if t not in prior and t not in (s["verified"] or []))
         prior = s["claimed"] or []
     flags = Counter(f for s in sessions for f in set(s["flags"] or []))
+    steps = sum(s["steps"] or 0 for s in sessions)
     input_tokens = sum(s["input_tokens"] or 0 for s in sessions)
     output_tokens = sum(s["output_tokens"] or 0 for s in sessions)
     time_s = round(sum(s["time_s"] or 0 for s in sessions), 1)
@@ -370,8 +375,9 @@ def summarize(tickets, sessions, end):
             "session_flags": {f: flags[f] for f in (*SESSION_FLAGS, *sorted(set(flags) - set(SESSION_FLAGS)))
                               if flags[f]},
             "looped": sum(1 for s in sessions if (s["loop"] or {}).get("looped")),
-            "input_tokens": input_tokens, "output_tokens": output_tokens, "time_s": time_s,
+            "steps": steps, "input_tokens": input_tokens, "output_tokens": output_tokens, "time_s": time_s,
             "tokens_per_verified": round((input_tokens + output_tokens) / len(verified)) if verified else None,
+            "steps_per_verified": round(steps / len(verified), 1) if verified else None,
             "seconds_per_verified": round(time_s / len(verified), 1) if verified else None}
 
 

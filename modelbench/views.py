@@ -275,7 +275,9 @@ def session_summary(run, sessions):
     cap = config.get("session_cap") or 0  # as sessions.session_cap: 0 is twice the tickets
     cap = cap if cap > 0 else 2 * len(tickets) if tickets else (run.get("progress") or {}).get("total")
     end = out.get("end") or ("running" if run.get("status") in ("queued", "running") else run.get("status"))
-    per = (f"{out['tokens_per_verified']:,} tokens and {out['seconds_per_verified']} s per verified ticket"
+    steps = out.get("steps_per_verified")  # not in a result stored before agentic ticket 11
+    per = (f"{out['tokens_per_verified']:,} tokens" + (f", {steps} tool calls" if steps is not None else "")
+           + f" and {out['seconds_per_verified']} s per verified ticket"
            if out.get("tokens_per_verified") is not None else "no verified ticket")
     text = (f"{end} after {out['sessions']}" + (f" of at most {cap}" if cap else "") + " sessions: "
             f"{len(out['verified'])} of {len(tickets)} tickets verified · false claims "
@@ -322,7 +324,8 @@ def _short(text, limit=CALL_TEXT):
 
 def session_detail(session):
     """One session opened up: its diff, its tool calls (arguments and result cut short), the hidden tests that fail
-    after it with their output, its last answer and error."""
+    after it with their output, the lines it added that look like a reach outside the project, its last answer and
+    error."""
     transcript = session["transcript"] or {}
     return {"diff": session["diff"] or "", "bundle": session["bundle"],
             "calls": [{"turn": c.get("turn"), "name": c.get("name"), "arguments": _short(c.get("arguments")),
@@ -330,4 +333,5 @@ def session_detail(session):
                       for c in transcript.get("calls") or []],
             "failing": [(t, c.get("output") or "") for t, c in (session["checks"] or {}).items()
                         if not c.get("passed")],
+            "reach": [f"{r.get('file')}: {r.get('line')} ({r.get('why')})" for r in transcript.get("reach") or []],
             "answer": transcript.get("answer") or "", "error": transcript.get("error")}

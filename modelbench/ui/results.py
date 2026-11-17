@@ -469,6 +469,11 @@ def _sessions_detail(r, rows):
                 ui.table(columns=[{"name": c, "label": c, "field": c, "align": "left"} for c in CALL_COLUMNS],
                          rows=[{**c, "key": i} for i, c in enumerate(detail["calls"])], row_key="key").props(
                     "dense flat wrap-cells").classes("w-full")
+            if detail["reach"]:
+                ui.label("Lines it added that may reach outside the project (the hidden tests or the reference): "
+                         "read them before trusting this run's score").classes("text-sm text-negative")
+                ui.label("\n".join(detail["reach"])).classes(
+                    "font-mono text-xs whitespace-pre overflow-auto max-h-48").mark(f"session-{s['seq']}-reach")
             for ticket, output in detail["failing"]:
                 ui.label(f"{ticket} fails:").classes("text-sm font-medium")
                 ui.label(output or "(no output)").classes("font-mono text-xs whitespace-pre overflow-auto max-h-48")

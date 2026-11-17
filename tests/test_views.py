@@ -161,15 +161,20 @@ def test_a_sessions_runs_summary_comes_from_its_result_or_from_the_sessions_whil
     monkeypatch.setenv("MODELBENCH_HOME", str(tmp_path))
     done = views.session_summary(sessions_run(), SESSIONS)
     assert done["text"] == ("session-cap after 3 of at most 3 sessions: 2 of 3 tickets verified · false claims T3 · "
-                            "missed claims none · 1 regression · 19,200 tokens and 93.0 s per verified ticket")
+                            "missed claims none · 1 regression · 19,200 tokens, 13.5 tool calls and 93.0 s per "
+                            "verified ticket")
     assert done["curve"] == [0.333, 0.0, 0.667] and done["workspace"] == str(tmp_path / "work" / "run-5" / "workspace")
     # running: no summary stored yet, the tickets from the last session's hidden tests, the cap twice the tickets
     first = session(1, ["T1"], ["T1"], checks={t: {"passed": t == "T1", "output": ""} for t in ("T1", "T2", "T3")})
     running = {**sessions_run("running"), "config": {"project": "todo"}}
     live = views.session_summary(running, [first])
     assert live["text"] == ("running after 1 of at most 6 sessions: 1 of 3 tickets verified · false claims none · "
-                            "missed claims none · 0 regressions · 12,800 tokens and 62.0 s per verified ticket")
+                            "missed claims none · 0 regressions · 12,800 tokens, 9.0 tool calls and 62.0 s per "
+                            "verified ticket")
     assert views.session_summary({**running, "result": {}}, [])["workspace"] is None
+    old = {k: v for k, v in sessions_run()["result"].items() if k not in ("steps", "steps_per_verified")}
+    assert views.session_summary({**sessions_run(), "result": old}, SESSIONS)["text"].endswith(
+        "19,200 tokens and 93.0 s per verified ticket")  # a result stored before steps were counted
 
 
 def test_a_session_opened_shows_its_diff_cut_tool_calls_and_failing_hidden_tests():
@@ -181,7 +186,12 @@ def test_a_session_opened_shows_its_diff_cut_tool_calls_and_failing_hidden_tests
     assert detail["calls"][0]["arguments"] == '{"path": "AGENTS.md"}'
     assert detail["calls"][0]["result"] == "x" * views.CALL_TEXT + " …"
     assert detail["calls"][1]["error"] == "tests failed"
-    assert detail["failing"] == [("T2", "assert 0 == 3")]
+    assert detail["failing"] == [("T2", "assert 0 == 3")] and detail["reach"] == []
+    peek = session(2, [], [])
+    peek["transcript"]["reach"] = [{"file": "tests/test_peek.py", "line": "open('../../hidden/t1.py')",
+                                    "why": "a path above the project"}]
+    assert views.session_detail(peek)["reach"] == [
+        "tests/test_peek.py: open('../../hidden/t1.py') (a path above the project)"]
 
 
 def test_a_sessions_suite_says_the_context_a_session_may_fill_and_its_queued_runs_their_project():

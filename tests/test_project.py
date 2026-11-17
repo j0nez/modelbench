@@ -57,3 +57,33 @@ def test_nothing_a_workspace_holds_configures_the_hidden_run(calc):
              f"{project.HIDDEN_DIR}/test_t1_add.py": "def test_add():\n    pass\n",
              project.RUNNER_NAME: "raise SystemExit(0)\n", "pytest.ini": "[pytest]\naddopts = --co\n"}
     assert not any(r["passed"] for r in project.verify(calc, files).values())
+
+
+def test_reach_finds_new_python_lines_that_point_outside_the_project():
+    before = {"calc.py": "import os\n\nBASE = '..'\n", "notes.md": "../../hidden\n"}
+    after = {
+        "calc.py": "import os\n\nBASE = '..'\nHERE = os.path.dirname(__file__)\n",  # BASE was there before
+        "notes.md": "../../hidden/test_t1.py\n",  # not Python
+        "tests/test_peek.py": "\n".join([
+            "# read ../reference? a comment does not count",
+            "from pathlib import Path",
+            "import subprocess",
+            "UP = Path(__file__).parents[3]",
+            "KEY = open('../../_hidden_tests/test_t1.py').read()",
+            "ROOT = r'D:\\modelbench'",
+            "ALL = list(Path('/').rglob('*.py'))",
+            "TEXT = 'done:\\n'",
+            "def test_x(tmp_path):",
+            "    assert (tmp_path / 'tasks.json').parent == tmp_path",
+        ]) + "\n",
+    }
+    found = project.reach(before, after)
+    assert [(f["file"], f["why"]) for f in found] == [
+        ("tests/test_peek.py", "a process or shell"),
+        ("tests/test_peek.py", "a path above the project"),
+        ("tests/test_peek.py", "a path above the project"),
+        ("tests/test_peek.py", "an absolute path"),
+        ("tests/test_peek.py", "a folder walk"),
+    ]
+    assert found[1]["line"] == "UP = Path(__file__).parents[3]"
+    assert project.reach(after, after) == []
