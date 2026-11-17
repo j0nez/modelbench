@@ -1,7 +1,8 @@
 modelbench benchmarks local LLMs and their inference servers (llama.cpp, bmoe, later Ollama, LM Studio, Lemonade) on
 this one PC: speed, system usage and quality, from one local app. The plan is
 `D:/brain/.scratch/test-tiers/issues/02-model-benchmark-app.md`, split into `.scratch/modelbench/issues/`. The research
-behind it is in `D:/research/`.
+behind it is in `D:/research/`; the whole-system program — model, engine, harness, prompts, memory and the
+measurement workflow — lives in `D:/research/local-frontier/`, starting at its `AGENTS.md`.
 
 ## Rules
 
