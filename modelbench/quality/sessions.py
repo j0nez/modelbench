@@ -23,8 +23,10 @@ left `progress.md` as it found it, and `oracle-reach` when the Python lines it a
 project (project.reach: the sandbox doesn't stop file reads); the lines are kept in its transcript. The session is
 stored at once.
 
-The run ends when every hidden test passes (`all-pass`), after `STALL_SESSIONS` sessions in a row in which no ticket
-passed for the first time (`stalled`), at the session cap (`session-cap`: the config's, or twice the tickets), at the
+The run ends when every hidden test passes (`all-pass`), when the agent has marked every ticket `passes` and some
+hidden test still fails (`all-claimed`: `AGENTS.md` leaves it nothing to pick), after `STALL_SESSIONS` sessions in a
+row that did not move the run on (`stalled`: no ticket passed for the first time and no passing ticket was claimed for
+the first time; agentic ticket 13), at the session cap (`session-cap`: the config's, or twice the tickets), at the
 run's time cap (`time-cap`, checked between sessions), on the memory guard or a cancel (`memory`, `cancelled`), or when
 a session's request failed (`error`, flagged `request-error`). `rescore` reads each session's files back from its
 bundle and runs the hidden tests again, with no server and no model.
@@ -54,7 +56,7 @@ DEFAULTS = {"workflow": "default", "max_steps": 30, "max_tokens": 2048, "thinkin
 WORKFLOWS = ("default",)  # ticket 04 adds variants
 SESSION_ENDS = ("ended", "no-call", "max-steps", "context-full", "cut-reply", "timeout", "looping", "memory",
                 "cancelled", "error")
-RUN_ENDS = ("all-pass", "session-cap", "time-cap", "stalled", "memory", "cancelled", "error")
+RUN_ENDS = ("all-pass", "all-claimed", "session-cap", "time-cap", "stalled", "memory", "cancelled", "error")
 STALL_SESSIONS = 3
 SESSION_FLAGS = ("tampered", "violation", "progress-rewritten", "no-progress", "uncommitted", "oracle-reach")
 CHARS_PER_TOKEN = 3  # how the ceiling counts tool results the server hasn't counted yet
@@ -329,6 +331,19 @@ def _carry_over(store, old, run_id, ws):
     return rows
 
 
+def _moved_on(session, seen):
+    """Whether a stored session moved the run on (agentic ticket 13): a ticket passing the hidden tests for the first
+    time, or a passing ticket claimed for the first time. `seen` (the tickets passed, the passing tickets claimed) is
+    updated."""
+    passed, kept = seen
+    verified = set(session["verified"] or [])
+    good = verified & set(session["claimed"] or [])
+    moved = bool((verified - passed) | (good - kept))
+    passed |= verified
+    kept |= good
+    return moved
+
+
 def measure(store, run_id, suite):
     """The run's sessions until a run end; the flags the run earns. A continued run (`continue_from`) starts after
     the sessions it carries over, and they count for its session cap, stall and time cap."""
@@ -350,11 +365,9 @@ def measure(store, run_id, suite):
                         + (f", continuing run {cfg['continue_from']} after its session {len(carried)}"
                            if carried else ""))
     flags = set(quality.template_flags(suite.info))
-    started, before, ever, stall, n, end = time.monotonic(), [], set(), 0, 0, None
+    started, before, seen, stall, n, end = time.monotonic(), [], (set(), set()), 0, 0, None
     for s in carried:
-        new = set(s["verified"] or []) - ever
-        ever |= new
-        stall = 0 if new else stall + 1
+        stall = 0 if _moved_on(s, seen) else stall + 1
         before, n, started = s["verified"] or [], s["seq"], started - (s["time_s"] or 0)
     if carried and n >= cap:
         end = "session-cap"
@@ -370,11 +383,11 @@ def measure(store, run_id, suite):
         suite.capture.event(f"session {n}: {row['end_reason']}, {len(verified)} of {len(ids)} verified, "
                             f"claimed {', '.join(row['claimed']) or 'none'}, {row['commits']} commits"
                             + (f", regressions {', '.join(row['regressions'])}" if row["regressions"] else ""))
-        new = set(verified) - ever
-        ever |= new
-        stall = 0 if new else stall + 1
+        stall = 0 if _moved_on(row, seen) else stall + 1
         if len(verified) == len(ids):
             end = "all-pass"
+        elif set(ids) <= set(row["claimed"] or []):
+            end = "all-claimed"
         elif row["end_reason"] in ("memory", "cancelled"):
             end = row["end_reason"]
         elif row["end_reason"] == "error":

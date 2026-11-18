@@ -177,8 +177,9 @@ SESSIONS_ABOUT = ("The model works through a small project (a fixed plan of tick
                   "which the model never sees: the score is the share of tickets whose tests pass at the end, and "
                   "what the model marked as passing is checked against them. A session ends when the model ends it, "
                   "stops calling tools, runs out of turns, context or time, or loops; the run ends when every test "
-                  f"passes, at the session cap or the run's time cap, or after {sessions.STALL_SESSIONS} sessions in a "
-                  "row with no newly passing ticket.")
+                  "passes, when the model has marked every ticket as passing, at the session cap or the run's time "
+                  f"cap, or after {sessions.STALL_SESSIONS} sessions in a row in which no ticket newly passed and no "
+                  "passing ticket was newly marked.")
 
 
 def _sessions_suite_card(suite, notes):

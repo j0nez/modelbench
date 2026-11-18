@@ -269,6 +269,49 @@ def test_loops_overflows_cut_replies_and_regressions_are_recorded_and_rescored(s
     assert store.run(finished["id"])["result"]["memory"] == result["memory"]  # the other keys kept
 
 
+def test_a_session_moves_the_run_on_with_a_first_pass_or_a_first_claim_of_a_passing_ticket():
+    seen = (set(), set())
+    assert sessions._moved_on(row(["T1", "T2"], ["T1"]), seen)  # two pass for the first time
+    assert sessions._moved_on(row(["T1", "T2"], ["T1", "T2"]), seen)  # catching up: T2 passed already, claimed now
+    assert not sessions._moved_on(row(["T1", "T2"], ["T1", "T2", "T3"]), seen)  # a false claim is no progress
+    assert not sessions._moved_on(row(["T1"], ["T1", "T2"]), seen)  # T2 broke: nothing new
+    assert not sessions._moved_on(row(["T1", "T2"], ["T1", "T2"]), seen)  # T2 back, but neither is new
+    assert seen == ({"T1", "T2"}, {"T1", "T2"})
+
+
+CATCH_UP = [
+    [calls(["write_file", {"path": "calc.py", "content": DOC + tiny_project.ADD + tiny_project.SUB}]),
+     calls(flip("T1"), ["git_commit", {"message": "T1"}], ["end_session", {}])],  # T2 done too, not claimed
+    [calls(flip("T2"), ["git_commit", {"message": "T2 checked"}], ["end_session", {}])],  # no new pass: progress
+    [{"content": "DONE"}], [{"content": "DONE"}], [{"content": "DONE"}],
+]
+
+
+def test_a_session_that_claims_a_ticket_done_earlier_keeps_the_run_going(store, calc, tmp_path, free_port,
+                                                                          no_other_servers):
+    finished, rows = run(store, tmp_path, free_port, CATCH_UP)
+    assert finished["status"] == "done", finished["error"]
+    assert [r["verified"] for r in rows[:2]] == [["T1", "T2"], ["T1", "T2"]]
+    assert rows[1]["claimed"] == ["T1", "T2"]
+    result = finished["result"]
+    assert result["end"] == "stalled" and result["sessions"] == 5  # three empty sessions after the catch-up
+    assert result["false_claims"] == [] and result["missed_claims"] == []
+
+
+def test_a_run_ends_all_claimed_when_every_ticket_is_marked_and_a_test_still_fails(store, calc, tmp_path, free_port,
+                                                                                   no_other_servers):
+    script = [[calls(["write_file", {"path": "calc.py", "content": DOC + tiny_project.ADD}]),
+               calls(flip("T1"), flip("T2"), flip("T3"), ["git_commit", {"message": "all done"}],
+                     ["end_session", {}])],
+              [{"content": "DONE"}]]
+    finished, rows = run(store, tmp_path, free_port, script)
+    assert finished["status"] == "done", finished["error"]
+    assert len(rows) == 1 and rows[0]["claimed"] == ["T1", "T2", "T3"] and rows[0]["verified"] == ["T1"]
+    result = finished["result"]
+    assert result["end"] == "all-claimed" and result["false_claims"] == ["T2", "T3"]
+    assert "false-claims" in finished["flags"]
+
+
 def test_a_run_with_no_sessions_has_nothing_to_rescore(store, calc):
     run_id = store.new_run("suite", status="failed", config={"project": "calc"})
     with pytest.raises(RunError, match="no sessions"):
