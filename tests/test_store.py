@@ -395,7 +395,7 @@ def test_a_sessions_suite_and_its_sessions_rescored_apart(store):
     store.add_session(run, {**SESSION, "seq": 2, "end_reason": "context-full", "rediscovery_steps": None,
                             "claimed": ["T1", "T2"], "flags": ["tampered"]})
     first, second = store.sessions(run)
-    assert first == {"run_id": run, **SESSION}
+    assert first == {"run_id": run, **SESSION, "harness": {}}  # a row stored without it: what the harness did, none
     assert (second["seq"], second["end_reason"], second["rediscovery_steps"]) == (2, "context-full", None)
     store.set_session_checks(run, 2, ["T2"], ["T1"], {"T1": {"passed": False, "output": "1 failed", "seconds": 0.4}})
     first, second = store.sessions(run)

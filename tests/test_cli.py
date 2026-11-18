@@ -143,8 +143,10 @@ def test_a_sessions_run_is_shown_and_rescored_as_one(home, capsys, monkeypatch):
     capsys.readouterr()
     main(["result", str(run_id)])
     out = capsys.readouterr().out
-    assert "suite    sessions: project todo, workflow default, thinking off, 30 turns per session" in out
-    assert "end      stalled after 3 of at most 3 sessions: 2 of 3 tickets verified · false claims T3" in out
+    assert "suite    sessions: project todo, thinking off, 30 turns per session" in out
+    assert "workflow reset each-session · state json+log · plan fixed" in out
+    assert ("end      stalled after 3 of at most 3 sessions: 67 % of the hidden tests passing, 2 of 3 tickets verified "
+            "· false claims T3") in out
     assert "curve    0.33 0.00 0.67" in out and f"folder   {home / 'work' / 'run-1' / 'workspace'}" in out
     lines = [line.split() for line in out.splitlines()]
     assert ["2", "ended", "5", "/", "9", "0", "of", "3", "-", "T1", "T1", "-"] == lines[-3][:12]  # session 2

@@ -247,14 +247,48 @@ async def test_the_sessions_suite_is_edited_with_its_own_fields(seeded):
         user.find(marker="sessions-max_steps").clear().type("40")
         user.find(marker="sessions-session_cap").clear().type("12")
         user.find(marker="sessions-thinking").elements.pop().value = "on"
+        user.find(marker="sessions-handoff").elements.pop().value = "schema"
+        user.find(marker="sessions-fault").elements.pop().value = "cut"
+        user.find(marker="sessions-context_guard").clear().type("0.7")
+        user.find(marker="sessions-fault_step").clear().type("8")
         user.find(marker="sessions-save").click()
         await user.should_see("sessions saved")
+        user.find(marker="sessions-plan").elements.pop().value = "model"
+        user.find(marker="sessions-state").elements.pop().value = "none"
+        user.find(marker="sessions-save").click()
+        await user.should_see("not saved: plan: model")
+        user.find(marker="sessions-plan").elements.pop().value = "fixed"
+        user.find(marker="sessions-state").elements.pop().value = "json+log"
         user.find(marker="sessions-context_tokens").clear().type("1000")  # no room for a 2,048-token reply
         user.find(marker="sessions-save").click()
         await user.should_see("not saved: context_tokens")
     cfg = store.suite("sessions")["config"]
     assert (cfg["max_steps"], cfg["session_cap"], cfg["thinking"], cfg["context_tokens"]) == (40, 12, "on", 32768)
     assert cfg["project"] == "todo" and cfg["sampler"]["seed"] == 1234
+    assert (cfg["handoff"], cfg["fault"], cfg["context_guard"], cfg["fault_step"], cfg["plan"]) == (
+        "schema", "cut", 0.7, 8, "fixed") and "workflow" not in cfg
+
+
+async def test_sessions_runs_are_compared_as_workflow_variants(seeded):
+    store, _ = seeded
+    model, server = store.model("qwen-moe")["id"], store.server("fake")["id"]
+
+    def make(score, **config):
+        return store.new_run("suite", status="done", suite="sessions", model_id=model, server_id=server,
+                             config={"project": "todo", **config},
+                             result={"curve": [score], "test_curve": [score], "test_score": score})
+
+    ids = [make(0.5), make(0.52), make(0.9, handoff="schema"), make(0.92, handoff="schema"), make(0.3, plan="model"),
+           make(0.6, handoff="harness"), make(0.6, handoff="harness"), make(0.6, handoff="harness")]
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/compare/{','.join(map(str, ids))}")  # more than the 3 a baseline gets: all sessions runs
+        await user.should_see("What differs")
+        await user.should_see(marker="sessions-compare-differs")
+        rows = user.find(marker="sessions-compare-variants").elements.pop().rows
+        assert [(r["variant"], r["verdict"]) for r in rows] == [
+            ("A", "baseline"), ("B", "better"), ("C", "too few runs to tell"), ("D", "no real difference")]
+        assert rows[1]["tests"] == "91 %" and rows[0]["runs"] == f"#{ids[0]}, #{ids[1]}"
+        await user.should_see(marker="sessions-compare-curves")
 
 
 async def test_the_queue_forms_queue_a_sessions_suite_and_the_list_says_its_project(profiled):
@@ -307,7 +341,9 @@ async def test_a_sessions_runs_page_shows_its_timeline_curve_each_diff_and_the_w
     run_id = _sessions_run(store, sessions=diffed)
     async with user_simulation(root=ui.root) as user:
         await user.open(f"/run/{run_id}")
-        await user.should_see("session-cap after 3 of at most 3 sessions: 2 of 3 tickets verified · false claims T3")
+        await user.should_see("session-cap after 3 of at most 3 sessions: 67 % of the hidden tests passing, 2 of 3 "
+                              "tickets verified · false claims T3")
+        await user.should_see(marker="sessions-workflow")
         table = user.find(marker="sessions-table").elements.pop()
         assert [(r["seq"], r["passing"], r["new"], r["regressed"]) for r in table.rows] == [
             (1, "1 of 3", "T1", "-"), (2, "0 of 3", "-", "T1"), (3, "2 of 3", "T1, T2", "-")]
@@ -323,7 +359,8 @@ async def test_a_sessions_runs_page_shows_its_timeline_curve_each_diff_and_the_w
         await user.should_see("No session stored yet.")
         store.add_session(running, session(1, ["T1"], ["T1"], checks={"T1": {"passed": True, "output": ""}}))
         store.set_progress(running, done=1)
-        await user.should_see("running after 1 of at most 3 sessions: 1 of 1 tickets verified", retries=50)
+        await user.should_see("running after 1 of at most 3 sessions: 100 % of the hidden tests passing, 1 of 1 "
+                              "tickets verified", retries=50)
         assert len(user.find(marker="sessions-table").elements.pop().rows) == 1
 
 

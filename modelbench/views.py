@@ -10,6 +10,7 @@ import time
 from . import worker
 from .config import home
 from .quality import sessions as session_suite
+from .quality import workflow
 
 NEAR_POINTS = 5  # a reading this close under its limit shows as near
 
@@ -270,8 +271,10 @@ def session_summary(run, sessions):
     or None before it is set up) and `text`, the summary in one line."""
     result, config = run.get("result") or {}, run.get("config") or {}
     tickets = _tickets(run, sessions)
-    out = {**result} if "curve" in result else {**result, **session_suite.summarize(tickets, sessions,
-                                                                                    result.get("end"))}
+    out = {**result} if "curve" in result else {**result, **session_suite.summarize(
+        tickets, sessions, result.get("end"), result.get("test_totals"), config)}
+    flow = workflow.settings({**session_suite.DEFAULTS, **config})
+    tests = out.get("test_score", out.get("score", 0.0))
     cap = config.get("session_cap") or 0  # as sessions.session_cap: 0 is twice the tickets
     cap = cap if cap > 0 else 2 * len(tickets) if tickets else (run.get("progress") or {}).get("total")
     end = out.get("end") or ("running" if run.get("status") in ("queued", "running") else run.get("status"))
@@ -279,18 +282,50 @@ def session_summary(run, sessions):
     per = (f"{out['tokens_per_verified']:,} tokens" + (f", {steps} tool calls" if steps is not None else "")
            + f" and {out['seconds_per_verified']} s per verified ticket"
            if out.get("tokens_per_verified") is not None else "no verified ticket")
+    claims = ("" if out.get("false_claims") is None and flow["plan"] == "model" else
+              f" · false claims {_ids(out['false_claims'], 'none')} · missed claims "
+              f"{_ids(out['missed_claims'], 'none')}")
     text = (f"{end} after {out['sessions']}" + (f" of at most {cap}" if cap else "") + " sessions: "
-            f"{len(out['verified'])} of {len(tickets)} tickets verified · false claims "
-            f"{_ids(out['false_claims'], 'none')} · missed claims {_ids(out['missed_claims'], 'none')} · "
-            f"{out['regressions']} regression{'' if out['regressions'] == 1 else 's'} · {per}")
-    return {**out, "tickets": tickets, "cap": cap, "text": text,
+            f"{round(100 * tests)} % of the hidden tests passing, {len(out['verified'])} of {len(tickets)} tickets "
+            f"verified{claims} · {out['regressions']} regression{'' if out['regressions'] == 1 else 's'} · {per}")
+    return {**out, "tickets": tickets, "cap": cap, "text": text, "workflow_text": workflow.describe(flow),
+            "leaks": workflow.leaks(flow), "chart": out.get("test_curve") or out.get("curve") or [],
             "workspace": str(home() / result["workspace"]) if result.get("workspace") else None}
 
 
 SESSION_COLUMNS = (("seq", "Session"), ("end", "Ended by"), ("turns", "Turns / calls"), ("passing", "Tests passing"),
                    ("new", "Newly passing"), ("regressed", "Regressed"), ("claimed", "Claimed"), ("flags", "Flags"),
                    ("rediscovery", "Before the first change"), ("tokens", "Tokens in / out"), ("time", "Time"),
-                   ("commits", "Commits"), ("test_runs", "Test runs"))
+                   ("commits", "Commits"), ("test_runs", "Test runs"), ("handoff", "Handoff"),
+                   ("harness", "Harness"))
+
+
+def _handoff_cell(record):
+    """How the session's handoff went (agentic ticket 04): agent (its own prose), the schema's status, harness."""
+    record = record or {}
+    if record.get("kind") != "schema":
+        return record.get("kind") or "agent"
+    status = record.get("status") or "-"
+    return f"schema: {status}" + (f" ({record['reason']})" if status != "valid" and record.get("reason") else "")
+
+
+def _harness_cell(harness):
+    """What the harness did in the session, in words; '-' for nothing."""
+    h, parts = harness or {}, []
+    if (plan := h.get("plan")) is not None:
+        parts.append(f"plan {plan['status']}" + (f" ({plan['size']} features)" if plan.get("size") else ""))
+    if h.get("guard_step") is not None:
+        parts.append(f"guard at call {h['guard_step']}")
+    if h.get("cleared"):
+        parts.append(f"cleared {h['cleared']} results")
+    if h.get("observation_cuts"):
+        parts.append(f"cut {h['observation_cuts']} results")
+    if fault := h.get("fault"):
+        parts.append(f"fault {fault['kind']}: {fault['what']}" if fault.get("applied") else
+                     f"fault {fault['kind']} not applied: {fault['what']}")
+    if (lesson := h.get("lesson")) is not None:
+        parts.append(f"lesson added for {lesson['claim']}" if lesson.get("added") else f"no lesson: {lesson['why']}")
+    return "; ".join(parts) or "-"
 
 
 def session_rows(run, sessions):
@@ -309,7 +344,9 @@ def session_rows(run, sessions):
             "rediscovery": "-" if s["rediscovery_steps"] is None else
             f"{s['rediscovery_steps']} calls, {_count(s['rediscovery_tokens'])} tokens",
             "tokens": f"{_count(s['input_tokens'])} / {_count(s['output_tokens'])}", "time": duration(s["time_s"]),
-            "commits": s["commits"], "test_runs": s["test_runs"]})
+            "commits": s["commits"], "test_runs": s["test_runs"],
+            "handoff": _handoff_cell((s.get("harness") or {}).get("handoff")),
+            "harness": _harness_cell(s.get("harness"))})
         before = verified
     return rows
 

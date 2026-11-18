@@ -123,25 +123,31 @@ def compare_page(ids: str = ""):
     """A baseline and 1-3 runs on one page: the short answer, then speed, memory and quality, each with what it
     measures; what the tests do, a glossary, and the full numbers at the end."""
     chosen = list(dict.fromkeys(int(i) for i in ids.split(",") if i.strip().isdigit()))  # the baseline once
-    dropped = chosen[MAX_OTHERS + 1:]
-    chosen = chosen[:MAX_OTHERS + 1]
     with app.store() as s:
-        candidates = {r["id"]: compare.label(r) for r in s.runs(limit=1000)
-                      if (r["result"] or {}).get("rungs") or (r["result"] or {}).get("tests")}
-        known = {r["id"] for r in s.runs(ids=chosen)} if chosen else set()
+        listed = s.runs(limit=1000)
+        picked_runs = s.runs(ids=chosen) if chosen else []
+    sessions_runs = {r["id"] for r in [*listed, *picked_runs] if compare.is_sessions(r)}
+    candidates = {r["id"]: compare.label(r) + (" [sessions]" if r["id"] in sessions_runs else "") for r in listed
+                  if (r["result"] or {}).get("rungs") or (r["result"] or {}).get("tests") or r["id"] in sessions_runs}
+    every_sessions = bool(chosen) and set(chosen) <= sessions_runs  # workflow variants side by side (ticket 04)
+    most = compare.MAX_SESSIONS_RUNS if every_sessions else MAX_OTHERS + 1
+    dropped, chosen = chosen[most:], chosen[:most]
+    known = {r["id"] for r in picked_runs}
     ui.label("Compare").classes("text-2xl")
-    ui.label("Pick one run as the baseline (the reference) and up to three runs to measure against it.").classes(
+    ui.label("Pick one run as the baseline (the reference) and up to three runs to measure against it, or up to "
+             f"{compare.MAX_SESSIONS_RUNS} sessions runs to set their workflow variants side by side.").classes(
         "text-sm text-gray-500")
     with ui.row().classes("items-end gap-4"):
         base = ui.select(candidates, label="baseline", value=chosen[0] if chosen[:1] and chosen[0] in candidates
                          else None).classes("w-96")
-        others = ui.select(candidates, label=f"runs to compare (1-{MAX_OTHERS})", multiple=True,
+        others = ui.select(candidates, label=f"runs to compare (1-{MAX_OTHERS}, sessions runs more)", multiple=True,
                            value=[i for i in chosen[1:] if i in candidates]).props("use-chips").classes("w-[40rem]")
 
         def go():
             picked = [i for i in others.value if i != base.value]
-            if base.value is None or not 1 <= len(picked) <= MAX_OTHERS:
-                ui.notify(f"choose a baseline and 1 to {MAX_OTHERS} other runs")
+            room = compare.MAX_SESSIONS_RUNS - 1 if {base.value, *picked} <= sessions_runs else MAX_OTHERS
+            if base.value is None or not 1 <= len(picked) <= room:
+                ui.notify(f"choose a baseline and 1 to {room} other runs")
                 return
             ui.navigate.to(f"/compare/{','.join(map(str, [base.value, *picked]))}")
 
@@ -153,6 +159,9 @@ def compare_page(ids: str = ""):
         return
     if missing := [i for i in chosen if i not in known]:
         ui.label(f"No run {', '.join(map(str, missing))}.")
+        return
+    if every_sessions:
+        _sessions_compare(chosen, dropped)
         return
     with app.store() as s:
         result = compare.compare(s, chosen[0], chosen[1:])
@@ -316,3 +325,79 @@ def _about_tests(run):
             for word, meaning in GLOSSARY:
                 ui.label(word).classes("text-sm font-medium")
                 ui.label(meaning).classes("text-sm")
+
+
+SESSIONS_VERDICTS = {"baseline": ("primary", "baseline"), "better": ("positive", "better"),
+                     "worse": ("negative", "worse"), "no difference": ("grey-6", "no real difference"),
+                     "too few runs": ("grey-6", "too few runs to tell")}
+
+
+def _pct(value):
+    return "-" if value is None else f"{100 * value:.0f} %"
+
+
+def _sessions_compare(chosen, dropped):
+    """Sessions runs as workflow variants (agentic ticket 04): the settings that differ on top; per variant the share
+    of all hidden tests passing at the end (mean and interval over its runs) against variant A, its cost and a
+    fault's recovery; every run's progress curve overlaid."""
+    with app.store() as s:
+        result = compare.sessions_variants(s, chosen)
+    if dropped:
+        ui.label(f"Note: at most {compare.MAX_SESSIONS_RUNS} runs: left out {', '.join(map(str, dropped))}").classes(
+            "text-warning")
+    for apart in result["apart"]:
+        ui.label(f"#{apart['run_id']} is left out: {apart['reason']}").classes("text-warning").mark(
+            "sessions-compare-apart")
+    for note in result["notes"]:
+        ui.label(f"Note: {note}").classes("text-warning")
+    variants = result["variants"]
+    if not variants:
+        ui.label("No finished sessions run to compare.").classes("text-sm text-gray-500")
+        return
+    same = result["same"]
+    ui.label(f"Every run below: project {same['project']}, model {same['model']}, server {same['server']}, one "
+             "sampler.").classes("text-sm").mark("sessions-compare-same")
+
+    _section("What differs", "The settings that differ between the variants; every other setting is the same.")
+    if not result["differs"]:
+        ui.label("One variant: the runs repeat the same settings.").classes("text-sm text-gray-500")
+    else:
+        with ui.grid(columns=len(variants) + 1).classes("gap-x-6 gap-y-0 text-sm").mark("sessions-compare-differs"):
+            ui.label("setting").classes("font-bold")
+            for v in variants:
+                ui.label(v["letter"]).classes("font-bold")
+            for key in result["differs"]:
+                ui.label(key)
+                for v in variants:
+                    ui.label(str(v["settings"][key]))
+
+    _section("The short answer", "Per variant, the share of all hidden tests passing when its runs ended: the mean "
+             "over its runs and the 95 % interval of that mean. Against A, a difference counts only when the two "
+             "intervals don't overlap; one run gives no interval, so repeat a variant before reading it.")
+    rows = []
+    for v in variants:
+        colour, word = SESSIONS_VERDICTS[v["verdict"]]
+        cost, fault = v["cost"], v["fault"]
+        rows.append({
+            "variant": v["letter"], "runs": ", ".join(f"#{i}" for i in v["runs"]), "tests": _pct(v["mean"]),
+            "interval": "-" if v["interval"] is None else f"{_pct(v['interval'][0])} .. {_pct(v['interval'][1])}",
+            "verdict": word, "colour": colour,
+            "tokens": "-" if cost["tokens_per_verified"] is None else f"{cost['tokens_per_verified']:,.0f}",
+            "calls": "-" if cost["steps_per_verified"] is None else f"{cost['steps_per_verified']:.1f}",
+            "fault": "-" if fault is None else (
+                f"{fault['kind']}: {_pct(fault['two_later'])} two sessions later (no fault: "
+                f"{_pct(fault.get('without'))}); noticed in {fault['noticed']} of {fault['runs']}")})
+    table = ui.table(columns=[{"name": k, "label": h, "field": k, "align": "left"} for k, h in (
+        ("variant", "variant"), ("runs", "runs"), ("tests", "hidden tests passing"), ("interval", "95 % interval"),
+        ("verdict", "against A"), ("tokens", "tokens per verified ticket"),
+        ("calls", "tool calls per verified ticket"), ("fault", "fault"))], rows=rows, row_key="variant").props(
+        "dense flat wrap-cells").classes("w-full").mark("sessions-compare-variants")
+    table.add_slot("body-cell-verdict", """<q-td :props="props">
+        <q-badge :color="props.row.colour" :label="props.value" /></q-td>""")
+
+    _section("Progress", "The share of all hidden tests passing after each session, every run a line (its "
+             "variant's letter first).")
+    _overlay("Hidden tests passing after each session (%)", "session", "%", [
+        _line(f"{v['letter']}: {name}", [[i + 1, round(100 * x, 1)] for i, x in enumerate(curve)])
+        for v in variants for name, curve in zip(v["labels"], v["curves"], strict=True)]).mark(
+        "sessions-compare-curves")

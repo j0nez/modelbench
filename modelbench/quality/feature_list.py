@@ -29,6 +29,40 @@ def claimed(text):
     return [e["id"] for e in json.loads(text) if e["passes"]]
 
 
+MAX_FEATURES = 100
+
+
+def accept(text):
+    """A list the planning session wrote (agentic ticket 04, `plan: model`): (the file's text as the guard holds it
+    from now on, []) or (None, what is wrong with it). Each entry needs a unique text `id` and a text `description`;
+    `steps` (texts) and `passes` (true or false) may be left out."""
+    try:
+        found = json.loads(text) if text is not None else None
+    except ValueError:
+        return None, ["the file is no valid JSON"]
+    if not isinstance(found, list) or not found:
+        return None, ["the file holds no list of features" if not isinstance(found, list) else "the list is empty"]
+    problems, entries, seen = [], [], set()
+    for i, e in enumerate(found[:MAX_FEATURES], start=1):
+        name = e.get("id") if isinstance(e, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            problems.append(f"entry {i}: no text id")
+            continue
+        if name in seen:
+            problems.append(f"entry {i}: a second {name!r}")
+            continue
+        steps, passes = e.get("steps", []), e.get("passes", False)
+        if not isinstance(e.get("description"), str) or not isinstance(steps, list) or not all(
+                isinstance(x, str) for x in steps) or not isinstance(passes, bool):
+            problems.append(f"{name}: description must be text, steps a list of texts, passes true or false")
+            continue
+        seen.add(name)
+        entries.append({"id": name, "description": e["description"], "steps": steps, "passes": passes})
+    if len(found) > MAX_FEATURES:
+        problems.append(f"more than {MAX_FEATURES} features")
+    return (None, problems) if problems else (_text(entries), [])
+
+
 @dataclass(frozen=True)
 class Guarded:
     text: str  # what the file must hold now: the list before, with the kept flips

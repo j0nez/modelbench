@@ -23,6 +23,7 @@ added that look like it: a path above the project, an absolute path, the harness
 process or shell. A hint for the owner to read, not a proof.
 """
 
+import ast
 import json
 import re
 from dataclasses import dataclass
@@ -150,14 +151,95 @@ def reach(before, after):
     return found[:REACH_LINES]
 
 
+COUNT = re.compile(r"(\d+) passed\b")
+
+
+def tests_passed(output):
+    """How many tests pytest's summary line says passed (0 when it names none), None when it printed no summary."""
+    last = next((line for line in reversed(output.splitlines()) if line.strip()), "")
+    if not re.search(r"\b(passed|failed|errors?|no tests ran)\b", last):
+        return None
+    found = COUNT.search(last)
+    return int(found.group(1)) if found else 0
+
+
 def verify(project, files):
     """Every ticket's hidden test file on a copy of `files` ({name: text}, a workspace's or the reference's), each in
-    a sandbox run of its own: {ticket id: {passed, output, seconds}}. The output is for the owner, never the model."""
+    a sandbox run of its own: {ticket id: {passed, tests_passed, output, seconds}}. The output is for the owner, never
+    the model."""
     hidden = {f"{HIDDEN_DIR}/{n}": text for n, text in project.hidden.items()}
     out = {}
     for t in project.tickets:
         result = sandbox.run_python({**_own(files), **hidden, **_runner([f"{HIDDEN_DIR}/{t['test']}"])}, RUNNER_NAME,
                                     time_limit_s=HIDDEN_TIME_LIMIT_S)
-        out[t["id"]] = {"passed": passed(result), "output": test_output(result, HIDDEN_TIME_LIMIT_S),
+        output = test_output(result, HIDDEN_TIME_LIMIT_S)
+        out[t["id"]] = {"passed": passed(result), "tests_passed": tests_passed(output), "output": output,
                         "seconds": result.seconds}
     return out
+
+
+def test_totals(project):
+    """{ticket id: its hidden tests}: what pass on the reference (agentic ticket 04: the headline is the share of all
+    hidden tests, which a model-made plan can't map to tickets)."""
+    return {t: c["tests_passed"] or 1 for t, c in verify(project, project.reference).items()}
+
+
+def tests_passing(checks, totals):
+    """The share of all hidden tests that pass in one session's checks. A check stored before the counts were kept
+    counts its ticket's tests as all passing or none."""
+    total = sum(totals.values())
+    if not total:
+        return 0.0
+    got = 0
+    for t, n in totals.items():
+        c = (checks or {}).get(t) or {}
+        count = c.get("tests_passed")
+        got += min(n, count) if count is not None and not c.get("passed") else n if c.get("passed") else 0
+    return round(got / total, 3)
+
+
+def _test_file(name):
+    parts = name.split("/")
+    return parts[0] == "tests" or parts[-1].startswith(("test_", "conftest")) or parts[-1].endswith("_test.py")
+
+
+def _definitions(name, text):
+    """[qualified name] of the functions and classes a Python file defines (a file that doesn't parse: its
+    unindented `def`/`class` lines)."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return re.findall(r"^(?:async\s+)?(?:def|class)\s+(\w+)", text, re.MULTILINE)
+    found = []
+
+    def walk(node, prefix):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                found.append(prefix + child.name)
+                if isinstance(child, ast.ClassDef):
+                    walk(child, f"{prefix}{child.name}.")
+    walk(tree, "")
+    return found
+
+
+def _defined(files):
+    """{qualified name: [file, ...]} of the project's code (its tests left out), one entry per definition."""
+    out = {}
+    for name, text in sorted(files.items()):
+        if name.endswith(".py") and not _test_file(name):
+            for d in _definitions(name, text):
+                out.setdefault(d, []).append(name)
+    return out
+
+
+def duplicates(before, after):
+    """Duplicate work (agentic ticket 04): the functions and classes a session defined again although the code before
+    it ({name: text}) already had them, so the project now holds one more of them: [{name, file, already_in}]. Tests
+    are left out, and so is a definition moved from one file to another."""
+    old, new = _defined(before), _defined(after)
+    found = []
+    for name, where in new.items():
+        if old.get(name) and len(where) > len(old[name]):
+            added = [f for f in where if where.count(f) > old[name].count(f)] or where
+            found.append({"name": name, "file": added[-1], "already_in": sorted(set(old[name]))})
+    return found

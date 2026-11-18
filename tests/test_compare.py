@@ -217,3 +217,43 @@ def test_the_summary_says_each_run_against_the_baseline_in_words():
     assert lines["Writing speed"]["text"] == "25 % faster on average over 2 prompt sizes: a real difference"
     assert lines["VRAM peak (graphics card)"]["verdict"] == "worse"
     assert lines["Quality score (all tests)"]["text"].startswith("0 % → 100 % over 6 paired samples")
+
+
+def test_sessions_runs_are_grouped_by_variant_and_overlapping_intervals_are_no_difference(store):
+    store.add_model("9b", "D:/models/Fake-9B-Q4_K_M.gguf", ctx=32768)
+    store.add_model("27b", "D:/models/Fake-27B-Q4_K_M.gguf", ctx=32768)
+    store.add_server("llama", "llamacpp", "D:/llama/llama-server.exe", port=8090)
+    server = store.server("llama")["id"]
+
+    def make(score, model="9b", status="done", met=None, **config):
+        curve = [round(score / 2, 3), score]
+        result = {"curve": curve, "test_curve": curve, "test_score": score, "tokens_per_verified": 1000,
+                  "steps_per_verified": 10.0, "fault": met, "leaks": ["one bit"] if config.get("lessons") else []}
+        return store.new_run("suite", status=status, suite="sessions", model_id=store.model(model)["id"],
+                             server_id=server, config={"project": "calc", "sampler": {"seed": 7}, **config},
+                             result=result)
+
+    base = [make(s) for s in (0.5, 0.52, 0.48)]
+    near = [make(s, context_guard=0.7) for s in (0.53, 0.51, 0.49)]
+    far = [make(s, handoff="schema") for s in (0.9, 0.92, 0.88)]
+    cut = [make(0.4, met={"kind": "cut", "tests_two_later": 0.25, "noticed": True}, fault="cut")]
+    taught = [make(0.6, lessons="verified")]
+    other = make(0.9, model="27b")
+    running = make(0.1, status="running")
+    speed = store.new_run("suite", status="done", suite="speed", result={"rungs": []})
+    out = compare.sessions_variants(store, [*base, *near, *far, *cut, *taught, other, running, speed])
+    letters = {v["letter"]: v for v in out["variants"]}
+    assert [v["runs"] for v in out["variants"]] == [base, near, far, cut, taught]
+    assert out["differs"] == ["context_guard", "handoff", "lessons", "fault", "fault_session", "fault_step"]
+    assert letters["A"]["verdict"] == "baseline" and letters["A"]["mean"] == pytest.approx(0.5)
+    assert letters["B"]["verdict"] == "no difference" and letters["C"]["verdict"] == "better"
+    assert letters["D"]["verdict"] == "too few runs" and letters["D"]["interval"] is None
+    assert letters["D"]["fault"] == {"kind": "cut", "session": 2, "two_later": 0.25, "noticed": 1, "runs": 1,
+                                     "without": None}  # the clean runs have no third session
+    assert letters["A"]["mean_curve"] == [0.25, 0.5] and letters["B"]["differs"] == {
+        "context_guard": 0.7, "handoff": "agent", "lessons": "off", "fault": "none", "fault_session": None,
+        "fault_step": None}
+    assert [a["run_id"] for a in out["apart"]] == [other, running, speed]
+    assert "model" in out["apart"][0]["reason"] and out["apart"][2]["reason"] == "not a sessions run"
+    assert len(out["notes"]) == 1 and out["notes"][0].startswith("E told the agent")
+    assert compare.mean_interval([1.0]) == (1.0, None) and compare.mean_interval([]) == (None, None)

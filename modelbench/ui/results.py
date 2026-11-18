@@ -433,6 +433,9 @@ def _sessions_detail(r, rows):
     summary = views.session_summary(r, rows)
     ui.label("Sessions").classes("text-lg mt-2")
     ui.label(summary["text"]).classes("text-sm").mark("sessions-summary")
+    ui.label(f"workflow: {summary['workflow_text']}").classes("text-sm text-gray-500").mark("sessions-workflow")
+    for leak in summary["leaks"]:
+        ui.label(f"Oracle feedback: {leak}").classes("text-sm text-warning").mark("sessions-leak")
     if old := (r.get("config") or {}).get("continue_from"):  # queued, it has no result yet
         ui.link(f"continues run {old} after its last stored session", f"/run/{old}").classes("text-sm").mark(
             "sessions-continues")
@@ -455,7 +458,7 @@ def _sessions_detail(r, rows):
             ui.label(summary["workspace"]).classes("text-sm font-mono select-all break-all").mark("sessions-workspace")
             ui.button(icon="content_copy", on_click=lambda: (ui.clipboard.write(summary["workspace"]),
                                                             ui.notify("copied"))).props("flat dense round size=sm")
-    if curve := summary["curve"]:
+    if curve := summary["chart"]:
         _echart({
             "title": {"text": "Hidden tests passing after each session", "textStyle": {"fontSize": 13}},
             "animation": False, "tooltip": {"trigger": "axis"}, "toolbox": SAVE_PNG,

@@ -190,8 +190,29 @@ passing ticket."""
 # Each session leaves a git bundle in the run's folder, so `modelbench rescore` needs no model. No published anchor
 # at 9B: Handoff Debt (arXiv 2606.02875) measured 24B and larger.
 project = "todo"
-# this ticket has one workflow; ticket 04 adds variants
-workflow = "default"
+# The workflow (agentic ticket 04, quality/workflow.py; the defaults are ticket 03's harness). Compare variants on the
+# Compare page: tick sessions runs that share project, model, server and sampler.
+# reset: each-session (a fresh conversation) or never (one conversation; old tool results cleared at half the context)
+reset = "each-session"
+# state: json+log (feature_list.json and progress.md), log-only (progress.md, plan.md) or none (plan.md, git_log)
+state = "json+log"
+# plan: fixed (the tickets) or model (a planning session writes feature_list.json; json+log only)
+plan = "fixed"
+# system: default, short or long
+system = "default"
+# observation_limit: characters of a tool result the model reads; 0 leaves the tools' own limits
+observation_limit = 0
+# context_guard: off, or a share of the context past which one message tells the agent to wrap up
+context_guard = "off"
+# handoff: agent (its own progress entry), schema (a JSON object of fixed slots) or harness (written from the record)
+handoff = "agent"
+# lessons: off, or verified (lessons.md, appended only after a claim that passed its hidden test: oracle feedback)
+lessons = "off"
+# fault: none, cut (session fault_session ends after fault_step tool calls), stale-state or broken-env (before
+# session fault_session); the run's result says whether the session that met it noticed and how it recovered
+fault = "none"
+fault_session = 2
+fault_step = 5
 # model turns per session
 max_steps = 30
 max_tokens = 2048

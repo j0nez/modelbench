@@ -12,6 +12,7 @@ import json
 import statistics
 
 from . import views
+from .quality import sessions, workflow
 from .quality.scoring import stopped
 
 # two-sided 95 % quantiles of Student's t by degrees of freedom (pairs - 1); past the table, the normal's 1.96
@@ -326,3 +327,123 @@ def run_csv(store, run_id):
     """A run's samples, one row per request (warmups included, marked)."""
     samples = store.samples(run_id)
     return _csv(list(samples[0]) if samples else ["run_id"], samples)
+
+
+# sessions runs: workflow variants side by side (agentic ticket 04)
+
+MAX_SESSIONS_RUNS = 24
+SAME_FACTS = ("project", "model", "server", "sampler")  # what every compared sessions run shares, or it stays apart
+VARIANT_KEYS = (*workflow.DEFAULTS, "max_steps", "max_tokens", "session_cap", "session_time_limit_s", "time_cap_s",
+                "context_tokens", "thinking", "system_prompt")
+COST_KEYS = ("tokens_per_verified", "steps_per_verified", "seconds_per_verified")
+
+
+def is_sessions(run):
+    return "curve" in (run.get("result") or {})
+
+
+def _same_facts(run):
+    cfg = run.get("config") or {}
+    return {"project": cfg.get("project"), "model": run.get("model"), "server": run.get("server"),
+            "sampler": json.dumps(cfg.get("sampler") or {}, sort_keys=True)}
+
+
+def _variant(run):
+    """The settings that make a sessions run's variant, every key filled in."""
+    cfg = {**sessions.DEFAULTS, **(run.get("config") or {})}
+    out = {k: cfg.get(k) for k in VARIANT_KEYS}
+    if out["fault"] == "none":  # where a fault would fall says nothing of a run without one
+        out["fault_session"] = out["fault_step"] = None
+    elif out["fault"] != "cut":
+        out["fault_step"] = None
+    return out
+
+
+def _without_fault(settings):
+    return {k: v for k, v in settings.items() if k not in ("fault", "fault_session", "fault_step")}
+
+
+def mean_interval(values):
+    """(mean, its 95 % t interval) of one variant's runs; the interval is None for fewer than two runs."""
+    if not values:
+        return None, None
+    mean = statistics.fmean(values)
+    return mean, (t_interval(values) if len(values) > 1 else None)
+
+
+def _against(base, other):
+    """better / worse when the two variants' intervals don't overlap, "no difference" when they do."""
+    if base["interval"] is None or other["interval"] is None:
+        return "too few runs"
+    (blo, bhi), (lo, hi) = base["interval"], other["interval"]
+    if lo > bhi:
+        return "better"
+    if hi < blo:
+        return "worse"
+    return "no difference"
+
+
+def _mean_curve(curves):
+    longest = max((len(c) for c in curves), default=0)
+    return [round(statistics.fmean(c[i] for c in curves if len(c) > i), 3) for i in range(longest)]
+
+
+def sessions_variants(store, run_ids):
+    """Sessions runs grouped by their variant (the workflow settings and limits), on one project, model, server and
+    sampler (the first run's; the others stay apart). Per variant: its runs, the share of all hidden tests passing at
+    the end (mean, 95 % interval over its runs), the mean progress curve, cost per verified ticket, the fault's
+    recovery; the verdict against the first variant ("no difference" when the intervals overlap); the settings that
+    differ between the variants, listed first."""
+    found = {r["id"]: r for r in store.runs(ids=list(run_ids))}
+    runs = [found[i] for i in run_ids if i in found]
+    apart, kept = [], []
+    for r in runs:
+        if not is_sessions(r):
+            apart.append({"run_id": r["id"], "reason": "not a sessions run"})
+        elif r["status"] in ("queued", "running"):
+            apart.append({"run_id": r["id"], "reason": "still running"})
+        elif kept and (differ := [k for k in SAME_FACTS if _same_facts(r)[k] != _same_facts(kept[0])[k]]):
+            apart.append({"run_id": r["id"], "reason": f"its {', '.join(differ)} differ from #{kept[0]['id']}'s: "
+                                                       "only variants on the same project, model, server and "
+                                                       "sampler are compared"})
+        else:
+            kept.append(r)
+    groups = {}
+    for r in kept:
+        groups.setdefault(json.dumps(_variant(r), sort_keys=True), []).append(r)
+    settings = [_variant(rs[0]) for rs in groups.values()]
+    differs = [k for k in VARIANT_KEYS if len({json.dumps(s[k]) for s in settings}) > 1]
+    variants = []
+    for i, (s, members) in enumerate(zip(settings, groups.values(), strict=True)):
+        letter = chr(ord("A") + i)  # at most MAX_SESSIONS_RUNS variants
+        results = [r["result"] or {} for r in members]
+        finals = [x.get("test_score", x.get("score", 0.0)) for x in results]
+        curves = [x.get("test_curve") or x.get("curve") or [] for x in results]
+        mean, interval = mean_interval(finals)
+        fault = [x["fault"] for x in results if x.get("fault")]
+        variants.append({
+            "letter": letter, "settings": s, "differs": {k: s[k] for k in differs}, "runs": [r["id"] for r in members],
+            "labels": [label(r) for r in members], "finals": finals, "mean": mean, "interval": interval,
+            "curves": curves, "mean_curve": _mean_curve(curves),
+            "cost": {k: mean_interval([x[k] for x in results if x.get(k) is not None])[0] for k in COST_KEYS},
+            "fault": {"kind": s["fault"], "session": s["fault_session"],
+                      "two_later": mean_interval([f["tests_two_later"] for f in fault
+                                                  if f.get("tests_two_later") is not None])[0],
+                      "noticed": sum(1 for f in fault if f.get("noticed")), "runs": len(fault)}
+            if s["fault"] != "none" else None,
+            "leaks": sorted({leak for x in results for leak in x.get("leaks") or []})})
+    if variants:
+        for v in variants:
+            v["verdict"] = "baseline" if v is variants[0] else _against(variants[0], v)
+            clean = next((c for c in variants if c["fault"] is None
+                          and _without_fault(c["settings"]) == _without_fault(v["settings"])), None)
+            if v["fault"] and clean:  # recovery: the share two sessions after the fault, against the same variant
+                # without it
+                at = v["fault"]["session"] + 1  # index of session fault_session + 2
+                v["fault"]["without"] = clean["mean_curve"][at] if len(clean["mean_curve"]) > at else None
+    told = [v["letter"] for v in variants if v["leaks"]]
+    notes = [f"{', '.join(told)} told the agent which of its claims passed the hidden tests (lessons: verified): "
+             "their oracle is not as hidden as the others', so read a gain there as partly the oracle's"
+             ] if told and len(told) < len(variants) else []
+    return {"variants": variants, "differs": differs, "apart": apart, "notes": notes,
+            "same": _same_facts(kept[0]) if kept else None}

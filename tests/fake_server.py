@@ -19,7 +19,9 @@ first user message holds `marker` is the reply at the index of the assistant mes
 {"calls": [[name, arguments], ...]} or {"content": text} ("done" past the end), with an optional "finish_reason"
 (`length`: a reply cut at its limit). An agent over several sessions is {marker: {"sessions": [[reply, ...], ...]}}:
 the server counts the conversations it has seen start for the marker (a request with no assistant message yet), and
-the k-th plays the k-th list; past the last list every conversation answers "done" at once.
+the k-th plays the k-th list; past the last list every conversation answers "done" at once. A reply
+{"when": text, "then": reply, "else": reply} is `then` when the last message holds `text` (an agent that obeys the
+harness's warning).
 
 The servers that serve many models know --models (comma-separated; --preloaded is loaded from the start) and load one
 in --load-seconds:
@@ -69,6 +71,8 @@ def scripted_reply(script_file, messages, started=None):
         k = started.get(marker, 1) - 1
         replies = replies["sessions"][k] if k < len(replies["sessions"]) else []
     reply = replies[turn] if turn < len(replies) else {"content": "done"}
+    if "when" in reply:  # {"when": text, "then": reply, "else": reply}: on what the last message says
+        reply = reply["then"] if reply["when"] in (messages[-1].get("content") or "") else reply["else"]
     finish = reply.get("finish_reason")
     if "calls" not in reply:
         return {"role": "assistant", "content": reply["content"]}, finish or "stop"

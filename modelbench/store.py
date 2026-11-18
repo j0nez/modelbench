@@ -355,6 +355,10 @@ MIGRATIONS = [
         PRIMARY KEY (run_id, seq)
     );
     """,
+    """
+    -- agentic ticket 04: what the workflow's harness did in a session (JSON: guard, handoff, lesson, fault, clearing)
+    ALTER TABLE sessions ADD COLUMN harness TEXT NOT NULL DEFAULT '{}';
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
@@ -362,7 +366,7 @@ QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
                 "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress",
                 "served_as", "raw", "start", "sampler", "base", "suites", "messages", "files_changed", "claimed",
-                "loop", "transcript", "verified", "regressions", "checks"}
+                "loop", "transcript", "verified", "regressions", "checks", "harness"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 

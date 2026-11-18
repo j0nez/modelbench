@@ -4,7 +4,7 @@ from nicegui import ui
 
 from .. import app, speed, views
 from ..quality import datasets as quality_tests
-from ..quality import project, sessions
+from ..quality import project, sessions, workflow
 from ..quality import suite as quality_suite
 from .shared import QUALITY_ABOUT, THINKING, _notify_error, _sampler_inputs, _sampler_values, _speed_about, _test_list
 
@@ -171,39 +171,56 @@ SESSIONS_NUMBERS = {"max_steps": "model turns per session", "max_tokens": "token
                     "session_cap": "sessions at most (0: twice the tickets)",
                     "session_time_limit_s": "seconds per session", "time_cap_s": "seconds per run",
                     "context_tokens": "context a session may fill (tokens)"}
-SESSIONS_ABOUT = ("The model works through a small project (a fixed plan of tickets) over many sessions, each a fresh "
-                  "conversation: all it knows of earlier work is what the project's files and git say. It works only "
-                  "through the project's tools. After every session the harness runs each ticket's hidden tests, "
-                  "which the model never sees: the score is the share of tickets whose tests pass at the end, and "
-                  "what the model marked as passing is checked against them. A session ends when the model ends it, "
-                  "stops calling tools, runs out of turns, context or time, or loops; the run ends when every test "
-                  "passes, when the model has marked every ticket as passing, at the session cap or the run's time "
-                  f"cap, or after {sessions.STALL_SESSIONS} sessions in a row in which no ticket newly passed and no "
-                  "passing ticket was newly marked.")
+SESSIONS_FLOW = {"reset": "reset (a fresh conversation each session, or never)",
+                 "state": "state the agent keeps", "plan": "plan (fixed tickets, or the model's)",
+                 "system": "system prompt", "handoff": "handoff", "lessons": "lessons", "fault": "fault"}
+SESSIONS_FLOW_NUMBERS = {"observation_limit": "tool result characters (0: no limit)",
+                         "context_guard": "context guard (off, or a share like 0.7)",
+                         "fault_session": "fault's session", "fault_step": "cut after tool calls"}
+SESSIONS_ABOUT = ("The model works through a small project (a fixed plan of tickets, or one it writes) over many "
+                  "sessions, by default each a fresh conversation: all it knows of earlier work is what the "
+                  "project's files and git say. It works only through the project's tools. After every session the "
+                  "harness runs each ticket's hidden tests, which the model never sees: the score is the share of "
+                  "hidden tests passing at the end, and what the model marked as passing is checked against them. "
+                  "The workflow settings change how sessions hand over (one conversation, less state, a model-made "
+                  "plan, a JSON handoff or one the harness writes, checked lessons) and can break one session on "
+                  "purpose (a cut, a stale state, a broken file) to see whether the next one recovers. A session "
+                  "ends when the model ends it, stops calling tools, runs out of turns, context or time, or loops; "
+                  "the run ends when every test passes, when the model has marked every ticket as passing, at the "
+                  f"session cap or the run's time cap, or after {sessions.STALL_SESSIONS} sessions in a row in which "
+                  "no ticket newly passed and no passing ticket was newly marked.")
 
 
 def _sessions_suite_card(suite, notes):
     cfg, name = suite["config"], suite["name"]
     names = project.names()
-    workflow = cfg.get("workflow", sessions.DEFAULTS["workflow"])
+    flow = workflow.settings(cfg)
     with ui.row().classes("items-end gap-4"):
         proj = ui.select(names, label="project", value=cfg.get("project") if cfg.get("project") in names else None
                          ).classes("w-48").mark(f"{name}-project")
-        flow = ui.select(list(sessions.WORKFLOWS), label="workflow", value=workflow if workflow in sessions.WORKFLOWS
-                         else None).classes("w-48").mark(f"{name}-workflow")
         thinking = ui.select(THINKING, label="thinking", value=cfg.get("thinking", sessions.DEFAULTS["thinking"])
                              ).classes("w-56").mark(f"{name}-thinking")
     with ui.row().classes("items-end gap-4"):
         numbers = {key: ui.input(label, value=str(cfg.get(key, sessions.DEFAULTS[key]))).classes("w-48").mark(
             f"{name}-{key}") for key, label in SESSIONS_NUMBERS.items()}
+    with ui.row().classes("items-end gap-4"):
+        choices = {key: ui.select(list(workflow.CHOICES[key]), label=label, value=flow[key]).classes("w-56").mark(
+            f"{name}-{key}") for key, label in SESSIONS_FLOW.items()}
+    with ui.row().classes("items-end gap-4"):
+        flow_numbers = {key: ui.input(label, value=str(flow[key])).classes("w-56").mark(f"{name}-{key}")
+                        for key, label in SESSIONS_FLOW_NUMBERS.items()}
     knobs = _sampler_inputs(name, cfg.get("sampler") or {})
     with ui.expansion("What this suite does", icon="help_outline").classes("w-full"):
         ui.label(SESSIONS_ABOUT).classes("text-sm max-w-[60rem]")
 
     def save():
         try:
-            new = {**cfg, "project": proj.value, "workflow": flow.value, "thinking": thinking.value,
-                   **{k: int(w.value) for k, w in numbers.items()}, "sampler": _sampler_values(knobs)}
+            guard = flow_numbers["context_guard"].value.strip()
+            new = {**{k: v for k, v in cfg.items() if k != "workflow"}, "project": proj.value,
+                   "thinking": thinking.value, **{k: int(w.value) for k, w in numbers.items()},
+                   **{k: w.value for k, w in choices.items()},
+                   **{k: int(w.value) for k, w in flow_numbers.items() if k != "context_guard"},
+                   "context_guard": guard if guard == "off" else float(guard), "sampler": _sampler_values(knobs)}
         except ValueError as exc:
             _notify_error(f"not saved: {exc}")
             return

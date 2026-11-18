@@ -11,7 +11,7 @@ import pytest
 import tiny_project
 
 from modelbench import worker
-from modelbench.quality import feature_list, project, sessions, workspace
+from modelbench.quality import feature_list, project, sessions, workflow, workspace
 from modelbench.runs import RunError
 
 MARKER = "Start of session"  # the first user message of every session holds it
@@ -119,7 +119,10 @@ def test_summarize_counts_false_claims_regressions_and_the_curve():
         "regressions": 1, "end_reasons": {"ended": 2, "no-call": 1},
         "session_flags": {"tampered": 1, "uncommitted": 1}, "looped": 1, "steps": 12, "input_tokens": 300,
         "output_tokens": 30, "time_s": 6.0, "tokens_per_verified": 330, "steps_per_verified": 12.0,
-        "seconds_per_verified": 6.0}
+        "seconds_per_verified": 6.0,
+        # no hidden-test counts: the share of tests is the share of tickets; the workflow did nothing of its own
+        "test_curve": [0.0, 0.333, 0.333], "test_score": 0.333, "duplicates": 0, "guarded": 0, "cleared": 0,
+        "handoffs": {}, "lessons": 0, "plan": None, "fault": None}
 
 
 def test_summarize_finds_missed_claims_and_has_no_per_verified_numbers_without_a_verified_ticket():
@@ -163,8 +166,10 @@ def test_an_agent_that_does_its_ticket_and_commits_each_session_passes_them_all(
     result = finished["result"]
     assert result["end"] == "all-pass" and result["curve"] == [0.333, 0.667, 1.0] and result["score"] == 1.0
     assert result["false_claims"] == [] and result["false_claims_made"] == 0 and result["missed_claims"] == []
-    assert (result["project"], result["workflow"], result["workspace"]) == ("calc", "default",
+    assert (result["project"], result["workflow"], result["workspace"]) == ("calc", workflow.DEFAULTS,
                                                                            f"work/run-{finished['id']}/workspace")
+    assert result["test_totals"] == {"T1": 1, "T2": 1, "T3": 1} and result["test_curve"] == result["curve"]
+    assert result["leaks"] == [] and "oracle-feedback" not in finished["flags"]
     assert [r["verified"] for r in rows] == [["T1"], ["T1", "T2"], ["T1", "T2", "T3"]]
     assert [r["claimed"] for r in rows] == [["T1"], ["T1", "T2"], ["T1", "T2", "T3"]]
     assert [(r["end_reason"], r["commits"], r["test_runs"], r["flags"]) for r in rows] == [("ended", 1, 1, [])] * 3

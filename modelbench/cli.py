@@ -151,10 +151,13 @@ def _show_sessions(store, run):
     rows = store.sessions(run["id"])
     cfg = {**sessions.DEFAULTS, **(run["config"] or {})}
     summary = views.session_summary(run, rows)
-    print(f"  suite    {run['suite']}: project {cfg.get('project')}, workflow {cfg['workflow']}, thinking "
-          f"{cfg['thinking']}, {cfg['max_steps']} turns per session")
+    print(f"  suite    {run['suite']}: project {cfg.get('project')}, thinking {cfg['thinking']}, "
+          f"{cfg['max_steps']} turns per session")
+    print(f"  workflow {summary['workflow_text']}")
+    for leak in summary["leaks"]:
+        print(f"  oracle   {leak}")
     print(f"  end      {summary['text']}")
-    print("  curve    " + (" ".join(f"{v:.2f}" for v in summary["curve"]) or "-")
+    print("  curve    " + (" ".join(f"{v:.2f}" for v in summary["chart"]) or "-")
           + "  (share of the hidden tests passing after each session)")
     if summary["workspace"]:
         print(f"  folder   {summary['workspace']}")

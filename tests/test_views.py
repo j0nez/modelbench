@@ -157,20 +157,37 @@ def test_a_sessions_runs_timeline_has_a_row_per_session_with_its_tests_claims_an
     assert set(rows[0]) == {field for field, _ in views.SESSION_COLUMNS}
 
 
+def test_the_timeline_says_how_each_handoff_went_and_what_the_harness_did():
+    assert views._handoff_cell(None) == "agent" and views._handoff_cell({"kind": "harness"}) == "harness"
+    assert views._handoff_cell({"kind": "schema", "status": "valid", "reason": None}) == "schema: valid"
+    assert views._handoff_cell({"kind": "schema", "status": "invalid", "reason": "invalid: no next"}) == (
+        "schema: invalid (invalid: no next)")
+    assert views._harness_cell(None) == "-" and views._harness_cell({"cleared": 0, "guard_step": None}) == "-"
+    assert views._harness_cell({
+        "plan": {"status": "accepted", "size": 4}, "guard_step": 7, "cleared": 3, "observation_cuts": 2,
+        "fault": {"kind": "cut", "applied": True, "what": "ended after 5 tool calls"},
+        "lesson": {"added": True, "claim": "T2"}}) == (
+        "plan accepted (4 features); guard at call 7; cleared 3 results; cut 2 results; fault cut: ended after 5 tool "
+        "calls; lesson added for T2")
+    assert views._harness_cell({"lesson": {"added": False, "why": "no lesson proposed"}}) == (
+        "no lesson: no lesson proposed")
+
+
 def test_a_sessions_runs_summary_comes_from_its_result_or_from_the_sessions_while_it_runs(tmp_path, monkeypatch):
     monkeypatch.setenv("MODELBENCH_HOME", str(tmp_path))
     done = views.session_summary(sessions_run(), SESSIONS)
-    assert done["text"] == ("session-cap after 3 of at most 3 sessions: 2 of 3 tickets verified · false claims T3 · "
-                            "missed claims none · 1 regression · 19,200 tokens, 13.5 tool calls and 93.0 s per "
-                            "verified ticket")
+    assert done["text"] == ("session-cap after 3 of at most 3 sessions: 67 % of the hidden tests passing, 2 of 3 "
+                            "tickets verified · false claims T3 · missed claims none · 1 regression · 19,200 tokens, "
+                            "13.5 tool calls and 93.0 s per verified ticket")
+    assert done["workflow_text"].startswith("reset each-session · state json+log · plan fixed") and done["leaks"] == []
     assert done["curve"] == [0.333, 0.0, 0.667] and done["workspace"] == str(tmp_path / "work" / "run-5" / "workspace")
     # running: no summary stored yet, the tickets from the last session's hidden tests, the cap twice the tickets
     first = session(1, ["T1"], ["T1"], checks={t: {"passed": t == "T1", "output": ""} for t in ("T1", "T2", "T3")})
     running = {**sessions_run("running"), "config": {"project": "todo"}}
     live = views.session_summary(running, [first])
-    assert live["text"] == ("running after 1 of at most 6 sessions: 1 of 3 tickets verified · false claims none · "
-                            "missed claims none · 0 regressions · 12,800 tokens, 9.0 tool calls and 62.0 s per "
-                            "verified ticket")
+    assert live["text"] == ("running after 1 of at most 6 sessions: 33 % of the hidden tests passing, 1 of 3 tickets "
+                            "verified · false claims none · missed claims none · 0 regressions · 12,800 tokens, 9.0 "
+                            "tool calls and 62.0 s per verified ticket")
     assert views.session_summary({**running, "result": {}}, [])["workspace"] is None
     old = {k: v for k, v in sessions_run()["result"].items() if k not in ("steps", "steps_per_verified")}
     assert views.session_summary({**sessions_run(), "result": old}, SESSIONS)["text"].endswith(
