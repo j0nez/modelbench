@@ -14,6 +14,8 @@ from . import speed
 from .quality import datasets, exercism, project, sessions, workflow
 from .quality import suite as quality
 
+TYPED = ("number", "numbers", "guard")  # typed as text (`parse`), with common values to pick
+
 
 def _always(_config):
     return True
@@ -201,7 +203,7 @@ def text(f, v):
 def parse(f, typed):
     """What the owner typed into `f`'s input, as its value; ValueError naming the key. A choice, switch or test list
     comes as its value already."""
-    if f.type not in ("number", "numbers", "guard"):
+    if f.type not in TYPED:
         return typed
     t = str(typed).strip()
     try:

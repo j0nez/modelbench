@@ -9,9 +9,9 @@ from ..quality import datasets, sessions
 from .shared import QUALITY_ABOUT, _notify_error, _sampler_inputs, _sampler_values, _speed_about, _test_list
 
 VIEWS = {"list": "List", "cards": "Cards"}
+GROUPS = {"all": "All", "builtin": "Built-in", "yours": "Yours"}
 EMPTY = {"speed": "Speed: prompts of set sizes, timed", "quality": "Tests: scored answers",
          "sessions": "Sessions: a project over many sessions"}
-TYPED = ("number", "numbers", "guard")  # fields typed as text, with common values to pick
 SESSIONS_ABOUT = ("The model works through a small project (a fixed plan of tickets, or one it writes) over many "
                   "sessions, by default each a fresh conversation: all it knows of earlier work is what the "
                   "project's files and git say. It works only through the project's tools. After every session the "
@@ -42,7 +42,8 @@ def _pin_text(pin):
 
 
 def _base(suite, suites):
-    """What one of the owner's suites is compared with: its template's config now, or {} (the runner's defaults)."""
+    """What one of the owner's suites (or a draft of one) is compared with: its template's config now, or {} (the
+    runner's defaults)."""
     return (suites.get(suite["template"] or "") or {}).get("config") or {}
 
 
@@ -69,13 +70,6 @@ def _about(kind, cfg):
     else:
         ui.label(QUALITY_ABOUT).classes("text-sm max-w-[60rem]")
         _test_list(cfg.get("tests") or [])
-
-
-def _unused(name, taken):
-    out, n = name, 2
-    while out in taken:
-        out, n = f"{name}-{n}", n + 1
-    return out
 
 
 def _setting_input(f, raw, redraw):
@@ -114,7 +108,7 @@ def suites_page():
         "text-sm text-gray-600 max-w-[60rem]")
     with app.store() as s:
         chosen = s.setting("suites_view", "list")
-    state = {"filter": "", "view": chosen if chosen in VIEWS else "list"}
+    state = {"filter": "", "group": "all", "view": chosen if chosen in VIEWS else "list"}
     # the page's dialogs, outside the listing a change redraws
     with ui.dialog() as ask_dialog, ui.card().classes("w-96") as ask_box:
         pass
@@ -151,10 +145,6 @@ def suites_page():
         listing.refresh()
         return True
 
-    def copy(name):
-        ask(f"Copy {name} as", f"{name}-copy",
-            lambda new: change(lambda s: s.copy_suite(name, new), f"{new} made from {name}"))
-
     def delete(name):
         ask(f"Delete the suite {name}?", None, lambda _: change(lambda s: s.delete_suite(name), f"{name} deleted"))
 
@@ -168,13 +158,14 @@ def suites_page():
             ui.button("Settings", icon="tune", on_click=lambda: show(name)).props("flat dense").mark(
                 f"{prefix}-open")
         if suite["builtin"]:
-            ui.button("Make my own", icon="content_copy", on_click=lambda: wizard(start=f"template:{name}")).props(
+            ui.button("Make my own", icon="content_copy", on_click=lambda: wizard(start=f"from:{name}")).props(
                 "flat dense").mark(f"{prefix}-make")
             return
         ui.button("Edit", icon="edit", on_click=lambda: wizard(editing=name)).props("flat dense").mark(
             f"{prefix}-edit")
         if prefix == "view":
-            ui.button("Copy", icon="content_copy", on_click=lambda: copy(name)).props("flat dense").mark("view-copy")
+            ui.button("Copy", icon="content_copy", on_click=lambda: wizard(start=f"from:{name}")).props(
+                "flat dense").mark("view-copy")
             ui.button("Delete", icon="delete", on_click=lambda: delete(name)).props("flat dense").mark("view-delete")
 
     def keep_view(e):
@@ -187,9 +178,14 @@ def suites_page():
         state["filter"] = e.value or ""
         listing.refresh()
 
+    def keep_group(e):
+        state["group"] = e.value
+        listing.refresh()
+
     with ui.row().classes("items-end gap-4 w-full"):
         ui.input("filter: name, what it measures, description", on_change=keep_filter).props(
             "clearable dense outlined").classes("w-80").mark("suites-filter")
+        ui.toggle(GROUPS, value="all", on_change=keep_group).mark("suites-group")
         ui.space()
         ui.toggle(VIEWS, value=state["view"], on_change=keep_view).mark("suites-view")
         ui.button("New suite", icon="add", on_click=lambda: wizard()).props("unelevated").mark("suite-new")
@@ -200,8 +196,10 @@ def suites_page():
             suites = {x["name"]: x for x in s.suites()}
             stats = s.suite_runs()
         typed = state["filter"].strip().lower()
-        shown = sorted((x for x in suites.values() if not typed or typed in " ".join(
-            (x["name"], views.measures(x, suites), x["notes"])).lower()), key=lambda x: (not x["builtin"], x["name"]))
+        group = state["group"]
+        shown = sorted((x for x in suites.values() if (not typed or typed in " ".join(
+            (x["name"], views.measures(x, suites), x["notes"])).lower())
+            and group in ("all", "builtin" if x["builtin"] else "yours")), key=lambda x: (not x["builtin"], x["name"]))
         if not shown:
             ui.label("No suite matches the filter.").classes("text-sm text-gray-600")
             return
@@ -210,7 +208,12 @@ def suites_page():
                      x["kind"], x["config"], _base(x, suites))),
                  "runs": stats.get(x["name"], {}).get("runs", 0),
                  "took": views.duration(stats.get(x["name"], {}).get("took_s"))} for x in shown]
-        (_cards if state["view"] == "cards" else _list)(rows, actions)
+        for builtin, title in ((True, "Built-in: fixed as the app ships them"),
+                               (False, "Yours: made from a built-in, or empty")):
+            group_rows = [r for r in rows if bool(r["suite"]["builtin"]) == builtin]
+            if group_rows:
+                ui.label(title).classes("font-bold mt-2")
+                (_cards if state["view"] == "cards" else _list)(group_rows, actions)
 
     def show(name):
         """The suite's settings window: every setting that means something for it, the owner's changes marked."""
@@ -227,8 +230,7 @@ def suites_page():
                 ui.space()
                 ui.button(icon="close", on_click=view_dialog.close).props("flat dense round")
             ui.label("built-in: it stays as the app ships it; make your own from it to change anything"
-                     if suite["builtin"] else f"yours, made from {suite['template']}" if suite["template"]
-                     else "yours, started empty").classes("text-sm text-gray-600")
+                     if suite["builtin"] else f"yours, {_origin(suite)}").classes("text-sm text-gray-600")
             if suite["notes"]:
                 ui.label(suite["notes"]).classes("text-sm")
             ui.label(views.ctx_need(suite)).classes("text-sm text-gray-600")
@@ -251,14 +253,19 @@ def suites_page():
         view_dialog.open()
 
     def wizard(start=None, editing=None):
-        """Make one of the owner's suites, from `start` (`template:<built-in>` or `empty:<kind>`), or edit `editing`:
-        Start from, Name, What it runs, Sampler, Review."""
+        """Make one of the owner's suites, from `start` (`from:<suite>`, a built-in or one of the owner's, or
+        `empty:<kind>`), or edit `editing`: Start from, Name, What it runs, Sampler, Review."""
         view_dialog.close()
         with app.store() as s:
             suites = {x["name"]: x for x in s.suites()}
+            copies = {n: s.copy_of(n) for n in suites}
+            unused = {n: s.unused_suite_name(n) for n in (*(f"{x}-mine" for x in suites), *(
+                f"my-{kind}" for kind in EMPTY))}
             from_profiles = {p["name"]: p["sampler"] for p in s.profiles() if p["sampler"]}
             default = s.setting("default_sampler") or {}
-        starts = {**{f"template:{n}": f"{n} · {views.measures(x, suites)}" for n, x in suites.items() if x["builtin"]},
+        ordered = sorted(suites.values(), key=lambda x: (not x["builtin"], x["name"]))
+        starts = {**{f"from:{x['name']}": f"{x['name']} · {views.measures(x, suites)}"
+                     + ("" if x["builtin"] else " (yours)") for x in ordered},
                   **{f"empty:{kind}": f"Empty: {label}" for kind, label in EMPTY.items()}}
         draft = {}
 
@@ -268,14 +275,15 @@ def suites_page():
                 suite = suites[editing]
                 kind, cfg, template = suite["kind"], suite["config"], suite["template"]
                 name, notes, measures = editing, suite["notes"], suite["measures"]
-            elif choice.startswith("template:"):
-                template = choice.split(":", 1)[1]
-                kind, cfg, notes = suites[template]["kind"], suites[template]["config"], suites[template]["notes"]
-                name, measures = _unused(f"{template}-mine", suites), ""
+            elif choice.startswith("from:"):
+                source = choice.split(":", 1)[1]
+                start_from = copies[source]
+                kind, cfg, notes = start_from["kind"], start_from["config"], start_from["notes"]
+                template, measures, name = start_from["template"], start_from["measures"], unused[f"{source}-mine"]
             else:
                 kind, template, notes, measures = choice.split(":", 1)[1], None, "", ""
-                cfg, name = suite_settings.empty(kind), _unused(f"my-{kind}", suites)
-            raw = {f.key: suite_settings.text(f, v) if f.type in TYPED else v
+                cfg, name = suite_settings.empty(kind), unused[f"my-{kind}"]
+            raw = {f.key: suite_settings.text(f, v) if f.type in suite_settings.TYPED else v
                    for f in suite_settings.fields(kind) for v in [suite_settings.value(kind, cfg, f.key)]}
             draft.update(kind=kind, config=dict(cfg), template=template, name=name, notes=notes, measures=measures)
             draft.setdefault("raw", {}).clear()  # in place: an input not yet redrawn still writes to it
@@ -284,16 +292,13 @@ def suites_page():
         begin(start or next(iter(starts)))
 
         def collect():
-            """The suite's config from the form: the start's, with every setting shown as typed (a key the start
-            left out only where it differs from the runner's default); ValueError naming a bad one."""
+            """The suite's full config from the form: the start's, with every setting shown as typed (a later
+            change of a runner's defaults doesn't change it); ValueError naming a bad one."""
             kind, raw = draft["kind"], draft["raw"]
             cfg = {k: v for k, v in draft["config"].items() if k != "sampler"}
-            defaults = suite_settings.empty(kind)
             for _section, fields in suite_settings.sections(kind, raw):
                 for f in fields:
-                    value = suite_settings.parse(f, raw[f.key])
-                    if f.key in cfg or value != defaults.get(f.key):
-                        cfg[f.key] = value
+                    cfg[f.key] = suite_settings.parse(f, raw[f.key])
             if pin.value:
                 try:
                     cfg["sampler"] = _sampler_values(knobs)
@@ -332,7 +337,8 @@ def suites_page():
                 _notify_error(f"not saved: {exc}")
                 return
             short = kind == "speed" and cfg["output_tokens"] < speed.MIN_DECODE
-            ui.notify(f"{name} saved" + ("; under 256 output tokens a run is flagged short-decode" if short else ""))
+            ui.notify(f"{name} saved" + (f"; under {speed.MIN_DECODE} output tokens a run is flagged short-decode"
+                                         if short else ""))
             edit_dialog.close()
             listing.refresh()
 
@@ -353,7 +359,7 @@ def suites_page():
             except ValueError as exc:
                 ui.label(f"to fix before saving: {exc}").classes("text-negative")
                 return
-            base = (suites.get(draft["template"] or "") or {}).get("config") or {}
+            base = _base(draft, suites)
             changed = _change_texts(draft["kind"], suite_settings.changes(draft["kind"], cfg, base))
             what = f"the built-in {draft['template']}" if draft["template"] else "the runner's defaults"
             ui.label(f"Changes from {what}:" if changed else f"The same as {what}.").classes("text-sm")
@@ -424,6 +430,10 @@ def suites_page():
     listing()
 
 
+def _origin(suite):
+    return f"from {suite['template']}" if suite["template"] else "started empty"
+
+
 def _list(rows, actions):
     with ui.column().classes("w-full gap-0"):
         with ui.row().classes("w-full items-center gap-4 text-xs text-gray-500 px-2"):
@@ -434,10 +444,12 @@ def _list(rows, actions):
         for row in rows:
             suite = row["suite"]
             with ui.row().classes("w-full items-center gap-4 px-2 py-1 border-t border-gray-500/20 no-wrap"):
-                with ui.row().classes("w-44 items-center gap-1 no-wrap"):
+                with ui.row().classes("w-44 items-center gap-1"):
                     if suite["builtin"]:
                         ui.icon("lock", size="xs").tooltip("built-in: fixed as the app ships it")
                     ui.label(suite["name"]).classes("font-bold")
+                    if not suite["builtin"]:
+                        ui.label(_origin(suite)).classes("text-xs text-gray-500 w-full")
                 ui.label(row["measures"]).classes("w-40 text-sm")
                 with ui.row().classes("flex-1 gap-1"):
                     for text in row["changes"]:
@@ -459,6 +471,8 @@ def _cards(rows, actions):
                     if suite["builtin"]:
                         ui.icon("lock", size="xs").tooltip("built-in: fixed as the app ships it")
                     ui.label(suite["name"]).classes("font-bold text-lg")
+                    if not suite["builtin"]:
+                        ui.label(_origin(suite)).classes("text-xs text-gray-500")
                     ui.space()
                     ui.badge(row["measures"]).props("outline")
                 if suite["notes"]:

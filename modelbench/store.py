@@ -603,13 +603,13 @@ class Store:
                 added += 1
                 continue
             if not row["builtin"] and row["config"] not in (config, {**config, "sampler": request.GREEDY}):
-                self.add_suite(self._unused_name(f"{name}-edited"), row["kind"], row["config"], notes=row["notes"],
+                self.add_suite(self.unused_suite_name(f"{name}-edited"), row["kind"], row["config"], notes=row["notes"],
                                template=name)
             self.db.execute("UPDATE suites SET kind = ?, config = ?, notes = ?, measures = ?, builtin = 1 "
                             "WHERE name = ?", (*values, name))
         return added
 
-    def _unused_name(self, name):
+    def unused_suite_name(self, name):
         """`name`, or `name-2`, `name-3` ... the first no suite has."""
         candidate, n = name, 2
         while self.suite(candidate) is not None:
@@ -661,14 +661,19 @@ class Store:
         if self.db.execute(f"SELECT 1 FROM {what}s WHERE name = ?", (name,)).fetchone():
             raise ValueError(f"there is a {what} {name!r} already")
 
-    def copy_suite(self, name, new_name):
-        """One of the owner's suites with `name`'s kind, config, description and label, and its template: `name` when
-        it is built-in, else the one `name` came from."""
+    def copy_of(self, name):
+        """What a suite made from `name` starts with: its kind, config and description, its template (`name` when it
+        is built-in, else the one `name` came from) and its label (a built-in's is the template's)."""
         suite = self.suite(name)
         builtin = bool(suite["builtin"])
-        return self.make_suite(new_name, suite["kind"], suite["config"], notes=suite["notes"],
-                               template=name if builtin else suite["template"],
-                               measures="" if builtin else suite["measures"])
+        return {"kind": suite["kind"], "config": suite["config"], "notes": suite["notes"],
+                "template": name if builtin else suite["template"], "measures": "" if builtin else suite["measures"]}
+
+    def copy_suite(self, name, new_name):
+        """One of the owner's suites made from `name` (`copy_of`)."""
+        start = self.copy_of(name)
+        return self.make_suite(new_name, start["kind"], start["config"], notes=start["notes"],
+                               template=start["template"], measures=start["measures"])
 
     def rename_suite(self, name, new_name):
         """Rename a suite; its runs take the new name."""
@@ -682,7 +687,7 @@ class Store:
     def delete_suite(self, name):
         """Delete a suite that no run used (a used one stays, so its runs keep their meaning)."""
         self._own(name)
-        used =self.db.execute("SELECT COUNT(*) FROM runs WHERE suite = ?", (name,)).fetchone()[0]
+        used = self.db.execute("SELECT COUNT(*) FROM runs WHERE suite = ?", (name,)).fetchone()[0]
         if used:
             raise ValueError(f"suite {name!r} has {used} run{'s' if used > 1 else ''}; it stays so they keep their "
                              "meaning (rename it instead)")

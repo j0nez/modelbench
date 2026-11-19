@@ -483,11 +483,15 @@ async def test_a_suite_of_ones_own_is_copied_renamed_described_run_and_deleted(s
         assert store.suite("recall-1")["template"] == "recall"
         await user.should_see(marker="recall-1-open")
         user.find(marker="recall-1-open").click()
-        user.find(marker="view-copy").click()
-        user.find(marker="suite-name").clear().type("recall-2")
-        user.find(marker="suite-ok").click()
-        await user.should_see("recall-2 made from recall-1")
-        assert store.suite("recall-2")["template"] == "recall"
+        user.find(marker="view-copy").click()  # the wizard, from one of yours
+        assert user.find(marker="wizard-per_cell").elements.pop().value == "1"
+        user.find(marker="wizard-name").clear().type("recall-2")
+        user.find(marker="wizard-save").click()
+        await user.should_see("recall-2 saved")
+        assert store.suite("recall-2")["template"] == "recall" and store.suite("recall-2")["config"]["per_cell"] == 1
+        user.find(marker="suites-group").elements.pop().value = "builtin"
+        await user.should_not_see(marker="recall-2-edit")
+        await user.should_see(marker="recall-make")
         await user.open("/queue?suite=recall-1")
         assert user.find(marker="queue-suite").elements.pop().value == "recall-1"
         assert user.find(marker="queue-suites").elements.pop().value == ["recall-1"]
