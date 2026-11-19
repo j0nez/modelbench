@@ -17,13 +17,14 @@ from .shared import (
 )
 
 
-def queue_page(profile: str = "", model: str = "", server: str = ""):
-    """`profile`, or `model` and `server` (Home's "Benchmark instead"), start the forms chosen."""
+def queue_page(profile: str = "", model: str = "", server: str = "", suite: str = ""):
+    """`profile`, or `model` and `server` (Home's "Benchmark instead"), and `suite` (the Suites page's Run…)
+    start the forms chosen."""
     ui.label("Queue").classes("text-xl")
     with app.store() as s:
         about = {x["name"]: x["notes"] for x in s.suites()}
         kinds = {x["name"]: x["kind"] for x in s.suites()}
-        suites = list(about)
+        suites = views.suite_labels(s)
         models = [m["name"] for m in s.models()]
         servers = [x["name"] for x in s.servers() if x["kind"] in ADAPTERS]
         saved = [p["name"] for p in s.profiles()]
@@ -34,8 +35,8 @@ def queue_page(profile: str = "", model: str = "", server: str = ""):
             chosen = ui.select(saved, label="profiles", multiple=True,
                                value=[profile] if profile in saved else []).props("use-chips").classes(
                 "min-w-[20rem]").mark("queue-profiles")
-            picked = ui.select(suites, label="suites", multiple=True, value=[]).props("use-chips").classes(
-                "min-w-[20rem]").mark("queue-suites")
+            picked = ui.select(suites, label="suites", multiple=True, value=[suite] if suite in suites else []).props(
+                "use-chips").classes("min-w-[20rem]").mark("queue-suites")
 
             def add_pairs():
                 if not chosen.value or not picked.value:
@@ -60,8 +61,8 @@ def queue_page(profile: str = "", model: str = "", server: str = ""):
     with ui.card().classes("w-full"):
         ui.label("Queue a one-off run")
         with ui.row().classes("items-end gap-4"):
-            suite = ui.select(suites, label="suite", value=suites[0] if suites else None).classes("w-48").mark(
-                "queue-suite")
+            suite = ui.select(suites, label="suite", value=suite if suite in suites else next(iter(suites), None)
+                              ).classes("w-64").mark("queue-suite")
             model = ui.select(models, label="model", with_input=True,
                               value=model if model in models else None).classes("w-64").mark("queue-model")
             server = ui.select(servers, label="server", value=server if server in servers else None).classes(

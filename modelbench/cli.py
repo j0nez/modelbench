@@ -118,8 +118,9 @@ def _show_result(store, run):
     result = run["result"]
     config = run["config"]
     if config.get("profile"):
-        print(f"  profile  {config['profile']}" + (f" ({note})" if (note := views.sampler_note(config)) else "")
-              + (", with a system prompt" if config.get("system_prompt") else ""))
+        print(f"  profile  {config['profile']}" + (", with a system prompt" if config.get("system_prompt") else ""))
+    if note := views.sampler_note(config):
+        print(f"  sampler  {note}")
     kind = (store.suite(run["suite"]) or {}).get("kind")
     if kind == "quality":
         _show_quality(run)
@@ -289,10 +290,13 @@ def cmd_reparse(store, args):
 
 
 def cmd_suites(store, args):
-    for s in store.suites():
-        print(f"{s['name']:<14} {s['kind']:<8} {s['notes']}")
-        print(f"{'':<23} {views.ctx_need(s)}")
-        print(f"{'':<23} {json.dumps(s['config'])}")
+    suites = {s["name"]: s for s in store.suites()}
+    for s in suites.values():
+        origin = "built-in" if s["builtin"] else f"yours, from {s['template']}" if s["template"] else "yours"
+        print(f"{s['name']:<14} {views.measures(s, suites)} ({origin}): {s['notes']}")
+        print(f"{'':<15}{views.ctx_need(s)}")
+        print(f"{'':<15}{json.dumps(s['config'])}")
+    print("built-in suites stay as the app ships them; make your own on the app's Suites page")
     print(f"quality tests: {', '.join(quality.datasets.tests())}")
 
 

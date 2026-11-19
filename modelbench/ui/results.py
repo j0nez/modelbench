@@ -37,10 +37,11 @@ RESULT_COLUMNS = [
     ("gpu_temp", "GPU °C peak", "right"), ("cpu_temp", "CPU °C peak", "right"), ("spill", "Spill", "left"),
     ("flags", "Run flags", "left"), ("launch", "Launch flags", "left"), ("build", "Build", "left"),
     ("driver", "Driver", "left"), ("machine", "Machine", "left"), ("profile", "Profile", "left"),
+    ("sampler", "Sampler", "left"),
     ("sha256", "SHA-256", "left"),
     ("error", "Error", "left"),
 ]
-DEFAULT_COLUMNS = ["id", "started", "status", "what", "model", "quant", "server", "took_s", "decode_tps",
+DEFAULT_COLUMNS = ["id", "started", "status", "what", "model", "quant", "server", "sampler", "took_s", "decode_tps",
                    "prefill_tps", "quality", "ram_pct", "vram_gib", "gpu_temp", "machine", "flags"]
 
 QUALITY_COLUMNS = [
@@ -68,6 +69,7 @@ def _matches(row, text):
 def results_page():
     with app.store() as s:
         rows, test_rows = _rows(s.runs(limit=1000))
+        labels = views.suite_labels(s)
         shown = s.setting("results_columns") or DEFAULT_COLUMNS
     data = {"rows": rows, "tests": test_rows}
 
@@ -79,7 +81,8 @@ def results_page():
         search = ui.input("search model, server, flags, error…").props("clearable dense outlined").classes("w-80")
         statuses = ui.select(list(STATUS_COLOURS), label="status", multiple=True).props(
             "dense outlined use-chips clearable").classes("w-64")
-        suites = ui.select(sorted({r["what"] for r in rows}), label="suite", multiple=True).props(
+        suites = ui.select({w: labels.get(w, w) for w in sorted({r["what"] for r in rows})}, label="suite",
+                           multiple=True).props(
             "dense outlined use-chips clearable").classes("w-56")
         machines = ui.select(sorted({r["machine"] for r in rows if r["machine"]}), label="machine", multiple=True
                              ).props("dense outlined use-chips clearable").classes("w-56")

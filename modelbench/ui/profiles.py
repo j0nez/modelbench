@@ -148,7 +148,8 @@ def _form(after):
             start_settings()
             flags = ui.input("extra flags", value=views.flags_text(p["flags"])).classes("w-full font-mono").mark(
                 "profile-flags")
-            knobs = _sampler_inputs("profile", p["sampler"], "sampler (empty: the suite's)")
+            knobs = _sampler_inputs("profile", p["sampler"],
+                                    "sampler, set over the default sampler (a suite that pins one sends its own)")
             thinking = ui.select({"": "the suite's", **THINKING}, label="thinking", value=p["thinking"]).classes(
                 "w-56").mark("profile-thinking")
             system = ui.textarea("system prompt: the first message of every request of a run", value=p["system_prompt"]

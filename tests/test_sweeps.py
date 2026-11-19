@@ -13,9 +13,9 @@ def swept(store, free_port, no_other_servers):
                      flags=["--mode", "llamacpp", "--load-seconds", "0.1"])
     store.add_profile("9b-brain", "fake", "9b", ctx=8192, start={"flash_attn": "on", "ubatch": 512},
                       sampler={"top_k": 20})
-    store.add_suite("speed", "speed", {"ladder": [20, 40], "output_tokens": 8, "repetitions": 2, "warmup": False,
-                                       "sampler": {"temperature": 0.0}})
-    store.add_suite("tool-use", "quality", {"tests": ["bfcl.simple"], "limit": 2, "sampler": {"temperature": 0.0}})
+    store.add_suite("speed", "speed", {"ladder": [20, 40], "output_tokens": 8, "repetitions": 2, "warmup": False})
+    store.add_suite("tool-use", "quality", {"tests": ["bfcl.simple"], "limit": 2})
+    store.set_setting("default_sampler", {"temperature": 0.0})
     return store
 
 
@@ -44,6 +44,10 @@ def test_each_kind_of_setting_reaches_its_runs(swept):
     samplers = [r["config"]["sampler"] for r in map(store.run, store.queued()) if r["config"]["sweep"] == temp]
     assert samplers == [{"temperature": 0, "top_k": 20}, {"temperature": 0.6, "top_k": 20}]
     assert ctx < kv < temp
+    store.add_suite("pinned", "speed", {"ladder": [20], "output_tokens": 8, "repetitions": 1,
+                                        "sampler": {"temperature": 0.0}})
+    with pytest.raises(RunError, match="pins its sampler"):
+        sweeps.queue(store, "9b-brain", "temperature", ["0", "0.6"], ["pinned"])
 
 
 def test_a_bad_value_queues_nothing(swept):

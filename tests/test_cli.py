@@ -177,5 +177,5 @@ def test_a_sessions_run_is_shown_and_rescored_as_one(home, capsys, monkeypatch):
               "--queue-only"])
     main(["suites"])
     out = capsys.readouterr().out
-    assert "sessions       sessions Can the model finish" in out
-    assert "\n                        context: needs 32,768 tokens: a session's conversation" in out
+    assert "sessions       A project over sessions (built-in): Can the model finish" in out
+    assert "\n               context: needs 32,768 tokens: a session's conversation" in out

@@ -112,8 +112,11 @@ def queue(store, profile_name, key, values, suites):
     if not suites:
         raise ValueError("suites: one or more to run per value")
     for name in suites:
-        if store.suite(name) is None:
+        suite = store.suite(name)
+        if suite is None:
             raise RunError(f"no suite {name!r}; `modelbench suites` lists them")
+        if sweepable.where == "sampler" and suite["config"].get("sampler"):  # the pin beats the profile's
+            raise RunError(f"suite {name!r} pins its sampler, so a sweep over {key} would run it the same each time")
     variants = [apply(profile, key, sweepable, v) for v in parsed]
     for value, variant in zip(parsed, variants, strict=True):
         try:

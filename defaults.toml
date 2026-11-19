@@ -1,6 +1,10 @@
-# What `modelbench init` puts into a new database. Only what isn't there yet is imported: once a server, setting or suite
-# exists, the database copy is the one that counts (edit it there, later in the UI). A suite's `notes` is the
-# description the Suites page and the queue show; an existing suite without one gets it.
+# What `modelbench init` puts into a new database. Only what isn't there yet is imported: once a server or setting
+# exists, the database copy is the one that counts (edit it there, later in the UI).
+#
+# The suites here are the built-in ones (UI redesign ticket 10): fixed, taken from this file at every start, so an app
+# update reaches them. The owner makes their own from them on the Suites page. A suite's `notes` is the description the
+# Suites page and the queue show, and `measures` the short label they show for it. No built-in pins a sampler: a run
+# takes its profile's, or the `default_sampler` setting without one.
 #
 # Ports: not 8080/8081 (the brain's model servers), 8765 (bmoe-server's default, the owner's own bmoe and the brain's
 # dashboard) or 9931 (this llama.cpp build's default).
@@ -55,9 +59,13 @@ ready_timeout_s = 600
 # the brain's model profiles (`import-models`, the Models page), and the HWiNFO logs `hwinfo` reads (read-only)
 brain_models_json = "D:/brain/scripts/models.json"
 hwinfo_pattern = "D:/temp/hwinfo*.CSV"
+# the sampler of a run whose suite pins none and that has no profile (a profile's sampler is set over it): greedy,
+# the values the research pinned on every suite (F011: temperature-0 reruns are stable). The Settings page edits it.
+default_sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
 [suites.speed]
 kind = "speed"
+measures = "Speed"
 notes = """How fast a model reads a prompt and writes an answer, and what that costs in memory. Prompts of 512, \
 4,096 and 12,288 tokens, three times each; the model writes 256 tokens each time."""
 # Prompt sizes in real tokens (the server's /tokenize, else a calibration request). Queueing raises a run's ctx to fit
@@ -69,11 +77,10 @@ output_tokens = 256
 repetitions = 3
 # one discarded request per prompt size before its repetitions
 warmup = true
-# pinned identically on every server; seed is the one control every server has
-sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
 [suites.tool-use]
 kind = "quality"
+measures = "Tool calls"
 notes = """Can the model use tools? Given a request and functions, does it call the right one with the right \
 arguments, several when asked, none when nothing fits, and finish small agent tasks (banking, Slack) without going \
 in circles? 12 tests, 25 samples each, from BFCL, xLAM and AgentDojo."""
@@ -93,11 +100,10 @@ max_errors = 10
 sample_time_limit_s = 900
 # the top-5 logprobs of every token, for the entropy metric (llama.cpp gives them)
 logprobs = false
-# pinned identically on every server, or loop rates rank samplers instead of models
-sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
 [suites.instructions]
 kind = "quality"
+measures = "Following rules"
 notes = """Does the model keep the rules a request sets ("no commas", "exactly 3 bullet points", "end with \
 P.S.")? Checked by code, no judge model. 100 prompts each of IFEval (classic rules) and IFBench (unusual ones), spread \
 over the sets. Thinking off: a thinking model otherwise spends its tokens reasoning (copy the suite and set thinking \
@@ -110,10 +116,10 @@ limit = 100
 max_tokens = 2048
 # off: no reasoning before the answer (llama.cpp's enable_thinking); on: the model's default, needs far more max_tokens
 thinking = "off"
-sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
 [suites.recall]
 kind = "quality"
+measures = "Long context"
 notes = """Does the model find facts in a long prompt? Numbers, keys and facts hidden at 5 depths (start to end) \
 of prompts of 4k, 12k and 24k tokens, 8 tests, 2 samples per length and depth (240 in all). The heatmap shows where it \
 loses track. Thinking off, so a 9B should take roughly half an hour (an estimate); a run gets the context 24k needs."""
@@ -133,10 +139,10 @@ recall_seed = 1234
 # recall answers are short; with thinking on, a 9B reasons 600-900 tokens before one
 max_tokens = 1024
 thinking = "off"
-sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
 [suites.code]
 kind = "quality"
+measures = "Writing code"
 notes = """Is the model sane at code? Write one Python function from its description, no tools: HumanEval+ (164 \
 problems) and MBPP+ (378), each answer run in a sandbox on the original tests and EvalPlus's extra inputs. The \
 baseline every agent number is read against. Needs `modelbench fetch-data` once. Thinking off; a 9B should take \
@@ -152,10 +158,10 @@ limit = 400
 max_tokens = 2048
 # off: no reasoning before the answer; on needs a far larger max_tokens
 thinking = "off"
-sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
 [suites.edit]
 kind = "quality"
+measures = "Fixing code with tools"
 notes = """Can the model fix code with tools and tests? An Exercism Python exercise per sample: the model reads the \
 instructions and a stub, changes the file with tools, runs the tests, sees the failures and tries once more. pass@1 \
 and pass@2 as Aider's edit leaderboard (133 exercises). Needs `modelbench fetch-data` once. Thinking off; the run gets \
@@ -175,10 +181,10 @@ max_steps = 12
 max_tokens = 1024
 sample_time_limit_s = 900
 thinking = "off"
-sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
 
 [suites.sessions]
 kind = "sessions"
+measures = "A project over sessions"
 notes = """Can the model finish a small project over many sessions? The `todo` project: a fixed plan of 10 tickets, \
 a fresh context every session, state only in the repo (the feature list, progress.md, git). After each session the \
 harness runs every ticket's hidden tests on a copy of the workspace, so what the model marks as passing is checked \
@@ -223,4 +229,3 @@ time_cap_s = 14400
 # the context a session may fill; a request that would pass it ends the session as context-full
 context_tokens = 32768
 thinking = "off"
-sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }

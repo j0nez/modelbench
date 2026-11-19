@@ -22,6 +22,8 @@ from .chat import split_inline_reasoning
 
 PERCENTILES = (50, 90, 95, 99)
 MIN_DECODE = 256  # shorter decodes on bmoe measure its expert cache warming up
+# what a speed suite started empty runs (UI redesign ticket 10)
+DEFAULTS = {"ladder": [512, 4096, 12288], "output_tokens": 256, "repetitions": 3, "warmup": True}
 CTX_MARGIN = 64   # tokens the chat template and the random prefix add around a prompt
 
 PIECES = re.findall(r"\S+\s*", (Path(__file__).with_name("shakespeare.txt")).read_text(encoding="utf-8"))

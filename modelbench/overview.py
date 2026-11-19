@@ -22,7 +22,7 @@ DEFAULT_WEIGHTS = {"quality": 1.0, "speed": 1.0, "needs": 1.0}
 COMPONENTS = tuple(DEFAULT_WEIGHTS)
 # a run's config keys that its config (profile, sweep, queue form) sets, not its suite: runs that differ only in these
 # ran the same suite version
-CONFIG_KEYS = {"profile", "profile_sampler", "sampler", "thinking", "system_prompt", "flags", "port", "sweep",
+CONFIG_KEYS = {"profile", "sampler_source", "sampler", "thinking", "system_prompt", "flags", "port", "sweep",
                "sweep_value"}
 MEMORY = ("gpu_used_mib", "ram_used_mib_net", "commit_mib_net")
 OTHER = "other settings"
@@ -34,13 +34,18 @@ def suite_version(run):
 
 
 def config_name(run, sweep_settings=None):
-    """The run's config: its profile (with a sweep's value), else `server ctx N flags`."""
+    """The run's config: its profile (with a sweep's value), else `server ctx N flags`; then ` · <sampler>` unless the
+    sampler is the profile's (UI redesign ticket 10: runs at another sampler are another config)."""
     cfg = run.get("config") or {}
     if cfg.get("profile"):
         setting = (sweep_settings or {}).get(cfg.get("sweep"))
-        return cfg["profile"] + (f" {setting}={cfg.get('sweep_value')}" if setting else "")
-    flags = views.flags_text(cfg.get("flags") or [])
-    return " ".join(filter(None, (run.get("server"), f"ctx {run.get('ctx')}", flags)))
+        name = cfg["profile"] + (f" {setting}={cfg.get('sweep_value')}" if setting else "")
+    else:
+        flags = views.flags_text(cfg.get("flags") or [])
+        name = " ".join(filter(None, (run.get("server"), f"ctx {run.get('ctx')}", flags)))
+    if cfg.get("sampler_source") in (None, "profile"):
+        return name
+    return f"{name} · {views.sampler_values(cfg.get('sampler'))}"
 
 
 def this_machine():

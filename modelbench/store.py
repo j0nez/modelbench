@@ -9,10 +9,11 @@ import hashlib
 import json
 import re
 import sqlite3
+import statistics
 import time
 from pathlib import Path
 
-from . import machine
+from . import machine, request
 
 
 def _renamed_suites(db):
@@ -36,6 +37,18 @@ def _machine_before_ticket_11(db):
         if "machine" not in prov:
             db.execute("UPDATE runs SET provenance = ? WHERE id = ?",
                        (json.dumps({**prov, "machine": machine.BEFORE_TICKET_11}), run_id))
+
+
+def _sampler_source(db):
+    """UI redesign ticket 10: a suite run says where its sampler came from (`sampler_source`, worker.run_sampler) in
+    place of `profile_sampler`. Before, the suite's pin was the sampler unless the profile changed it; a run with none
+    sent none (`server`: the server's own defaults)."""
+    for run_id, config in db.execute("SELECT id, config FROM runs WHERE kind = 'suite'").fetchall():
+        config = json.loads(config)
+        if "sampler_source" not in config:
+            changed = config.pop("profile_sampler", False)
+            config["sampler_source"] = "profile" if changed else "suite" if config.get("sampler") else "server"
+            db.execute("UPDATE runs SET config = ? WHERE id = ?", (json.dumps(config), run_id))
 
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
@@ -359,6 +372,15 @@ MIGRATIONS = [
     -- agentic ticket 04: what the workflow's harness did in a session (JSON: guard, handoff, lesson, fault, clearing)
     ALTER TABLE sessions ADD COLUMN harness TEXT NOT NULL DEFAULT '{}';
     """,
+    """
+    -- UI redesign ticket 10: the built-in suites are defaults.toml's, fixed and taken from it at every start
+    -- (import_defaults); the owner's own start from a template (the built-in they come from; NULL: started empty)
+    ALTER TABLE suites ADD COLUMN builtin INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE suites ADD COLUMN template TEXT;
+    -- what the suite measures, a short label ('': its template's)
+    ALTER TABLE suites ADD COLUMN measures TEXT NOT NULL DEFAULT '';
+    """,
+    _sampler_source,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
@@ -551,7 +573,8 @@ class Store:
                         "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, json.dumps(value)))
 
     def import_defaults(self, defaults):
-        """Add the servers, settings and suites of `defaults` that aren't here yet; how many of each were added."""
+        """Add the servers and settings of `defaults` that aren't here yet, and take its suites as the built-in ones
+        (`_builtin_suites`); how many of each were added."""
         servers = settings = suites = 0
         for name, s in defaults["servers"].items():
             if self.server(name) is None:
@@ -562,32 +585,73 @@ class Store:
             if self.db.execute("SELECT 1 FROM settings WHERE key = ?", (key,)).fetchone() is None:
                 self.set_setting(key, value)
                 settings += 1
-        for name, suite in defaults["suites"].items():
-            if self.suite(name) is None:
-                config = {k: v for k, v in suite.items() if k not in ("kind", "notes")}
-                self.add_suite(name, suite["kind"], config, notes=suite.get("notes", ""))
-                suites += 1
-            elif not self.suite(name)["notes"] and suite.get("notes"):  # a description the owner hasn't written
-                self.set_suite_notes(name, suite["notes"])
+        suites = self._builtin_suites(defaults["suites"])
         return servers, settings, suites
+
+    def _builtin_suites(self, suites):
+        """Write `suites` (defaults.toml's) as the built-in suites, replacing what is stored: an app update reaches
+        them. A suite of that name stored before suites were fixed and changed since (by hand) is kept first as the
+        owner's `<name>-edited`. How many were added."""
+        added = 0
+        for name, suite in suites.items():  # every built-in pinned greedy before: with it, it is unedited
+            config = {k: v for k, v in suite.items() if k not in ("kind", "notes", "measures")}
+            values = (suite["kind"], json.dumps(config), suite.get("notes", ""), suite.get("measures", ""))
+            row = self.suite(name)
+            if row is None:
+                self.db.execute("INSERT INTO suites (kind, config, notes, measures, builtin, name) "
+                                "VALUES (?, ?, ?, ?, 1, ?)", (*values, name))
+                added += 1
+                continue
+            if not row["builtin"] and row["config"] not in (config, {**config, "sampler": request.GREEDY}):
+                self.add_suite(self._unused_name(f"{name}-edited"), row["kind"], row["config"], notes=row["notes"],
+                               template=name)
+            self.db.execute("UPDATE suites SET kind = ?, config = ?, notes = ?, measures = ?, builtin = 1 "
+                            "WHERE name = ?", (*values, name))
+        return added
+
+    def _unused_name(self, name):
+        """`name`, or `name-2`, `name-3` ... the first no suite has."""
+        candidate, n = name, 2
+        while self.suite(candidate) is not None:
+            candidate, n = f"{name}-{n}", n + 1
+        return candidate
 
     def server_by_id(self, server_id):
         return _row(self.db.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone())
 
     # suites
 
-    def add_suite(self, name, kind, config, notes=""):
-        self.db.execute("INSERT INTO suites (name, kind, config, notes) VALUES (?, ?, ?, ?)",
-                        (name, kind, json.dumps(config), notes))
+    def add_suite(self, name, kind, config, notes="", template=None, measures=""):
+        """One of the owner's suites; `template` is the built-in it comes from (None: started empty)."""
+        self.db.execute("INSERT INTO suites (name, kind, config, notes, template, measures) VALUES (?, ?, ?, ?, ?, ?)",
+                        (name, kind, json.dumps(config), notes, template, measures))
         return self.suite(name)
+
+    def make_suite(self, name, kind, config, notes="", template=None, measures=""):
+        """`add_suite` under a name the owner typed: ValueError unless it is valid and unused."""
+        self._free_name("suite", name)
+        return self.add_suite(name, kind, config, notes=notes, template=template, measures=measures)
+
+    def _own(self, name):
+        """ValueError when `name` is a built-in suite: those come from defaults.toml and stay as it says."""
+        suite = self.suite(name)
+        if suite is not None and suite["builtin"]:
+            raise ValueError(f"{name} is a built-in suite: it stays as the app ships it; make your own from it")
 
     def update_suite(self, name, config):
         """Replace a suite's config."""
+        self._own(name)
         self.db.execute("UPDATE suites SET config = ? WHERE name = ?", (json.dumps(config), name))
 
     def set_suite_notes(self, name, notes):
         """Replace a suite's description."""
+        self._own(name)
         self.db.execute("UPDATE suites SET notes = ? WHERE name = ?", (notes, name))
+
+    def set_suite_measures(self, name, measures):
+        """Replace what a suite says it measures ('': its template's)."""
+        self._own(name)
+        self.db.execute("UPDATE suites SET measures = ? WHERE name = ?", (measures, name))
 
     def _free_name(self, what, name):
         """ValueError unless `name` is a valid, unused name of a `what` (suite, profile)."""
@@ -598,13 +662,17 @@ class Store:
             raise ValueError(f"there is a {what} {name!r} already")
 
     def copy_suite(self, name, new_name):
-        """A new suite with `name`'s kind, config and description."""
-        self._free_name("suite", new_name)
+        """One of the owner's suites with `name`'s kind, config, description and label, and its template: `name` when
+        it is built-in, else the one `name` came from."""
         suite = self.suite(name)
-        return self.add_suite(new_name, suite["kind"], suite["config"], notes=suite["notes"])
+        builtin = bool(suite["builtin"])
+        return self.make_suite(new_name, suite["kind"], suite["config"], notes=suite["notes"],
+                               template=name if builtin else suite["template"],
+                               measures="" if builtin else suite["measures"])
 
     def rename_suite(self, name, new_name):
         """Rename a suite; its runs take the new name."""
+        self._own(name)
         self._free_name("suite", new_name)
         self.db.execute("BEGIN")
         self.db.execute("UPDATE suites SET name = ? WHERE name = ?", (new_name, name))
@@ -613,7 +681,8 @@ class Store:
 
     def delete_suite(self, name):
         """Delete a suite that no run used (a used one stays, so its runs keep their meaning)."""
-        used = self.db.execute("SELECT COUNT(*) FROM runs WHERE suite = ?", (name,)).fetchone()[0]
+        self._own(name)
+        used =self.db.execute("SELECT COUNT(*) FROM runs WHERE suite = ?", (name,)).fetchone()[0]
         if used:
             raise ValueError(f"suite {name!r} has {used} run{'s' if used > 1 else ''}; it stays so they keep their "
                              "meaning (rename it instead)")
@@ -624,6 +693,18 @@ class Store:
 
     def suites(self):
         return [_row(r) for r in self.db.execute("SELECT * FROM suites ORDER BY name")]
+
+    def suite_runs(self):
+        """Per suite name: how many runs it has, and the median seconds of its finished ones (None: none yet)."""
+        out = {}
+        for name, status, started, ended in self.db.execute(
+                "SELECT suite, status, started_at, ended_at FROM runs WHERE suite IS NOT NULL"):
+            row = out.setdefault(name, {"runs": 0, "took": []})
+            row["runs"] += 1
+            if status == "done" and ended:
+                row["took"].append(ended - started)
+        return {name: {"runs": r["runs"], "took_s": statistics.median(r["took"]) if r["took"] else None}
+                for name, r in out.items()}
 
     # profiles: saved run configurations (ticket 13)
 

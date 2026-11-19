@@ -63,7 +63,7 @@ async def test_every_page_builds(seeded):
         await user.open("/servers")
         await user.should_see("bmoe-server")
         await user.open("/suites")
-        await user.should_see("ladder")
+        await user.should_see("New suite")
         await user.open("/settings")
         await user.should_see("ram_limit_pct")
 
@@ -79,21 +79,39 @@ async def test_a_raised_ctx_shows_in_the_queue_and_the_run_and_the_suite_says_it
         await user.open(f"/run/{run_id}")
         await user.should_see(note)
         await user.open("/suites")
+        user.find(marker="recall-open").click()
         await user.should_see("context: needs 25,664 tokens for its 24k prompts and the reply: a run with less gets "
                               "25,856, unless a ctx is given for it")
+        user.find(marker="instructions-open").click()
         await user.should_see("context: no need of its own (its prompts are short)")
 
 
-async def test_a_suite_edit_is_checked_and_saved(seeded):
+async def test_a_built_in_suite_is_read_only_and_ones_own_is_made_from_it(seeded):
     store, _ = seeded
+    speed = store.suite("speed")["config"]
     async with user_simulation(root=ui.root) as user:
         await user.open("/suites")
-        user.find(marker="speed-ladder").clear().type("4096, 512")
-        user.find(marker="speed-repetitions").clear().type("2")
-        user.find(marker="speed-save").click()
-        await user.should_see("saved")
-    assert store.suite("speed")["config"]["ladder"] == [512, 4096]
-    assert store.suite("speed")["config"]["repetitions"] == 2
+        await user.should_see("Tool calls")  # what each suite measures, not its runner
+        user.find(marker="speed-open").click()
+        await user.should_see("built-in: it stays as the app ships it")
+        await user.should_not_see(marker="view-edit")
+        user.find(marker="view-make").click()
+        user.find(marker="wizard-name").clear().type("speed-quick")
+        user.find(marker="wizard-ladder").clear().type("4096, 512")
+        user.find(marker="wizard-repetitions").clear().type("two")
+        user.find(marker="wizard-save").click()
+        await user.should_see("not saved: repetitions")
+        user.find(marker="wizard-repetitions").clear().type("2")
+        user.find(marker="wizard-save").click()
+        await user.should_see("speed-quick saved")
+        await user.should_see(marker="speed-quick-edit")
+        user.find(marker="suites-view").elements.pop().value = "cards"
+        await user.should_see(marker="speed-quick-edit")  # the same suites as cards
+        await user.should_see("repetitions 3 → 2")  # what it changes from the built-in
+    assert store.setting("suites_view") == "cards"
+    mine = store.suite("speed-quick")
+    assert mine["config"] == {**speed, "ladder": [512, 4096], "repetitions": 2} and mine["template"] == "speed"
+    assert store.suite("speed")["config"] == speed and store.suite("speed")["builtin"]
 
 
 async def test_the_compare_page_says_the_short_answer_in_words(seeded):
@@ -218,53 +236,64 @@ async def test_recall_runs_show_the_depth_sweep_as_a_heatmap(seeded):
         await user.should_see("Recall by depth and length")
 
 
-async def test_the_quality_suite_is_edited_with_its_own_fields(seeded):
+async def test_a_tests_suite_started_empty_shows_the_settings_its_tests_need(seeded):
     store, _ = seeded
     async with user_simulation(root=ui.root) as user:
         await user.open("/suites")
-        user.find(marker="tool-use-limit").clear().type("5")
-        user.find(marker="tool-use-lengths").clear().type("4096, 8192")
-        user.find(marker="tool-use-thinking").elements.pop().value = "off"
-        user.find(marker="tool-use-save").click()
-        await user.should_see("tool-use saved")
-        user.find(marker="tool-use-limit").clear().type("0")
-        user.find(marker="tool-use-save").click()
-        await user.should_see("not saved")
-    cfg = store.suite("tool-use")["config"]
-    assert cfg["limit"] == 5 and cfg["lengths"] == [4096, 8192] and cfg["thinking"] == "off"
+        user.find(marker="suite-new").click()
+        user.find(marker="wizard-start").elements.pop().value = "empty:quality"
+        user.find(marker="wizard-name").clear().type("my-tests")
+        await user.should_not_see(marker="wizard-depths")
+        user.find(marker="wizard-tests").elements.pop().value = ["ifeval.classic", "ruler.niah_single_2"]
+        await user.should_see(marker="wizard-depths")  # a recall test: the Long prompts section
+        await user.should_not_see(marker="wizard-max_steps")  # no agent test
+        user.find(marker="wizard-depths").clear().type("0, 0.5")
+        user.find(marker="wizard-thinking").elements.pop().value = "off"
+        user.find(marker="wizard-pin").elements.pop().value = True
+        user.find(marker="wizard-temperature").clear().type("0.7")
+        user.find(marker="wizard-save").click()
+        await user.should_see("my-tests saved")
+    mine = store.suite("my-tests")
+    cfg = mine["config"]
+    assert cfg["tests"] == ["ifeval.classic", "ruler.niah_single_2"] and cfg["depths"] == [0.0, 0.5]
+    assert cfg["thinking"] == "off" and cfg["sampler"] == {"temperature": 0.7}
+    assert mine["kind"] == "quality" and mine["template"] is None
 
 
 # the sessions suite
 
-async def test_the_sessions_suite_is_edited_with_its_own_fields(seeded):
+async def test_a_sessions_suite_of_ones_own_is_edited_with_its_own_fields(seeded):
     store, _ = seeded
     async with user_simulation(root=ui.root) as user:
         await user.open("/suites")
-        await user.should_see("sessions: a project over many sessions")
-        await user.should_see("context: needs 32,768 tokens: a session's conversation may grow to 30,656 beside its "
-                              "reply")
-        assert user.find(marker="sessions-project").elements.pop().value == "todo"
-        user.find(marker="sessions-max_steps").clear().type("40")
-        user.find(marker="sessions-session_cap").clear().type("12")
-        user.find(marker="sessions-thinking").elements.pop().value = "on"
-        user.find(marker="sessions-handoff").elements.pop().value = "schema"
-        user.find(marker="sessions-fault").elements.pop().value = "cut"
-        user.find(marker="sessions-context_guard").clear().type("0.7")
-        user.find(marker="sessions-fault_step").clear().type("8")
-        user.find(marker="sessions-save").click()
-        await user.should_see("sessions saved")
-        user.find(marker="sessions-plan").elements.pop().value = "model"
-        user.find(marker="sessions-state").elements.pop().value = "none"
-        user.find(marker="sessions-save").click()
+        await user.should_see("A project over sessions")
+        user.find(marker="sessions-make").click()
+        user.find(marker="wizard-name").clear().type("sessions-cut")
+        assert user.find(marker="wizard-project").elements.pop().value == "todo"
+        await user.should_not_see(marker="wizard-fault_step")
+        user.find(marker="wizard-max_steps").clear().type("40")
+        user.find(marker="wizard-session_cap").clear().type("12")
+        user.find(marker="wizard-thinking").elements.pop().value = "on"
+        user.find(marker="wizard-handoff").elements.pop().value = "schema"
+        user.find(marker="wizard-fault").elements.pop().value = "cut"
+        await user.should_see(marker="wizard-fault_step")  # a cut says after how many tool calls
+        user.find(marker="wizard-context_guard").clear().type("0.7")
+        user.find(marker="wizard-fault_step").clear().type("8")
+        user.find(marker="wizard-plan").elements.pop().value = "model"
+        user.find(marker="wizard-state").elements.pop().value = "none"
+        user.find(marker="wizard-save").click()
         await user.should_see("not saved: plan: model")
-        user.find(marker="sessions-plan").elements.pop().value = "fixed"
-        user.find(marker="sessions-state").elements.pop().value = "json+log"
-        user.find(marker="sessions-context_tokens").clear().type("1000")  # no room for a 2,048-token reply
-        user.find(marker="sessions-save").click()
+        user.find(marker="wizard-plan").elements.pop().value = "fixed"
+        user.find(marker="wizard-state").elements.pop().value = "json+log"
+        user.find(marker="wizard-context_tokens").clear().type("1000")  # no room for a 2,048-token reply
+        user.find(marker="wizard-save").click()
         await user.should_see("not saved: context_tokens")
-    cfg = store.suite("sessions")["config"]
+        user.find(marker="wizard-context_tokens").clear().type("32768")
+        user.find(marker="wizard-save").click()
+        await user.should_see("sessions-cut saved")
+    cfg = store.suite("sessions-cut")["config"]
     assert (cfg["max_steps"], cfg["session_cap"], cfg["thinking"], cfg["context_tokens"]) == (40, 12, "on", 32768)
-    assert cfg["project"] == "todo" and cfg["sampler"]["seed"] == 1234
+    assert cfg["project"] == "todo" and "sampler" not in cfg
     assert (cfg["handoff"], cfg["fault"], cfg["context_guard"], cfg["fault_step"], cfg["plan"]) == (
         "schema", "cut", 0.7, 8, "fixed") and "workflow" not in cfg
 
@@ -430,38 +459,59 @@ async def test_the_system_page_shows_the_machine_live(monkeypatch):
         monitor.stop()
 
 
-async def test_a_suite_of_ones_own_is_copied_renamed_described_and_deleted(seeded):
+async def test_a_suite_of_ones_own_is_copied_renamed_described_run_and_deleted(seeded):
     store, _ = seeded
     async with user_simulation(root=ui.root) as user:
         await user.open("/suites")
-        await user.should_see("Does the model find facts in a long prompt?")
-        user.find(marker="recall-copy").click()
-        user.find(marker="suite-name").clear().type("recall-quick")
-        user.find(marker="suite-ok").click()
-        await user.should_see("recall-quick made from recall")
-        await user.should_see(marker="recall-quick-rename")  # the cards redraw just after the notice
-        user.find(marker="recall-quick-rename").click()
-        user.find(marker="suite-name").clear().type("recall 1")
-        user.find(marker="suite-ok").click()
+        await user.should_see("Long context")
+        user.find(marker="recall-make").click()
+        user.find(marker="wizard-name").clear().type("recall-quick")
+        user.find(marker="wizard-save").click()
+        await user.should_see("recall-quick saved")
+        await user.should_see(marker="recall-quick-edit")
+        user.find(marker="recall-quick-edit").click()
+        user.find(marker="wizard-name").clear().type("recall 1")
+        user.find(marker="wizard-save").click()
         await user.should_see("a suite name is")
-        user.find(marker="suite-name").clear().type("recall-1")
-        user.find(marker="suite-ok").click()
-        await user.should_see("recall-quick is now recall-1")
-        await user.should_see(marker="recall-1-notes")
-        user.find(marker="recall-1-notes").clear().type("one sample per cell")
-        user.find(marker="recall-1-per_cell").clear().type("1")
-        user.find(marker="recall-1-save").click()
+        user.find(marker="wizard-name").clear().type("recall-1")
+        user.find(marker="wizard-notes").clear().type("one sample per cell")
+        user.find(marker="wizard-per_cell").clear().type("1")
+        user.find(marker="wizard-save").click()
         await user.should_see("recall-1 saved")
-        assert store.suite("recall-1")["notes"] == "one sample per cell"
+        assert store.suite("recall-quick") is None and store.suite("recall-1")["notes"] == "one sample per cell"
         assert store.suite("recall-1")["config"]["per_cell"] == 1 and store.suite("recall")["config"]["per_cell"] == 2
-        await user.open("/queue")
-        user.find(marker="queue-suite").elements.pop().value = "recall-1"
+        assert store.suite("recall-1")["template"] == "recall"
+        await user.should_see(marker="recall-1-open")
+        user.find(marker="recall-1-open").click()
+        user.find(marker="view-copy").click()
+        user.find(marker="suite-name").clear().type("recall-2")
+        user.find(marker="suite-ok").click()
+        await user.should_see("recall-2 made from recall-1")
+        assert store.suite("recall-2")["template"] == "recall"
+        await user.open("/queue?suite=recall-1")
+        assert user.find(marker="queue-suite").elements.pop().value == "recall-1"
+        assert user.find(marker="queue-suites").elements.pop().value == ["recall-1"]
         await user.should_see("one sample per cell")
         await user.open("/suites")
-        user.find(marker="recall-1-delete").click()
+        user.find(marker="recall-1-open").click()
+        user.find(marker="view-delete").click()
         user.find(marker="suite-ok").click()
         await user.should_see("recall-1 deleted")
     assert store.suite("recall-1") is None
+
+
+async def test_the_default_sampler_is_set_on_the_settings_page(seeded):
+    store, _ = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/settings")
+        user.find(marker="default-sampler-temperature").clear().type("0.5")
+        user.find(marker="default-sampler-save").click()
+        await user.should_see("default sampler saved")
+        user.find(marker="default-sampler-top_p").clear().type("2")
+        user.find(marker="default-sampler-save").click()
+        await user.should_see("not saved: top_p")
+    assert store.setting("default_sampler")["temperature"] == 0.5
+    assert store.setting("default_sampler")["seed"] == 1234
 
 
 @pytest.fixture

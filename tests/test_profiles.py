@@ -71,8 +71,8 @@ def _chat_carries_the_profile(body):
 
 def test_a_speed_run_from_a_profile_sends_its_sampler_system_prompt_and_flags(profiled):
     store, requests = profiled
-    store.add_suite("speed", "speed", {"ladder": [20], "output_tokens": 8, "repetitions": 1, "warmup": False,
-                                       "sampler": {"seed": 1, "temperature": 0.0}})
+    store.add_suite("speed", "speed", {"ladder": [20], "output_tokens": 8, "repetitions": 1, "warmup": False})
+    store.set_setting("default_sampler", {"seed": 1, "temperature": 0.0})  # the profile's is set over it
     run_id = profiles.enqueue(store, "speed", "9b-brain")
     worker.drain(store, probe=FakeProbe())
     run = store.run(run_id)
@@ -80,9 +80,9 @@ def test_a_speed_run_from_a_profile_sends_its_sampler_system_prompt_and_flags(pr
     assert run["ctx"] == 8192
     assert run["config"]["profile"] == "9b-brain" and run["config"]["sampler"] == {"seed": 1, "temperature": 0.6,
                                                                                   "top_k": 20}
-    assert views.sampler_note(run["config"]) == "sampler: profile 9b-brain"
+    assert views.sampler_note(run["config"]) == "seed 1, temperature 0.6, top_k 20 (profile 9b-brain)"
     [listed] = store.runs(ids=[run_id])
-    assert compare.provenance(listed)["sampler"] == "sampler: profile 9b-brain"
+    assert compare.provenance(listed)["sampler"] == "seed 1, temperature 0.6, top_k 20 (profile 9b-brain)"
     assert views.result_row(listed)["profile"] == "9b-brain"
     argv, bodies = requests()
     assert argv[argv.index("-c") + 1] == "8192"
@@ -94,8 +94,8 @@ def test_a_speed_run_from_a_profile_sends_its_sampler_system_prompt_and_flags(pr
 
 def test_a_quality_run_from_a_profile_sends_its_sampler_and_system_prompt(profiled):
     store, requests = profiled
-    store.add_suite("tool-use", "quality", {"tests": ["bfcl.simple", "bfcl.irrelevance.text"], "limit": 1,
-                                            "sampler": {"temperature": 0.0, "seed": 7}})
+    store.add_suite("tool-use", "quality", {"tests": ["bfcl.simple", "bfcl.irrelevance.text"], "limit": 1})
+    store.set_setting("default_sampler", {"temperature": 0.0, "seed": 7})
     run_id = profiles.enqueue(store, "tool-use", "9b-brain")
     worker.drain(store, probe=FakeProbe())
     run = store.run(run_id)
@@ -109,14 +109,31 @@ def test_a_quality_run_from_a_profile_sends_its_sampler_and_system_prompt(profil
     assert text["messages"][0]["content"].count("You are the brain") == 1 and len(text["messages"][0]["content"]) > 40
 
 
-def test_a_profile_that_keeps_the_suites_sampler_says_nothing(store):
+def test_a_runs_sampler_is_the_suites_pin_else_the_profiles_over_the_default_else_the_default(store):
     store.add_model("9b", "D:/m.gguf")
     store.add_server("fake", "llamacpp", FAKE, port=1)
-    store.add_suite("speed", "speed", {"ladder": [20], "output_tokens": 8, "repetitions": 1,
-                                       "sampler": {"temperature": 0.0}})
-    store.add_profile("plain", "fake", "9b", sampler={"temperature": 0.0})
-    run = store.run(profiles.enqueue(store, "speed", "plain"))
-    assert views.sampler_note(run["config"]) is None and "system_prompt" not in run["config"]
+    store.set_setting("default_sampler", {"temperature": 0.0, "seed": 1234})
+    speed = {"ladder": [20], "output_tokens": 8, "repetitions": 1}
+    store.add_suite("speed", "speed", speed)
+    store.add_suite("pinned", "speed", {**speed, "sampler": {"temperature": 1.0, "seed": 7}})
+    store.add_profile("card", "fake", "9b", sampler={"temperature": 0.6, "top_k": 20})
+    store.add_profile("plain", "fake", "9b")
+
+    def sampler(run_id):
+        config = store.run(run_id)["config"]
+        assert "profile_sampler" not in config
+        return config["sampler"], config["sampler_source"], views.sampler_note(config)
+    assert sampler(profiles.enqueue(store, "pinned", "card")) == (
+        {"temperature": 1.0, "seed": 7}, "suite", "temperature 1.0, seed 7 (the suite's pin)")
+    assert sampler(profiles.enqueue(store, "speed", "card")) == (
+        {"temperature": 0.6, "seed": 1234, "top_k": 20}, "profile",
+        "temperature 0.6, seed 1234, top_k 20 (profile card)")
+    assert sampler(profiles.enqueue(store, "speed", "plain")) == (
+        {"temperature": 0.0, "seed": 1234}, "default", "temperature 0.0, seed 1234 (the default sampler)")
+    assert sampler(worker.enqueue(store, "speed", "fake", "9b"))[1] == "default"  # no profile
+    assert sampler(worker.enqueue(store, "pinned", "fake", "9b"))[1] == "suite"
+    store.set_setting("default_sampler", dict(request.GREEDY))
+    assert sampler(worker.enqueue(store, "speed", "fake", "9b"))[2] == "greedy (the default sampler)"
     with pytest.raises(RunError, match="no profile"):
         profiles.enqueue(store, "speed", "nope")
 

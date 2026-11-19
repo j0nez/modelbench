@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import time
 
-from . import worker
+from . import request, worker
 from .config import home
 from .quality import sessions as session_suite
 from .quality import workflow
@@ -35,9 +35,41 @@ def machine_label(prov):
     return m.get("label") and m["label"] + (" (inferred)" if m.get("inferred") else "")
 
 
+RUNNERS = {"speed": "Speed", "quality": "Tests", "sessions": "Sessions"}  # a suite's kind, in words
+
+
+def measures(suite, suites):
+    """What a suite measures, in words (UI redesign ticket 10): its own label, else its template's, else its runner's.
+    `suites`: every suite by name."""
+    template = suites.get(suite.get("template") or "") or {}
+    return suite.get("measures") or template.get("measures") or RUNNERS.get(suite["kind"], suite["kind"])
+
+
+def suite_labels(store):
+    """Each suite's name with what it measures, for a picker: {name: 'tool-use · Tool calls'}."""
+    suites = {s["name"]: s for s in store.suites()}
+    return {name: f"{name} · {measures(s, suites)}" for name, s in suites.items()}
+
+
+SAMPLER_SOURCES = {"suite": "the suite's pin", "default": "the default sampler",
+                   "server": "the server's own"}  # server: a run from before ticket 10 that sent none
+
+
+def sampler_values(sampler):
+    """A sampler in words: `greedy`, `temperature 0.6, top_k 20`, or `none sent`."""
+    if not sampler:
+        return "none sent"
+    return "greedy" if sampler == request.GREEDY else ", ".join(f"{k} {v}" for k, v in sampler.items())
+
+
 def sampler_note(config):
-    """`sampler: profile X` when a run's sampler is its profile's, not its suite's (profiles.enqueue); else None."""
-    return f"sampler: profile {config.get('profile')}" if config.get("profile_sampler") else None
+    """A suite run's sampler and where it came from (`worker.run_sampler`): `temperature 0.6, top_k 20 (profile X)`,
+    `greedy (the default sampler)`; None for a run that records none (a CLI run, an import)."""
+    source = config.get("sampler_source")
+    if source is None:
+        return None
+    where = f"profile {config.get('profile')}" if source == "profile" else SAMPLER_SOURCES[source]
+    return f"{sampler_values(config.get('sampler'))} ({where})"
 
 
 def ctx_note(run):

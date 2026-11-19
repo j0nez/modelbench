@@ -2,9 +2,8 @@
 flags, sampler, thinking switch and system prompt.
 
 A run queued from a profile copies its values into the run's config, so a later edit of the profile doesn't change it,
-and keeps the profile's name in `config.profile`. The profile's sampler overrides the suite's key by key, only where
-set; when that changes the suite's sampler the run says so (`config.profile_sampler`), since suites pin the sampler so
-that loop rates rank models, not samplers.
+and keeps the profile's name in `config.profile`. The profile's sampler is the run's, set over the default sampler,
+unless the suite pins one (`worker.run_sampler`); `config.sampler_source` says which.
 """
 
 import json
@@ -129,15 +128,14 @@ def enqueue_profile(store, suite_name, profile, keep_ctx=False, **overrides):
     suite = store.suite(suite_name)
     if suite is None:
         raise RunError(f"no suite {suite_name!r}; `modelbench suites` lists them")
-    own = suite["config"].get("sampler") or {}
-    sampler = {**own, **profile["sampler"]}
-    config = {"profile": profile["name"], "sampler": sampler, "profile_sampler": sampler != own}
+    config = {"profile": profile["name"]}
     if profile["thinking"]:
         config["thinking"] = profile["thinking"]
     if profile["system_prompt"]:
         config["system_prompt"] = profile["system_prompt"]
     ctx = {"ctx": profile["ctx"]} if keep_ctx else {"profile_ctx": profile["ctx"]}
     return worker.enqueue(store, suite_name, profile["server"], profile["model"], **ctx, flags=flags(profile),
+                          profile_sampler=profile["sampler"],
                           **{**config, **{k: v for k, v in overrides.items() if v is not None}})
 
 

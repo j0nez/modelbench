@@ -10,13 +10,14 @@ from modelbench import compare
 def seed(store):
     store.add_model("qwen-moe", "D:/models/Qwen3.6-35B-A3B-Q4_K_M.gguf", ctx=16384)
     store.add_server("llama", "llamacpp", "D:/llama/llama-server.exe", port=8090)
-    model, server = store.model("qwen-moe")["id"], store.server("llama")["id"]
+    store.add_model("gemma", "D:/models/gemma-4-12b-Q4_K_M.gguf", ctx=16384)
+    server = store.server("llama")["id"]
 
     def make(decode, prefill=(1500.0, 1510.0, 1490.0), ctx=16384, flags=(), parallel="1", sha="abc123",
-             launch=("-ngl", "99"), spill=None, peak_ram=8000.0):
+             launch=("-ngl", "99"), spill=None, peak_ram=8000.0, model="qwen-moe", config=None):
         run_id = store.new_run(
-            "suite", status="done", suite="speed", model_id=model, server_id=server, ctx=ctx, backend="CUDA",
-            family="llamacpp", flags=list(flags),
+            "suite", status="done", suite="speed", model_id=store.model(model)["id"], server_id=server, ctx=ctx,
+            backend="CUDA", family="llamacpp", flags=list(flags), config=config or {},
             command=["llama-server.exe", "-c", str(ctx), "--parallel", parallel, *launch],
             provenance={"model": {"quant": "Q4_K_M", "sha256": sha}, "server": {"version": "b7000"},
                         "launch": {"ctx": ctx, "flags": list(launch)}, "gpu": {"driver": "621.14"}},
@@ -92,6 +93,24 @@ def test_other_slot_counts_are_shown_apart_and_another_context_is_said(seed):
     assert [o["run"]["id"] for o in result["others"]] == [bigger_ctx]
     assert result["apart"] == [{"run_id": two_slots, "reason": "2 slots, the baseline has 1"}]
     assert any("context" in note and "32768" in note for note in result["notes"])
+
+
+def test_two_models_compare_only_at_the_same_sampler_and_one_model_at_any(seed):
+    store, make = seed
+    greedy = {"sampler": {"temperature": 0.0}, "sampler_source": "default"}
+    card = {"sampler": {"temperature": 0.6}, "sampler_source": "profile", "profile": "card"}
+    base = make([50.0, 51.0, 49.0], config=greedy)
+    same_model_at_card = make([50.0, 51.0, 49.0], config=card)
+    other_at_greedy = make([50.0, 51.0, 49.0], model="gemma", config=greedy)
+    other_at_card = make([50.0, 51.0, 49.0], model="gemma", config=card)
+    result = compare.compare(store, base, [same_model_at_card, other_at_greedy, other_at_card])
+    assert [o["run"]["id"] for o in result["others"]] == [same_model_at_card, other_at_greedy]
+    [(run_id, reason)] = [(a["run_id"], a["reason"]) for a in result["apart"]]
+    assert run_id == other_at_card
+    assert reason == ("another model at another sampler (temperature 0.6 (profile card); the baseline: temperature "
+                      "0.0 (the default sampler)): two models compare only at the same sampler")
+    rows = {r["field"]: r for r in result["provenance"]["rows"]}
+    assert rows["sampler"]["values"][:2] == ["temperature 0.0 (the default sampler)", "temperature 0.6 (profile card)"]
 
 
 def test_a_prompt_cache_run_is_apart_and_spill_is_in_the_label(seed):

@@ -2,9 +2,9 @@
 
 from nicegui import ui
 
-from .. import app, config
+from .. import app, config, request
 from . import theme
-from .shared import _notify_error
+from .shared import _notify_error, _sampler_inputs, _sampler_values
 
 SETTINGS = {
     "ram_limit_pct": "abort a run when RAM reaches this % (85 keeps a margin under the 90 % pc.md calls the limit)",
@@ -45,7 +45,8 @@ def _look():
 
 
 LAYOUTS = {"models_layout": ("models and servers", {"one": "one page, two tabs", "two": "two pages"}, "one"),
-           "profile_view": ("profile list", {"table": "table", "cards": "cards"}, "table")}
+           "profile_view": ("profile list", {"table": "table", "cards": "cards"}, "table"),
+           "suites_view": ("suite list", {"list": "list", "cards": "cards"}, "list")}
 
 
 def _layout():
@@ -68,10 +69,34 @@ def _layout():
                 f"layout-{key.split('_')[0]}")
 
 
+def _default_sampler():
+    """The sampler a run sends when its suite pins none and it has no profile; a profile's is set over it (UI
+    redesign ticket 10). Stored at once on Save."""
+    ui.label("Default sampler").classes("text-lg")
+    ui.label("What a run sends when its suite pins no sampler and it has no profile; a profile's sampler is set over "
+             "it key by key. Greedy as shipped: the same answer every time.").classes("text-sm text-gray-600")
+    with app.store() as s:
+        knobs = _sampler_inputs("default-sampler", s.setting("default_sampler") or {}, "empty: not sent")
+
+    def save():
+        try:
+            sampler = _sampler_values(knobs)
+            request.check_sampler(sampler)
+        except ValueError as exc:
+            _notify_error(f"not saved: {exc}")
+            return
+        with app.store() as s:
+            s.set_setting("default_sampler", sampler)
+        ui.notify("default sampler saved; it applies to runs queued from now")
+
+    ui.button("Save the default sampler", on_click=save).mark("default-sampler-save")
+
+
 def settings_page():
     ui.label("Settings").classes("text-xl")
     _look()
     _layout()
+    _default_sampler()
     ui.label("Limits and paths").classes("text-lg")
     ui.label(f"Database: {config.db_path()} (MODELBENCH_HOME sets where it lives)").classes("text-sm")
     with app.store() as s:

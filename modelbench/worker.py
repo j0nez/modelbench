@@ -104,18 +104,32 @@ def _fit_ctx(suite_name, kind, config, model, ctx, given):
     return raised, {**config, "ctx_raised": {"from": ctx, "for": why}}
 
 
+def run_sampler(store, pin, profile_sampler=None):
+    """A run's `sampler` and where it came from, `sampler_source` (UI redesign ticket 10): the suite's pin and nothing
+    else when it has one (`suite`); else the profile's, set over the default sampler (`profile`); else the default
+    sampler, the `default_sampler` setting (`default`)."""
+    if pin:
+        return {"sampler": dict(pin), "sampler_source": "suite"}
+    default = store.setting("default_sampler") or {}
+    if profile_sampler:
+        return {"sampler": {**default, **profile_sampler}, "sampler_source": "profile"}
+    return {"sampler": dict(default), "sampler_source": "default"}
+
+
 def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, flags=(), profile_ctx=None,
-            **overrides):
+            profile_sampler=None, **overrides):
     """Queue a suite run: its id. `overrides` replace the suite's config keys (ladder, repetitions, tests, limit,
     ...). `ctx` is the run's as given (a suite's longer prompts are then skipped); without it the run takes the
-    profile's (`profile_ctx`), the model's or the default, raised to what the suite needs (`needs_ctx`)."""
+    profile's (`profile_ctx`), the model's or the default, raised to what the suite needs (`needs_ctx`). The sampler
+    is `run_sampler`'s, with the profile's (`profile_sampler`) when queued from one."""
     suite = store.suite(suite_name)
     if suite is None:
         raise RunError(f"no suite {suite_name!r}; `modelbench suites` lists them")
     if unused := [k for k in UNUSED.get(suite["kind"], ()) if overrides.get(k) is not None]:
         raise RunError(f"suite {suite_name!r} is a {suite['kind']} suite: {', '.join(unused)} mean nothing for it")
     server, model = runs.resolve(store, server_name, model_name, runs.ADAPTERS)
-    config = {**suite["config"], **{k: v for k, v in overrides.items() if v is not None}}
+    config = {**suite["config"], **run_sampler(store, suite["config"].get("sampler"), profile_sampler),
+              **{k: v for k, v in overrides.items() if v is not None}}
     if flags:
         config["flags"] = list(flags)
     if port:

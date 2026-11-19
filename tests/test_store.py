@@ -40,6 +40,34 @@ def test_defaults_import_once(store):
     assert store.setting("ram_limit_pct") == 80
 
 
+def test_built_in_suites_follow_defaults_toml_at_every_start_and_cant_be_changed(store):
+    defaults = config.load_defaults()
+    store.import_defaults(defaults)
+    speed = store.suite("speed")
+    assert speed["builtin"] and speed["measures"] == "Speed" and "sampler" not in speed["config"]
+    newer = {**defaults, "suites": {**defaults["suites"], "speed": {**defaults["suites"]["speed"], "repetitions": 5}}}
+    store.import_defaults(newer)  # an app update changes a built-in: the next start takes it
+    assert store.suite("speed")["config"]["repetitions"] == 5
+    for change in (lambda: store.update_suite("speed", {"ladder": [512], "repetitions": 1, "output_tokens": 256}),
+                   lambda: store.rename_suite("speed", "fast"), lambda: store.delete_suite("speed"),
+                   lambda: store.set_suite_notes("speed", "mine now")):
+        with pytest.raises(ValueError, match="built-in"):
+            change()
+    assert store.suite("speed")["config"]["repetitions"] == 5
+
+
+def test_a_suite_of_ones_own_records_the_built_in_it_comes_from(store):
+    store.import_defaults(config.load_defaults())
+    mine = store.copy_suite("recall", "recall-quick")
+    assert (mine["template"], mine["builtin"], mine["measures"]) == ("recall", 0, "")
+    store.set_suite_measures("recall-quick", "Short recall")
+    again = store.copy_suite("recall-quick", "recall-2")  # a copy of a copy comes from the same built-in
+    assert (again["template"], again["measures"], again["config"]) == ("recall", "Short recall", mine["config"])
+    assert store.make_suite("mixed", "quality", {"tests": ["ifeval.classic"]})["template"] is None  # started empty
+    with pytest.raises(ValueError, match="already"):
+        store.make_suite("speed", "speed", {"ladder": [512]})
+
+
 def test_defaults_avoid_ports_in_use_elsewhere():
     defaults = config.load_defaults()
     ports = [s["port"] for s in defaults["servers"].values() if s.get("port")] + [defaults["settings"]["ui_port"]]
@@ -254,6 +282,22 @@ def test_the_tool_use_suite_takes_its_new_name_and_recall_stops_thinking(tmp_pat
         assert s.suite("instructions")["config"]["thinking"] == "on"  # the owner's choice stays
 
 
+def test_runs_from_before_ui_ticket_10_say_where_their_sampler_came_from(tmp_path):
+    with Store(tmp_path / "m.db") as s:
+        old = {"profile": s.new_run("suite", config={"profile": "9b", "sampler": {"top_k": 20},
+                                                     "profile_sampler": True}),
+               "suite": s.new_run("suite", config={"profile": "9b", "sampler": {"seed": 1},
+                                                   "profile_sampler": False}),
+               "server": s.new_run("suite", config={"ladder": [512]})}
+        cli = s.new_run("cli", config={})
+        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")
+    with Store(tmp_path / "m.db") as s:
+        for source, run_id in old.items():
+            config = s.run(run_id)["config"]
+            assert config["sampler_source"] == source and "profile_sampler" not in config
+        assert s.run(cli)["config"] == {}  # not a suite run: no sampler of its own
+
+
 def test_the_servers_table_takes_the_new_kinds_and_keeps_its_runs(tmp_path):
     """Ticket 07's migration rebuilds `servers` for its CHECK: ids, rows and the runs that refer to them stay."""
     with Store(tmp_path / "m.db") as s:
@@ -289,13 +333,22 @@ def test_bench_rows_by_run_and_by_model(store, tmp_path):
     assert store.bench_rows(run_id=first)[0]["raw"] == {"avg_ts": 1500.0}
 
 
-def test_defaults_describe_the_suites_the_owner_left_undescribed(store):
-    store.add_suite("recall", "quality", {"tests": ["ruler.niah_single_1"]})
-    store.add_suite("speed", "speed", {"ladder": [512]}, notes="mine")
-    store.import_defaults(config.load_defaults())
-    assert store.suite("recall")["notes"].startswith("Does the model find facts")
-    assert store.suite("speed")["notes"] == "mine"
-    assert all(s["notes"] for s in store.suites())
+def test_a_built_in_edited_by_hand_before_suites_were_fixed_is_kept_as_the_owners(store):
+    defaults = config.load_defaults()
+    greedy = defaults["settings"]["default_sampler"]
+    shipped = {k: v for k, v in defaults["suites"]["recall"].items() if k not in ("kind", "notes", "measures")}
+    store.add_suite("recall", "quality", {**shipped, "sampler": greedy})  # as an older version stored it, unedited
+    store.add_suite("speed", "speed", {"ladder": [512], "sampler": greedy}, notes="mine")  # edited by hand
+    run_id = store.new_run("suite", suite="speed", config={"ladder": [512]})
+    store.import_defaults(defaults)
+    assert store.suite("recall-edited") is None and store.suite("recall")["builtin"]
+    assert "sampler" not in store.suite("recall")["config"]
+    mine = store.suite("speed-edited")
+    assert (mine["config"]["ladder"], mine["notes"], mine["template"], mine["builtin"]) == ([512], "mine", "speed", 0)
+    assert store.suite("speed")["config"]["ladder"] == [512, 4096, 12288] and store.suite("speed")["builtin"]
+    assert store.run(run_id)["suite"] == "speed" and store.run(run_id)["config"] == {"ladder": [512]}
+    store.import_defaults(defaults)  # once only
+    assert [s["name"] for s in store.suites() if s["name"].endswith("-edited")] == ["speed-edited"]
 
 
 def test_profiles_add_edit_copy_rename_and_delete(store):

@@ -154,7 +154,7 @@ def provenance(run):
             "launch": views.flags_text((prov.get("launch") or {}).get("flags") or []), "ctx": run.get("ctx"),
             "slots": slots(run), "driver": (prov.get("gpu") or {}).get("driver"),
             "machine": views.machine_label(prov),
-            "sampler": views.sampler_note(run.get("config") or {}) or "the suite's"}
+            "sampler": _sampler_text(run)}
 
 
 def _apart(base, run):
@@ -163,7 +163,19 @@ def _apart(base, run):
         return "a prompt cache served part of its prefills (nonconforming): never averaged in"
     if slots(run) != slots(base):
         return f"{slots(run)} slots, the baseline has {slots(base)}"
+    if run.get("model") != base.get("model") and _sampler(run) != _sampler(base):
+        # a sampler changes each model differently (UI redesign ticket 10); one model's samplers compare
+        return (f"another model at another sampler ({_sampler_text(run)}; the baseline: {_sampler_text(base)}): "
+                "two models compare only at the same sampler")
     return None
+
+
+def _sampler(run):
+    return (run.get("config") or {}).get("sampler") or {}
+
+
+def _sampler_text(run):
+    return views.sampler_note(run.get("config") or {}) or views.sampler_values(_sampler(run))
 
 
 def compare(store, base_id, other_ids):

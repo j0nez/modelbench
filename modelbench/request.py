@@ -17,6 +17,9 @@ SAMPLER = {
     "dry_multiplier": (0, None, False),
     "seed": (0, None, True),
 }
+# greedy decoding, the same on every server: what the research pinned on every suite, and the default sampler shipped
+GREEDY = {"temperature": 0.0, "top_p": 1.0, "seed": 1234, "repeat_penalty": 1.0, "dry_multiplier": 0.0,
+          "frequency_penalty": 0.0, "presence_penalty": 0.0}
 # llama.cpp's own request fields beside OpenAI's (an OpenAI client sends them in its extra body)
 LLAMACPP_FIELDS = ("top_k", "min_p", "repeat_penalty", "dry_multiplier")
 THINKING = ("on", "off")
