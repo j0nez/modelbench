@@ -627,6 +627,8 @@ def home_page():
     # live values, in place
 
     def tick():
+        if live["headline"].is_deleted:  # the owner moved to another page while a start or stop was awaited
+            return
         sessions = dict(SESSIONS.by_server)
         with app.store() as s:
             runs, queued = s.run_count(), s.queued()
