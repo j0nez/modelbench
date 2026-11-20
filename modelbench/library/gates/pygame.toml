@@ -1,0 +1,21 @@
+# A pygame window. Evidence comes from running the game for a few seconds with SDL's offscreen driver and saving two
+# frames ("first", "last") and its stderr.
+name = "pygame"
+version = 1
+description = "process starts, no traceback, frames differ"
+
+[[checks]]
+id = "process_starts"
+kind = "process_starts"
+level = "fail"
+
+[[checks]]
+id = "no_traceback"
+kind = "no_traceback"
+level = "fail"
+
+[[checks]]
+id = "frames_differ"
+kind = "frames_differ"
+level = "fail"
+values = { frames = ["first", "last"], min_share = 0.005 }

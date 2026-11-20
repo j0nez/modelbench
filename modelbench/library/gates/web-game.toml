@@ -1,0 +1,41 @@
+# A page in a browser that draws a WebGL scene (three.js and the like). Evidence comes from gate-web.mjs: it serves the
+# workspace, loads index.html in headless Edge, counts draw calls, captures the frame at load ("start"), presses the
+# keys of `input_moves_camera` and captures "after_input".
+name = "web-game"
+version = 1
+description = "page loads, no console errors, draw calls above 0, scene not just sky, input moves the camera"
+
+[[checks]]
+id = "page_loads"
+kind = "page_loads"
+level = "fail"
+
+[[checks]]
+id = "no_console_errors"
+kind = "no_console_errors"
+level = "fail"
+
+[[checks]]
+id = "draw_calls"
+kind = "draw_calls"
+level = "fail"
+values = { min = 1 }
+
+[[checks]]
+id = "scene_not_sky"
+kind = "scene_not_sky"
+level = "fail"
+values = { frame = "start", max_share = 0.98 }
+
+# 0.70 is read off one frame (F075) and is not calibrated: warn until replay on stored trials backs it (ticket 23).
+[[checks]]
+id = "scene_not_flat"
+kind = "scene_not_flat"
+level = "warn"
+values = { frame = "start", max_share = 0.70 }
+
+[[checks]]
+id = "input_moves_camera"
+kind = "frames_differ"
+level = "fail"
+values = { frames = ["start", "after_input"], keys = ["KeyW", "KeyW", "KeyW", "ArrowLeft"], min_share = 0.01 }

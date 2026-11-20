@@ -1,0 +1,16 @@
+# A program judged by its own tests. Fill in the command that runs it and the tests that must pass.
+name = "program-with-tests"
+version = 1
+description = "the command runs, the named tests pass"
+
+[[checks]]
+id = "command_runs"
+kind = "command_runs"
+level = "fail"
+values = { command = "python main.py --help", timeout = 120 }
+
+[[checks]]
+id = "tests_pass"
+kind = "tests_pass"
+level = "fail"
+values = { command = "python -m pytest -q", tests = [], timeout = 300 }

@@ -1,0 +1,17 @@
+name = "pygame-snake"
+gate = "pygame"
+network = false
+links = []
+prompt = """
+Create a playable Snake game in Python with pygame, started with `python main.py`.
+
+Must have: a grid playfield in a window of 640x480, a snake that moves one cell per tick and turns with the arrow keys,
+food that appears on a free cell, the snake grows when it eats, the game ends when the snake hits a wall or itself,
+the score shown on screen, and R restarts after game over.
+
+Details that matter:
+
+- The game starts moving on its own (no "press a key to start" screen), so two frames a second apart differ.
+- No external assets: shapes and the default font only.
+- Keep the game logic (moving, eating, collisions) in functions that can be tested without a window.
+"""

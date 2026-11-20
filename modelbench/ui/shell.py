@@ -13,6 +13,7 @@ from nicegui import ui
 from .. import app
 from . import system, theme
 from .brain import brain_page
+from .briefs import briefs_page
 from .chat import chat_page
 from .compare import compare_page
 from .home import home_page
@@ -31,7 +32,7 @@ ROUTES = {"/": home_page, "/chat": chat_page, "/chat/{chat_id}": chat_page, "/re
           "/compare": compare_page, "/compare/{ids}": compare_page, "/queue": queue_page, "/system": system_page,
           "/models": models_page, "/servers": servers_page, "/profiles": profiles_page,
           "/profiles/{name}": profile_page, "/sweep/{sweep_id}": sweep_page, "/suites": suites_page,
-          "/settings": settings_page, "/brain": brain_page}
+          "/settings": settings_page, "/brain": brain_page, "/briefs": briefs_page}
 
 # (group, label, path, icon). The Agents group (agent runs, tuning: the agentic tickets) joins once its pages exist;
 # until then no agent suite can exist, so the group stays out.
@@ -45,7 +46,8 @@ def nav_items(layout="one"):
             ("Run", "Profiles", "/profiles", "tune"), ("Run", "Queue", "/queue", "playlist_play"),
             ("Analyze", "Results", "/results", "table_rows"), ("Analyze", "Overview", "/overview", "insights"),
             ("Analyze", "Compare", "/compare", "compare_arrows"),
-            ("Setup", "Suites", "/suites", "science"), ("Setup", "System", "/system", "monitor_heart"),
+            ("Setup", "Suites", "/suites", "science"), ("Setup", "Briefs", "/briefs", "lightbulb"),
+            ("Setup", "System", "/system", "monitor_heart"),
             ("Setup", "Settings", "/settings", "settings")]
 
 

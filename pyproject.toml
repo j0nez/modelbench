@@ -45,6 +45,12 @@ dependencies = [
     # model's reply with them to cut out the function under test and what it needs, as EvalPlus scores its leaderboard
     "tree-sitter>=0.23",
     "tree-sitter-python>=0.23",
+    # pillow: reads a gate's stored frames (PNG) for the scene and frame-difference checks (ticket 21); pure-Python
+    # PNG decoding takes seconds per 1024x768 frame
+    "pillow>=11",
+    # tomli-w: writes briefs and gates as TOML (the stdlib's tomllib only reads), so the app's form and a hand edit
+    # share one file
+    "tomli-w>=1.1",
     # pytest: runs an edit exercise's tests in the sandbox (agentic ticket 02, Aider's fixed test command); also this
     # repo's own test runner
     "pytest>=8.3",

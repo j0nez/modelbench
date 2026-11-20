@@ -1,0 +1,28 @@
+name = "threejs-voxel"
+gate = "web-game"
+network = false
+links = []
+prompt = """
+Create a playable Minecraft clone using voxel-based graphics and three.js.
+
+Must have: a procedurally generated block world around the player, first-person movement with mouse look,
+walking, jumping and gravity, collision with blocks, breaking and placing blocks, at least three block types, a hotbar
+to choose the block. It must start by opening `index.html` in a browser (a local static server is fine).
+
+Details that matter:
+
+- Controls: WASD to walk, space to jump, mouse look with pointer lock (click the page to lock), left click breaks the
+  block you look at, right click places the selected block, keys 1-3 (and the mouse wheel) choose the hotbar slot.
+  Draw a crosshair and the hotbar (DOM elements are fine) with the selected slot highlighted.
+- The scene must be drawn on page load without any click, so a screenshot of the freshly loaded page shows the world
+  with the hotbar and crosshair. No "click to start" screen that hides the scene.
+- Terrain comes from seeded noise (same seed, same world), so it can be tested in Node. Hills, at least three block
+  types with clearly different flat colours (for example grass, dirt, stone).
+- Performance: a finite world made of chunks (for example 16x16 columns), a small render distance, and one mesh per
+  chunk that only draws block faces that touch air. Never create one mesh per block.
+- No external assets. Colours or textures are generated in code (flat colours or a canvas texture atlas).
+- Debug view for screenshots: the page accepts `?x=&y=&z=&yaw=&pitch=` in the URL to place the camera, so a fixed
+  viewpoint can be captured. Without them the player starts standing on the ground in the middle of the world.
+- three.js is in `assets/three.module.min.js` (r169): load it through an import map that points there; no CDN.
+- The `references/` folder holds three screenshots of the look to aim for: match their block palette, sky and water.
+"""
