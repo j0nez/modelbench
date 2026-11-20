@@ -9,6 +9,7 @@ the last line may be cut off.
 import csv
 import glob
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -119,6 +120,85 @@ def live(pattern=PATTERN, within=LIVE_WITHIN):
                 out[field] = value
                 break
     return out
+
+
+# (telemetry field, HWiNFO columns): everything the System page charts, as HWiNFO logged it. Virtual Memory Load is
+# committed / (committed + available), the commit charge against its limit, as the app's commit_pct
+TIMELINE_COLUMNS = CPU_COLUMNS + [
+    ("cpu_pct", ("Total CPU Usage [%]",)),
+    ("gpu_temp_c", ("GPU Temperature [°C]",)),
+    ("gpu_util_pct", ("GPU Core Load [%]",)),
+    ("gpu_power_w", ("GPU Power [W]",)),
+    ("gpu_clock_mhz", ("GPU Clock [MHz]",)),
+    ("gpu_mem_clock_mhz", ("GPU Memory Clock [MHz]",)),
+    ("gpu_used_mib", ("GPU Memory Allocated [MB]",)),
+    ("ram_pct", ("Physical Memory Load [%]",)),
+    ("ram_used_mib", ("Physical Memory Used [MB]",)),
+    ("commit_pct", ("Virtual Memory Load [%]",)),
+    ("commit_mib", ("Virtual Memory Committed [MB]",)),
+]
+TIMELINE_POINTS = 1000
+
+_timelines = {}  # path -> {"offset": bytes read so far, "rows": [reading]}
+_timeline_lock = threading.Lock()
+
+
+def _read_on(path, entry):
+    """Add the complete rows written to `path` since `entry`'s offset, as telemetry readings."""
+    index = _column_index(path)
+    picks = []
+    for field, names in TIMELINE_COLUMNS:
+        i = next((index[n] for n in names if n in index), None)
+        if i is not None:
+            picks.append((field, i))
+    if path.stat().st_size < entry["offset"]:  # a new log under the same name
+        entry["offset"], entry["rows"] = 0, []
+    with open(path, "rb") as f:  # read-only, always
+        f.seek(entry["offset"])
+        for line in f:
+            if not line.endswith(b"\n"):
+                break  # a row HWiNFO is still writing: read it next time
+            entry["offset"] += len(line)
+            row = next(csv.reader([line.decode("latin-1").rstrip("\r\n")]), [])
+            try:
+                reading = {"t": _when(row[0], row[1])}
+            except (ValueError, IndexError):
+                continue  # the header, or the footer of a closed log
+            for field, i in picks:
+                value = _value(row[i]) if i < len(row) else None
+                if isinstance(value, float):
+                    reading[field] = value
+            entry["rows"].append(reading)
+
+
+def timeline(pattern=PATTERN, points=TIMELINE_POINTS):
+    """The newest HWiNFO CSV from its first row to its last as telemetry readings, at most `points` of them: (path,
+    readings, seconds per point), (None, [], 0) without a log. Each point holds the highest reading of its stretch of
+    rows, so a spike survives the thinning. Rows are read once and kept; a later call reads only what was appended."""
+    path = newest(pattern)
+    if path is None:
+        return None, [], 0
+    with _timeline_lock:
+        entry = _timelines.setdefault(path, {"offset": 0, "rows": []})
+        try:
+            _read_on(path, entry)
+        except (OSError, StopIteration):
+            pass  # what was read stays
+        rows = list(entry["rows"])
+    if not rows:
+        return path, [], 0
+    size = -(-len(rows) // points)
+    thinned = []
+    for start in range(0, len(rows), size):
+        bucket = rows[start:start + size]
+        point = {"t": bucket[0]["t"]}
+        for field, _ in TIMELINE_COLUMNS:
+            values = [r[field] for r in bucket if field in r]
+            if values:
+                point[field] = max(values)
+        thinned.append(point)
+    step = (rows[-1]["t"] - rows[0]["t"]) / max(len(rows) - 1, 1) * size
+    return path, thinned, step
 
 
 def attach(store, run_id, path=None):

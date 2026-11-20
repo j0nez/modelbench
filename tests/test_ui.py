@@ -459,6 +459,36 @@ async def test_the_system_page_shows_the_machine_live(monkeypatch):
         monitor.stop()
 
 
+async def test_the_system_page_shows_the_whole_hwinfo_log_on_its_toggle(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from modelbench import hwinfo
+
+    monitor = telemetry.Monitor(probe=lambda: FakeProbe(), every=0.05)
+    monkeypatch.setattr(system, "MONITOR", monitor)
+    t0 = 1_763_550_000.0
+    log = [{"t": t0 + 20 * i, "ram_pct": 70.0 + i, "gpu_temp_c": 55.0} for i in range(3)]
+    monkeypatch.setattr(hwinfo, "timeline", lambda pattern: (Path("hwinfo27.CSV"), log, 20.0))
+    try:
+        async with user_simulation(root=ui.root) as user:
+            await user.open("/system")
+            await user.should_see("50.0 %")
+            user.find(marker="system-timeline").elements.pop().value = "log"
+            await user.should_see("hwinfo27.CSV")
+            await user.should_see("72.0 %")  # the log's last RAM reading in the chart's readout
+            charts = [e for e in user.find(nicegui_ui.echart).elements
+                      if e.options["series"][0].get("name") == "RAM"]
+            assert charts[0].options["series"][0]["data"] == [[round(r["t"] * 1000), r["ram_pct"]] for r in log]
+            user.find(marker="system-timeline").elements.pop().value = "live"
+            for _ in range(50):
+                await asyncio.sleep(0.02)
+                if charts[0].options["series"][0]["data"][-1][1] == 50.0:  # the monitor's readings again
+                    break
+            assert charts[0].options["series"][0]["data"][-1][1] == 50.0
+    finally:
+        monitor.stop()
+
+
 async def test_a_suite_of_ones_own_is_copied_renamed_described_run_and_deleted(seeded):
     store, _ = seeded
     async with user_simulation(root=ui.root) as user:

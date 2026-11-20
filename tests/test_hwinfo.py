@@ -73,3 +73,25 @@ def test_live_is_empty_when_hwinfo_stopped_logging(tmp_path):
     log.write_bytes((LIVE_HEADER + ROW + LIVE_HEADER).encode("latin-1"))  # a closed log ends with its header again
     assert hwinfo.live(str(tmp_path / "hwinfo*.CSV")) == {}
     assert hwinfo.live(str(tmp_path / "none*.CSV")) == {}
+
+
+TIMELINE_HEADER = 'Date,Time,"Physical Memory Load [%]","GPU Temperature [°C]","CPU (Tdie) [°C]"\n'
+
+
+def test_timeline_reads_the_whole_newest_log_thinned_to_its_peaks_and_then_only_what_was_appended(tmp_path):
+    log = tmp_path / "hwinfo4.CSV"
+    t0 = time.time() // 60 * 60 - 3600
+    rows = [f"{stamp(t0 + 2 * i)},{90.0 if i == 7 else 40.0},60.0,70.0\n" for i in range(10)]
+    log.write_bytes((TIMELINE_HEADER + "".join(rows) + "13.11.2026,18:0").encode("latin-1"))  # last row half-written
+    before = log.read_bytes()
+    path, points, step = hwinfo.timeline(str(tmp_path / "hwinfo*.CSV"), points=5)
+    assert path == log and log.read_bytes() == before  # read-only
+    assert len(points) == 5 and step == 4.0
+    assert [p["ram_pct"] for p in points] == [40.0, 40.0, 40.0, 90.0, 40.0]  # the spike survives
+    assert points[0] == {"t": t0, "ram_pct": 40.0, "gpu_temp_c": 60.0, "cpu_temp_c": 70.0}
+
+    # HWiNFO finished the row it was writing
+    log.write_bytes((TIMELINE_HEADER + "".join(rows) + f"{stamp(t0 + 20)},41.0,61.0,71.0\n").encode("latin-1"))
+    _, points, _ = hwinfo.timeline(str(tmp_path / "hwinfo*.CSV"), points=100)
+    assert len(points) == 11 and points[-1]["ram_pct"] == 41.0
+    assert hwinfo.timeline(str(tmp_path / "none*.CSV")) == (None, [], 0)

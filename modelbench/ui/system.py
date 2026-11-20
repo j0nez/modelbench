@@ -1,6 +1,6 @@
 """The machine, live: the System page."""
 
-from nicegui import ui
+from nicegui import run, ui
 
 from .. import app, hwinfo, telemetry, views
 from .shared import HWINFO_HINT, LiveChart, _fmt
@@ -49,10 +49,15 @@ SYSTEM_CHARTS = {
 }
 
 
+def _points(readings, field):
+    return [[round(r["t"] * 1000), round(r[field], 1)] for r in readings if r.get(field) is not None]
+
+
 def system_page():
     MONITOR.watch()
     with app.store() as s:
         limits = (s.setting("ram_limit_pct", 85), s.setting("commit_limit_pct", 90))
+        pattern = s.setting("hwinfo_pattern", hwinfo.PATTERN)
     ui.label("System").classes("text-xl")
     ui.label("This PC now, read every second; a run stores the same readings in its telemetry.").classes(
         "text-sm text-gray-600")
@@ -69,12 +74,48 @@ def system_page():
                             span = ui.label("").classes("text-xs text-gray-500")
                         tiles[field] = (value, span, unit, scale)
     hint = ui.label(HWINFO_HINT).classes("text-xs text-gray-500")
+    with ui.row().classes("w-full items-center gap-3"):
+        mode = ui.toggle({"live": "Live", "log": "Since the log started"}, value="live").props(
+            "dense no-caps").mark("system-timeline")
+        about = ui.label("").classes("text-xs text-gray-500").mark("system-timeline-about")
     with ui.grid(columns=2).classes("w-full gap-3"):
         charts = {name: LiveChart(title, [(n, unit) for n, unit, _ in series], y_name,
                                   (("RAM limit", limits[0]), ("commit limit", limits[1])) if name == "memory" else (),
                                   x="time")
                   for name, (title, y_name, series) in SYSTEM_CHARTS.items()}
     seen = {"t": 0.0}
+
+    def fill(readings):
+        for name, (_, _, series) in SYSTEM_CHARTS.items():
+            for i, (_, _, field) in enumerate(series):
+                charts[name].replace(i, _points(readings, field))
+            charts[name].flush()
+
+    async def show_log():
+        if mode.value != "log":
+            return
+        path, readings, step = await run.io_bound(hwinfo.timeline, pattern)
+        if mode.value != "log":  # switched back while the log was read
+            return
+        if not readings:
+            about.text = f"no HWiNFO log with rows matches {pattern}"
+        else:
+            about.text = (f"{path.name}, from {views.clock(readings[0]['t'])} over "
+                          f"{views.duration(readings[-1]['t'] - readings[0]['t'])}: one point per "
+                          f"{views.duration(step)}, the highest reading in it")
+        fill(readings)
+
+    async def switch():
+        if mode.value == "log":
+            about.text = "reading the HWiNFO log…"
+            await show_log()
+        else:
+            about.text = ""
+            readings = MONITOR.readings()
+            seen["t"] = readings[-1]["t"] if readings else 0.0
+            fill(readings)
+
+    mode.on_value_change(switch)
 
     def tick():
         MONITOR.watch()
@@ -90,11 +131,13 @@ def system_page():
             window = [r[field] * scale for r in readings if r.get(field) is not None]
             span.text = (f"{_fmt(min(window))} – {_fmt(max(window))} in {views.duration(span_s)}"
                          if window and span_s >= 2 else "")
+        hint.visible = latest.get("cpu_temp_c") is None
+        if mode.value == "log":
+            return  # the charts show the log, read on its own timer
         for name, (_, _, series) in SYSTEM_CHARTS.items():
             for i, (_, _, field) in enumerate(series):
-                charts[name].extend(i, [[round(r["t"] * 1000), round(r[field], 1)] for r in new
-                                        if r.get(field) is not None], keep=MONITOR.history.maxlen)
+                charts[name].extend(i, _points(new, field), keep=MONITOR.history.maxlen)
             charts[name].flush()
-        hint.visible = latest.get("cpu_temp_c") is None
 
     ui.timer(1.0, tick, immediate=True)
+    ui.timer(30.0, show_log)  # what HWiNFO appended since

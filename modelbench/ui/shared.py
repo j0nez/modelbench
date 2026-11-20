@@ -284,6 +284,12 @@ class LiveChart:
         self.values[i].text = _fmt(points[-1][1], self.series[i][1])
         self.dirty = True
 
+    def replace(self, i, points):
+        """Series `i` becomes `points`, its readout their last value."""
+        self.chart.options["series"][i]["data"] = points
+        self.values[i].text = _fmt(points[-1][1], self.series[i][1]) if points else "-"
+        self.dirty = True
+
     def settle(self):
         """The data has ended: each readout shows its series' summary instead of the last value (a teardown's)."""
         for i, series in enumerate(self.chart.options["series"]):
