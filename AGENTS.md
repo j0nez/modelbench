@@ -32,8 +32,10 @@ exports live (default `data/` in the repo, ignored by git).
 Match the test run to the change:
 
 1. **One module** (a parser, one function, text): `uv run pytest tests/test_<module>.py -q`.
-2. **Several modules, shared code (`store.py`, `capture.py`, `adapters/`), or before resolving a ticket**:
-   `uv run pytest -q` (the whole suite, seconds) and `uv run ruff check .`.
+2. **Several modules, shared code (`store.py`, `capture.py`, `adapters.py`), or before resolving a ticket**: the
+   files in the ticket's `## Tests` plus every test file that imports a module the change touched
+   (`grep -ln <module> tests/`), and `uv run ruff check .`; the Answer names the files that ran. The whole suite
+   (`uv run pytest -q`) only when the owner asks.
 3. **Real machine** (real models on llama.cpp or bmoe): only when the owner says so. A ticket lists these checks as
    owner steps with the exact commands.
 

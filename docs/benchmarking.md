@@ -10,8 +10,8 @@ section names its ticket.
 | You want to | Do this | Where |
 |---|---|---|
 | Try a new model | **First look now** (about 20 min on a 9B), **Full baseline** tonight | model page (06) |
-| Answer a research question | Research page → the row's proposed experiment → check the arms → Queue | Research (12) |
-| Try your own idea (a prompt, a flag, a sampler) | Experiments → New: one arm for a quick try, several to compare | Experiments (03) |
+| Answer a research question | Research page → the row's proposed experiment → check the arms → Queue | Research (12, 38) |
+| Try your own idea (a prompt, a flag, a sampler) | Experiments → New: one arm for a quick try, several to compare | Experiments (03, 32) |
 | Compare with published numbers | Queue the model's benchmarks overnight | Experiments or the model page (10) |
 
 Every run is started by hand. The queue stops, without failing anything, when another model server is running or
@@ -58,8 +58,10 @@ have shows "not comparable". A benchmark run on other sampler or thinking settin
 
 - **Within noise**: a difference smaller than the spread between repeats. One repeat says "too few repeats to tell".
 - **Better arm found**: an arm beat the baseline on the quick suite and again on held-out samples. Only then does the
-  scorecard mark it. This follows the research program's rule: no lever is adopted on a single run, both arms use the
-  same sample set and the same handler, and the win must hold on samples it was not tuned on.
+  scorecard mark it (33). This follows the research program's rule as the owner adapted it: the held-out win counts
+  at least 100 samples (or the whole pool where it is smaller, marked "small pool"), a sampled arm has three
+  repeats (a greedy one needs none), both arms use the same sample set and the same handler, and the held-out
+  samples are other samples of the same tests, not a topic-disjoint split.
 - Greedy arms give the same answer every time, so quality and agent repeats on a greedy arm are refused; speed
   repeats are allowed.
 
@@ -92,7 +94,7 @@ model for each step. It runs omp's TUI on the trial page, so you can watch it; t
 intervened, and an intervened trial joins a comparison only when you add it. A trial uses its own omp settings folder,
 started from the repo's template, never your own settings, and runs with the network soft-off unless its brief turns
 it on. Gates are built from a gate library and can build on each other (a gameplay gate on the web game gate). A new
-gate check warns until it has been calibrated on stored trials with a known verdict. Tickets 19-29.
+gate check warns until it has been calibrated on stored trials with a known verdict. Tickets 19-29 and 34-36, 39.
 
 ## Where to look when analysing a run
 
