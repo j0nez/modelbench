@@ -1,0 +1,108 @@
+# Benchmarking with modelbench: what to run, when, and what to change
+
+This page is the playbook for the owner and for agents. The words are defined in `GLOSSARY.md`; the design decisions
+behind it are in `.scratch/benchmarking/grilling-notes.md`, and the work to build it is in
+`.scratch/benchmarking/issues/`. Parts of it describe pages and commands those tickets have not built yet; each
+section names its ticket.
+
+## The four situations
+
+| You want to | Do this | Where |
+|---|---|---|
+| Try a new model | **First look now** (about 20 min on a 9B), **Full baseline** tonight | model page (06) |
+| Answer a research question | Research page → the row's proposed experiment → check the arms → Queue | Research (12) |
+| Try your own idea (a prompt, a flag, a sampler) | Experiments → New: one arm for a quick try, several to compare | Experiments (03) |
+| Compare with published numbers | Queue the model's benchmarks overnight | Experiments or the model page (10) |
+
+Every run is started by hand. The queue stops, without failing anything, when another model server is running or
+RAM is above the limit, and the morning summary says why (07).
+
+## How long things take on this PC
+
+Seconds per sample on a 9B, from finished runs: tool calls about 5 (AgentDojo agent tasks 8-27), following rules
+about 10, long context about 6, writing code about 11, fixing code with tools about 21. A sessions run is about
+24 min, speed 2-5 min. The 35B takes about twice as long.
+
+| What | 9B | 35B | Interval |
+|---|---|---|---|
+| First look (about 25 samples per capability, speed, no sessions) | ~20 min | ~40 min | about ±20 points |
+| Full baseline (about 100 per capability, sessions, speed) | ~2 h | ~4 h | about ±10 points |
+| One benchmark at full size | 1-3 h | 2-6 h | about ±3-5 points |
+
+The first look's samples are the start of the full baseline's, so the full baseline only runs the rest.
+
+## What the baseline holds
+
+| Capability | Quick suite | Samples |
+|---|---|---|
+| Tool calls | `tool-use`: its 12 tests, 8 each | 96 |
+| Following rules | `instructions`: 50 IFEval + 50 IFBench | 100 |
+| Long context | `recall`: 1 per length and depth | about 120 |
+| Writing code | `code`: 50 HumanEval+ + 50 MBPP+ | 100 |
+| Fixing code with tools | `edit`: Exercism, two attempts | 100 |
+| A project over sessions | `sessions` on `todo` | 1 (n = 1) |
+| Speed | `speed` | - |
+
+Every model gets one baseline profile, made when the model is added. Changing that profile, or the engine build it
+runs on, starts a new baseline version; the old one stays as history on the scorecard.
+
+## Benchmarks
+
+`bfcl`, `ifeval`, `ifbench`, `humaneval-plus`, `mbpp-plus` and `aider-python` follow the published method of the
+number they are compared with, at full size. The published numbers live in `published.toml`, each with its metric,
+settings and source; a model without one shows "no published number", and a number measured on settings we don't
+have shows "not comparable". A benchmark run on other sampler or thinking settings than the model card's gets the note
+"settings differ from published", no penalty.
+
+## Reading a result
+
+- **Within noise**: a difference smaller than the spread between repeats. One repeat says "too few repeats to tell".
+- **Better arm found**: an arm beat the baseline on the quick suite and again on held-out samples. Only then does the
+  scorecard mark it. This follows the research program's rule: no lever is adopted on a single run, both arms use the
+  same sample set and the same handler, and the win must hold on samples it was not tuned on.
+- Greedy arms give the same answer every time, so quality and agent repeats on a greedy arm are refused; speed
+  repeats are allowed.
+
+## What you can change
+
+An arm can change anything below. The research program groups them into levers (`D:/research/
+local-frontier/levers/index.md`), in its order of attack:
+
+| Lever | Arm changes in modelbench | Findings to read first |
+|---|---|---|
+| Scaffold | system prompt, tool list (`tool_mode`, `catalog`), tool kind (script or harness tool), edit format, workflow and its steps, omp settings | F002, F001, F011, F077, F084, F086 |
+| Test-time compute | best-of-N with a visible-test filter, thinking on or off, reasoning cap | F002, F005 |
+| Prompt evolution | system prompt variants | F005 |
+| Memory and handoff | sessions harness settings | F004 |
+| Cascade | a model per workflow step | F007, F072, F073 |
+| Speed | server, engine, engine build, flags (`--n-cpu-moe`, `--moe-cache-mib`, KV types, `--mtp`), context | F006, F040, F042, F092, F094 |
+
+Two settings matter more than their names suggest:
+
+- **Request fields**: `parallel_tool_calls` decides whether a server's grammar allows more than one tool call
+  (F093, F095); bmoe's 11-point loss in F046 is likely this. An arm can set, drop or force any request field, and the
+  run records the body the agent sent and the body the server got.
+- **The sampler under `--mtp` or `--ngram`**: bmoe needs greedy decoding there, so a sampler arm on such a server is
+  refused.
+
+## Trials
+
+A trial carries out a brief (prompt, references, gate) with a workflow (steps and tools), with settings such as the
+model for each step. It runs omp's TUI on the trial page, so you can watch it; typing into it marks the trial
+intervened, and an intervened trial joins a comparison only when you add it. A trial uses its own omp settings folder,
+started from the repo's template, never your own settings, and runs with the network soft-off unless its brief turns
+it on. Gates are built from a gate library and can build on each other (a gameplay gate on the web game gate). A new
+gate check warns until it has been calibrated on stored trials with a known verdict. Tickets 19-29.
+
+## Where to look when analysing a run
+
+- `data/runs/<id>/run.json`: everything the run used, by id and by name: model and file hash, server and command,
+  profile and its version, suite and its version, experiment and arm, baseline version, engine build, times in UTC
+  and local, the HWiNFO CSV and the row range covering the run, the idle reading, and the paths below. `modelbench
+  show run <id>` prints it (02).
+- The server log, the inspect logs and the request proxy's log (bodies received and forwarded) are in the run folder
+  or named by path in `run.json`.
+- A trial's folder also holds copies of its brief, gate, workflow, tools and omp settings, each with its hash.
+- `modelbench bundle run <id>` and `modelbench bundle experiment <id>` write a folder that holds all of it, with the
+  HWiNFO rows and predictions, so an agent can analyse it without the database (13).
+- `modelbench.db` is the source behind all of these; read it only when the manifest doesn't answer the question.
