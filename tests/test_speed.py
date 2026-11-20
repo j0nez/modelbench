@@ -106,9 +106,9 @@ def test_speed_suite_end_to_end(setup):
     assert abs(result["timing_check"]["decode_tps"]["diff_pct"]) < 15
     assert result["memory"]["gpu_used_mib_net"] == 3000 and result["spill"] is None
     assert run["flags"] == ["backend-unknown", "short-decode"]  # 8 output tokens; the fake logs no devices
-    assert run["baseline"]["gpu_used_mib"] == 1500 and run["provenance"]["gpu"]["driver"] == "0.0"
+    assert run["idle_reading"]["gpu_used_mib"] == 1500 and run["provenance"]["gpu"]["driver"] == "0.0"
     phases = [r["phase"] for r in store.telemetry(run_id)]
-    assert phases[:4] == ["baseline"] * 4 and "loading" in phases and "steady" in phases
+    assert phases[:4] == ["idle"] * 4 and "loading" in phases and "steady" in phases
     progress = run["progress"]  # every request counted, warmups included; the bar ends full
     assert (progress["done"], progress["total"], progress["unit"]) == (6, 6, "requests")
     assert progress["phase"] == "stopping" and progress["measuring_at"] >= run["started_at"]

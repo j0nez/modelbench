@@ -139,7 +139,7 @@ def results_page():
     async def compare_selected():
         ids = sorted(row["id"] for row in table.selected)
         if not 2 <= len(ids) <= 4:
-            ui.notify("tick 2 to 4 runs: the oldest is the baseline (the Compare page can change it)")
+            ui.notify("tick 2 to 4 runs: the oldest is the reference run (the Compare page can change it)")
             return
         ui.navigate.to(f"/compare/{','.join(map(str, ids))}")
 
@@ -353,7 +353,7 @@ def run_page(run_id: str):
             timing_grid.refresh()
         if ticks:
             state["tick"] = ticks[-1]["seq"]
-            measured = [t for t in ticks if t["phase"] != "baseline"]
+            measured = [t for t in ticks if t["phase"] != "idle"]
             for name, (_, _, series) in RUN_CHARTS.items():
                 for i, (_, _, field) in enumerate(series):
                     charts[name].extend(i, [[round(t["t"] - started, 2), round(t[field], 1)] for t in measured

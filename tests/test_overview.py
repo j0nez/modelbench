@@ -153,7 +153,7 @@ def test_a_config_another_beats_on_everything_is_off_the_frontier(seed):
     slow = make("35b", "speed", decode=(20.0, 21.0, 19.0), vram=8192.0)
     view = overview.view(overview.build(store))
     assert _row(view, "9b")["frontier"] and not _row(view, "35b")["frontier"]
-    # each row opens Compare against the top config of each suite, the top as the baseline
+    # each row opens Compare against the top config of each suite, the top as the reference run
     assert _row(view, "35b")["vs_top"] == {"speed": [top, slow]} and "vs_top" not in _row(view, "9b")
 
 
@@ -168,7 +168,7 @@ def test_best_for_each_suite_and_test_says_whether_the_lead_is_real(seed):
     suite = best[("tool-use", None)]
     assert suite["top"]["model"] == "9b" and suite["runner_up"]["model"] == "35b"
     assert suite["margin"] == pytest.approx(9 / 12 - 2 / 12) and suite["verdict"] == "better"
-    assert suite["compare"] == [second, top]  # the runner-up as the baseline
+    assert suite["compare"] == [second, top]  # the runner-up as the reference run
     assert best[("tool-use", "bfcl.simple")]["verdict"] == "better"
     multiple = best[("tool-use", "bfcl.multiple")]
     assert multiple["top"]["model"] == "9b" and multiple["verdict"] == "no difference"

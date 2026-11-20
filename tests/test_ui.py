@@ -132,10 +132,30 @@ async def test_the_compare_page_says_the_short_answer_in_words(seeded):
         await user.should_see("[spill]")
         rows = [row for table in user.find(nicegui_ui.table).elements for row in table.rows]
         decode = next(row for row in rows if row["metric"] == "decode_tps")
-        assert (decode["baseline"], decode["this run"], decode["verdict"]) == (21.5, 30.5, "better")
+        assert (decode["reference run"], decode["this run"], decode["verdict"]) == (21.5, 30.5, "better")
         await user.open("/compare")
-        await user.should_see("baseline")
+        await user.should_see("reference run")
         await user.should_see("One tool, one call")  # the test descriptions, open when no runs are chosen
+
+
+async def test_an_old_compare_link_opens_with_its_first_run_as_the_reference_run(seeded):
+    """Compare's links keep their form (/compare/{reference},{others}); the first id is the reference run."""
+    store, base = seeded
+    other = store.new_run("suite", status="done", suite="speed", model_id=store.model("qwen-moe")["id"],
+                          server_id=store.server("fake")["id"], ctx=16384, backend="CUDA",
+                          result={"rungs": [{"rung": 512, "n": 2, "prompt_tokens": 552,
+                                             "decode_tps": {"p50": 30.0}}], "memory": {}, "spill": "shared rose"})
+    for run_id, decode in ((base, (21.0, 22.0)), (other, (30.0, 31.0))):
+        for rep, d in enumerate(decode):
+            store.add_sample(run_id, {"rung": 512, "rep": rep, "warmup": 0, "t": 1.0, "decode_tps": d})
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/compare/{base},{other}")
+        await user.should_see("reference run")
+        await user.should_see("The short answer")
+        await user.should_not_see("baseline")
+        rows = [row for table in user.find(nicegui_ui.table).elements for row in table.rows]
+        decode = next(row for row in rows if row["metric"] == "decode_tps")
+        assert (decode["reference run"], decode["this run"]) == (21.5, 30.5)
 
 
 async def test_the_theme_toggle_is_remembered(seeded):
@@ -215,7 +235,7 @@ async def test_quality_runs_show_per_test_on_results_run_and_compare_pages(seede
         await user.should_see("Quality")
         rows = [row for table in user.find(nicegui_ui.table).elements for row in table.rows]
         score = next(row for row in rows if row.get("test") == "bfcl.simple" and row["metric"] == "score")
-        assert (score["baseline"], score["this run"], score["pairs"]) == (0.25, 1.0, 4)
+        assert (score["reference run"], score["this run"], score["pairs"]) == (0.25, 1.0, 4)
     assert opened == [7575]
 
 
@@ -310,12 +330,12 @@ async def test_sessions_runs_are_compared_as_workflow_variants(seeded):
     ids = [make(0.5), make(0.52), make(0.9, handoff="schema"), make(0.92, handoff="schema"), make(0.3, plan="model"),
            make(0.6, handoff="harness"), make(0.6, handoff="harness"), make(0.6, handoff="harness")]
     async with user_simulation(root=ui.root) as user:
-        await user.open(f"/compare/{','.join(map(str, ids))}")  # more than the 3 a baseline gets: all sessions runs
+        await user.open(f"/compare/{','.join(map(str, ids))}")  # more than the 3 a reference run gets: all sessions
         await user.should_see("What differs")
         await user.should_see(marker="sessions-compare-differs")
         rows = user.find(marker="sessions-compare-variants").elements.pop().rows
         assert [(r["variant"], r["verdict"]) for r in rows] == [
-            ("A", "baseline"), ("B", "better"), ("C", "too few runs to tell"), ("D", "no real difference")]
+            ("A", "reference run"), ("B", "better"), ("C", "too few runs to tell"), ("D", "no real difference")]
         assert rows[1]["tests"] == "91 %" and rows[0]["runs"] == f"#{ids[0]}, #{ids[1]}"
         await user.should_see(marker="sessions-compare-curves")
 

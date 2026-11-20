@@ -202,7 +202,7 @@ async def overview_page():
         _section("Best for", "Per suite and per test, the top config and its lead over the next one. \"A real lead\" "
                  "means the repeats or the paired samples agree on it (Compare's 95 % interval); \"inside the "
                  "noise\" means the next config may be as good. Compare opens the two with the runner-up as the "
-                 "baseline.")
+                 "reference run.")
         for suite in view["suites"]:
             entries = [b for b in best if b["suite"] == suite["name"]]
             if not entries:

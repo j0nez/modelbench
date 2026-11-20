@@ -1,4 +1,4 @@
-"""A comparison of a baseline run with others: deltas per metric, aligned by (prompt size, repetition), noise shown as
+"""A comparison of a reference run with others: deltas per metric, aligned by (prompt size, repetition), noise shown as
 no difference, and the rules (slots, context, prompt cache, spill, provenance)."""
 
 import pytest
@@ -35,7 +35,7 @@ def seed(store):
         store.add_telemetry(run_id, [{"seq": i, "t": 100.0 + i, "t_rel": float(i), "phase": phase,
                                       "ram_used_mib": peak_ram - 10 * (3 - i), "commit_mib": 12000.0,
                                       "gpu_used_mib": 6000.0, "adapter_shared_mib": 80.0}
-                                     for i, phase in enumerate(("baseline", "loading", "steady", "steady"))])
+                                     for i, phase in enumerate(("idle", "loading", "steady", "steady"))])
         return run_id
 
     return store, make
@@ -91,7 +91,7 @@ def test_other_slot_counts_are_shown_apart_and_another_context_is_said(seed):
     bigger_ctx = make([50.0, 51.0, 49.0], ctx=32768)
     result = compare.compare(store, base, [two_slots, bigger_ctx])
     assert [o["run"]["id"] for o in result["others"]] == [bigger_ctx]
-    assert result["apart"] == [{"run_id": two_slots, "reason": "2 slots, the baseline has 1"}]
+    assert result["apart"] == [{"run_id": two_slots, "reason": "2 slots, the reference run has 1"}]
     assert any("context" in note and "32768" in note for note in result["notes"])
 
 
@@ -107,8 +107,8 @@ def test_two_models_compare_only_at_the_same_sampler_and_one_model_at_any(seed):
     assert [o["run"]["id"] for o in result["others"]] == [same_model_at_card, other_at_greedy]
     [(run_id, reason)] = [(a["run_id"], a["reason"]) for a in result["apart"]]
     assert run_id == other_at_card
-    assert reason == ("another model at another sampler (temperature 0.6 (profile card); the baseline: temperature "
-                      "0.0 (the default sampler)): two models compare only at the same sampler")
+    assert reason == ("another model at another sampler (temperature 0.6 (profile card); the reference run: "
+                      "temperature 0.0 (the default sampler)): two models compare only at the same sampler")
     rows = {r["field"]: r for r in result["provenance"]["rows"]}
     assert rows["sampler"]["values"][:2] == ["temperature 0.0 (the default sampler)", "temperature 0.6 (profile card)"]
 
@@ -143,7 +143,7 @@ def test_chart_series(seed):
     assert by_ctx[f"#{base} qwen-moe @ llama"]["decode"] == [[552, 50.0]]
     assert by_ctx[f"#{other} qwen-moe @ llama [spill]"]["decode"] == [[552, 60.0]]
     mem = charts["memory"][0]
-    # seconds from the first tick after the baseline, MiB
+    # seconds from the first tick after the idle reading, MiB
     assert mem["ram_used_mib"] == [[0.0, 7980.0], [1.0, 7990.0], [2.0, 8000.0]]
     assert {"commit_mib", "gpu_used_mib", "adapter_shared_mib"} <= mem.keys()
     assert charts["ttft"][0]["rungs"] == [{"prompt": 552, "p50": 370.0, "p90": 380.0, "p95": 385.0, "p99": 390.0}]
@@ -160,7 +160,7 @@ def test_a_comparison_exports_as_csv_and_json(seed):
     result = compare.compare(store, base, [other])
     rows = list(csv.DictReader(io.StringIO(compare.to_csv(result))))
     decode = next(r for r in rows if r["metric"] == "decode_tps")
-    assert (decode["run"], decode["baseline"], decode["prompt"], decode["verdict"]) == (str(other), str(base), "512",
+    assert (decode["run"], decode["reference"], decode["prompt"], decode["verdict"]) == (str(other), str(base), "512",
                                                                                        "better")
     assert float(decode["delta"]) == pytest.approx(10.17, abs=0.01)
     assert any(r["metric"] == "ram_used_mib" and r["verdict"] == "one value" for r in rows)
@@ -223,7 +223,7 @@ def test_a_verdict_over_prompt_sizes_is_better_only_when_every_size_that_tells_a
     assert compare.combined_verdict(["too few pairs"]) == "too few pairs"
 
 
-def test_the_summary_says_each_run_against_the_baseline_in_words():
+def test_the_summary_says_each_run_against_the_reference_run_in_words():
     deltas = [compare._delta(r, "decode_tps", 20.0, 25.0, 3, (4.0, 6.0), "better") for r in (512, 4096)]
     run = [compare._delta(None, "gpu_used_mib", 4096.0, 5120.0)]
     base, other = [_pred(f"s{i}", 0.0, test=t) for t in ("a", "b") for i in range(3)], \
@@ -264,7 +264,7 @@ def test_sessions_runs_are_grouped_by_variant_and_overlapping_intervals_are_no_d
     letters = {v["letter"]: v for v in out["variants"]}
     assert [v["runs"] for v in out["variants"]] == [base, near, far, cut, taught]
     assert out["differs"] == ["context_guard", "handoff", "lessons", "fault", "fault_session", "fault_step"]
-    assert letters["A"]["verdict"] == "baseline" and letters["A"]["mean"] == pytest.approx(0.5)
+    assert letters["A"]["verdict"] == "reference" and letters["A"]["mean"] == pytest.approx(0.5)
     assert letters["B"]["verdict"] == "no difference" and letters["C"]["verdict"] == "better"
     assert letters["D"]["verdict"] == "too few runs" and letters["D"]["interval"] is None
     assert letters["D"]["fault"] == {"kind": "cut", "session": 2, "two_later": 0.25, "noticed": 1, "runs": 1,

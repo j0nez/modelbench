@@ -1,4 +1,5 @@
-"""The quality suite: a queued run starts its server like the speed suite (runs.execute_suite: baseline, memory guard,
+"""The quality suite: a queued run starts its server like the speed suite (runs.execute_suite: the idle reading, memory
+guard,
 provenance), then runs inspect_ai against the server's OpenAI-compatible base URL (inspect's `--model-base-url`),
 one task per test, one request at a time. inspect's .eval logs stay under `<MODELBENCH_HOME>/inspect/run-<id>/` (inspect
 view opens them); each sample's prediction and score go to the database apart, so `rescore` re-scores a run with
@@ -313,7 +314,7 @@ def conclude(store, run_id, finished):
     rows = store.telemetry(run_id)
     spilled, evidence = telemetry.spill_check(rows)
     result = {**(finished["result"] or {}), **summarize(store.predictions(run_id)),
-              "memory": telemetry.peaks(rows, finished["baseline"]), "spill": evidence if spilled else None}
+              "memory": telemetry.peaks(rows, finished["idle_reading"]), "spill": evidence if spilled else None}
     return result, {"spill"} if spilled else set()
 
 

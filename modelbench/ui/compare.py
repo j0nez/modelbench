@@ -1,4 +1,4 @@
-"""Comparing runs: speed and quality deltas against a baseline, with their charts."""
+"""Comparing runs: speed and quality deltas against a reference run, with their charts."""
 
 from nicegui import ui
 
@@ -23,24 +23,25 @@ from .shared import (
     _test_list,
 )
 
-DELTA_COLUMNS = ("run", "prompt", "metric", "baseline", "this run", "delta", "%", "95 % interval", "pairs", "verdict")
+DELTA_COLUMNS = ("run", "prompt", "metric", "reference run", "this run", "delta", "%", "95 % interval", "pairs",
+                 "verdict")
 
 
 def _delta_row(name, d):
     digits = 0 if d["metric"].endswith("_mib") else 2 if d["metric"].startswith("itl") else 1
-    return {"run": name, "prompt": d["rung"] or "-", "metric": d["metric"], "baseline": _num(d["base"], digits),
+    return {"run": name, "prompt": d["rung"] or "-", "metric": d["metric"], "reference run": _num(d["base"], digits),
             "this run": _num(d["other"], digits), "delta": _num(d["delta"], digits),
             "%": None if d["pct"] is None else f"{d['pct']:+.1f}",
             "95 % interval": f"{d['ci'][0]:+.{digits}f} .. {d['ci'][1]:+.{digits}f}" if d["ci"] else "-",
             "pairs": d["pairs"], "verdict": d["verdict"]}
 
 
-QUALITY_DELTA_COLUMNS = ("run", "test", "metric", "baseline", "this run", "delta", "95 % interval", "pairs",
+QUALITY_DELTA_COLUMNS = ("run", "test", "metric", "reference run", "this run", "delta", "95 % interval", "pairs",
                          "verdict")
 
 
 def _quality_delta_row(name, d):
-    return {"run": name, "test": d["test"], "metric": d["metric"], "baseline": _num(d["base"], 3),
+    return {"run": name, "test": d["test"], "metric": d["metric"], "reference run": _num(d["base"], 3),
             "this run": _num(d["other"], 3), "delta": _num(d["delta"], 3),
             "95 % interval": f"{d['ci'][0]:+.3f} .. {d['ci'][1]:+.3f}" if d["ci"] else "-", "pairs": d["pairs"],
             "verdict": d["verdict"]}
@@ -89,7 +90,7 @@ GLOSSARY = [
                                   "[spill] is much slower than it would be on a bigger card"),
     ("RAM / commit", "the PC's memory and the memory Windows has promised to programs (RAM + page file); runs stop "
                      "when either gets near its limit"),
-    ("baseline", "the run every other run is measured against: its numbers are the 0 of every difference"),
+    ("reference run", "the run every other run is measured against: its numbers are the 0 of every difference"),
     ("real difference / no difference", "each test is repeated; a difference counts as real only when the repeats "
                                         "agree on it (a 95 % interval that doesn't include 0). Otherwise it is noise."),
     ("thinking", "a reasoning model writes its reasoning before the answer; a quality suite can turn it off, so the "
@@ -120,9 +121,9 @@ def _run_card(letter, i, name, note):
 
 
 def compare_page(ids: str = ""):
-    """A baseline and 1-3 runs on one page: the short answer, then speed, memory and quality, each with what it
+    """A reference run and 1-3 runs on one page: the short answer, then speed, memory and quality, each with what it
     measures; what the tests do, a glossary, and the full numbers at the end."""
-    chosen = list(dict.fromkeys(int(i) for i in ids.split(",") if i.strip().isdigit()))  # the baseline once
+    chosen = list(dict.fromkeys(int(i) for i in ids.split(",") if i.strip().isdigit()))  # the reference run once
     with app.store() as s:
         listed = s.runs(limit=1000)
         picked_runs = s.runs(ids=chosen) if chosen else []
@@ -134,11 +135,11 @@ def compare_page(ids: str = ""):
     dropped, chosen = chosen[most:], chosen[:most]
     known = {r["id"] for r in picked_runs}
     ui.label("Compare").classes("text-2xl")
-    ui.label("Pick one run as the baseline (the reference) and up to three runs to measure against it, or up to "
+    ui.label("Pick one run as the reference run and up to three runs to measure against it, or up to "
              f"{compare.MAX_SESSIONS_RUNS} sessions runs to set their workflow variants side by side.").classes(
         "text-sm text-gray-500")
     with ui.row().classes("items-end gap-4"):
-        base = ui.select(candidates, label="baseline", value=chosen[0] if chosen[:1] and chosen[0] in candidates
+        base = ui.select(candidates, label="reference run", value=chosen[0] if chosen[:1] and chosen[0] in candidates
                          else None).classes("w-96")
         others = ui.select(candidates, label=f"runs to compare (1-{MAX_OTHERS}, sessions runs more)", multiple=True,
                            value=[i for i in chosen[1:] if i in candidates]).props("use-chips").classes("w-[40rem]")
@@ -147,13 +148,13 @@ def compare_page(ids: str = ""):
             picked = [i for i in others.value if i != base.value]
             room = compare.MAX_SESSIONS_RUNS - 1 if {base.value, *picked} <= sessions_runs else MAX_OTHERS
             if base.value is None or not 1 <= len(picked) <= room:
-                ui.notify(f"choose a baseline and 1 to {room} other runs")
+                ui.notify(f"choose a reference run and 1 to {room} other runs")
                 return
             ui.navigate.to(f"/compare/{','.join(map(str, [base.value, *picked]))}")
 
         ui.button("Compare", on_click=go)
     if len(chosen) < 2:
-        ui.label("Choose a baseline and the runs to set against it, or tick runs on the Results page.").classes(
+        ui.label("Choose a reference run and the runs to set against it, or tick runs on the Results page.").classes(
             "text-sm text-gray-500")
         _about_tests(None)
         return
@@ -166,7 +167,8 @@ def compare_page(ids: str = ""):
     with app.store() as s:
         result = compare.compare(s, chosen[0], chosen[1:])
     if dropped:
-        result["notes"].append(f"only {MAX_OTHERS} runs against one baseline: left out {', '.join(map(str, dropped))}")
+        left = ', '.join(map(str, dropped))
+        result["notes"].append(f"only {MAX_OTHERS} runs against one reference run: left out {left}")
     runs = [result["base"]["run"], *(o["run"] for o in result["others"])]
     labels = [result["base"]["label"], *(o["label"] for o in result["others"])]
     names = [f"{'ABCD'[i]}: {label}" for i, label in enumerate(labels)]
@@ -176,13 +178,13 @@ def compare_page(ids: str = ""):
             result_ = run_.get("result") or {}
             kind = ("quality run" if result_.get("tests") else "sessions run: one score, nothing paired"
                     if "curve" in result_ else "speed run")
-            _run_card("ABCD"[i], i, label, ("baseline, " if i == 0 else "") + kind)
+            _run_card("ABCD"[i], i, label, ("reference run, " if i == 0 else "") + kind)
     for note in result["notes"]:
         ui.label(f"Note: {note}").classes("text-warning")
     for apart in result["apart"]:
         ui.label(f"#{apart['run_id']} is left out of the comparison: {apart['reason']}").classes("text-warning")
 
-    _section("The short answer", "Each run against the baseline A. \"A real difference\" means the repeats agree "
+    _section("The short answer", "Each run against the reference run A. \"A real difference\" means the repeats agree "
              "on it; \"no real difference\" means the gap is smaller than the run-to-run noise, so don't read "
              "anything into it.")
     for i, summary in enumerate(compare.summary(result), start=1):
@@ -268,7 +270,7 @@ def compare_page(ids: str = ""):
 
 def _quality_section(tests, scores, names, result):
     _section("Quality", "The share of each test's samples each run passed: green is all, red none. ▲ or ▼ marks a "
-             "real difference from the baseline A; no mark means none that the samples can show. Hover a test for "
+             "real difference from the reference run A; no mark means none that the samples can show. Hover a test for "
              "what it checks.")
     counts = sorted({c["n"] for q in scores for c in q["tests"].values() if c.get("n")})
     if counts and counts[0] < 10:
@@ -327,7 +329,7 @@ def _about_tests(run):
                 ui.label(meaning).classes("text-sm")
 
 
-SESSIONS_VERDICTS = {"baseline": ("primary", "baseline"), "better": ("positive", "better"),
+SESSIONS_VERDICTS = {"reference": ("primary", "reference run"), "better": ("positive", "better"),
                      "worse": ("negative", "worse"), "no difference": ("grey-6", "no real difference"),
                      "too few runs": ("grey-6", "too few runs to tell")}
 

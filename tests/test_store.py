@@ -153,10 +153,33 @@ def test_migration_3_renames_the_early_samples_column(tmp_path):
         s.db.execute("DROP TABLE sweeps")  # migration 11's
         s.db.execute("DROP TABLE chats")  # the UI redesign's chats
         s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
+        s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")  # the idle-reading migration, undone
         s.db.execute("PRAGMA user_version = 2")
     with Store(tmp_path / "m.db") as s:
         columns = [row[1] for row in s.db.execute("PRAGMA table_info(samples)")]
         assert "server_timings" in columns and "server" not in columns
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == len(s.MIGRATIONS)
+
+
+def test_the_idle_reading_column_keeps_its_values_and_telemetry_phase_becomes_idle(tmp_path):
+    """The last migration renames runs.baseline (the idle reading) to idle_reading and telemetry phase baseline to
+    idle, on a database as it was before it."""
+    idle = {"ram_used_mib": 1000}
+    with Store(tmp_path / "m.db") as s:
+        run_id = s.new_run("suite", suite="speed")
+        s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")
+        s.db.execute("UPDATE runs SET baseline = ?, progress = ? WHERE id = ?",
+                     (json.dumps(idle), json.dumps({"phase": "baseline"}), run_id))
+        s.db.execute("INSERT INTO telemetry (run_id, seq, t, t_rel, phase) VALUES (?, 0, 1.0, 0.0, 'baseline')",
+                     (run_id,))
+        s.db.execute("INSERT INTO telemetry (run_id, seq, t, t_rel, phase) VALUES (?, 1, 2.0, 1.0, 'loading')",
+                     (run_id,))
+        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")
+    with Store(tmp_path / "m.db") as s:
+        run = s.run(run_id)
+        assert run["idle_reading"] == idle and "baseline" not in run
+        assert run["progress"]["phase"] == "idle"
+        assert [r["phase"] for r in s.telemetry(run_id)] == ["idle", "loading"]
         assert s.db.execute("PRAGMA user_version").fetchone()[0] == len(s.MIGRATIONS)
 
 
@@ -274,6 +297,7 @@ def test_the_tool_use_suite_takes_its_new_name_and_recall_stops_thinking(tmp_pat
         s.db.execute("DROP TABLE sweeps")  # migration 11's
         s.db.execute("DROP TABLE chats")  # the UI redesign's chats
         s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
+        s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")  # the idle-reading migration, undone
         s.db.execute("PRAGMA user_version = 6")  # before ticket 10's migration 7
     with Store(tmp_path / "m.db") as s:
         assert s.suite("quality") is None and s.suite("tool-use")["config"] == {"tests": ["bfcl.simple"]}
@@ -290,7 +314,8 @@ def test_runs_from_before_ui_ticket_10_say_where_their_sampler_came_from(tmp_pat
                                                    "profile_sampler": False}),
                "server": s.new_run("suite", config={"ladder": [512]})}
         cli = s.new_run("cli", config={})
-        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 1}")
+        s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")  # the idle-reading migration, undone
+        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 2}")  # before the sampler migration
     with Store(tmp_path / "m.db") as s:
         for source, run_id in old.items():
             config = s.run(run_id)["config"]
@@ -309,6 +334,7 @@ def test_the_servers_table_takes_the_new_kinds_and_keeps_its_runs(tmp_path):
         s.db.execute("DROP TABLE sweeps")  # migration 11's
         s.db.execute("DROP TABLE chats")  # the UI redesign's chats
         s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
+        s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")  # the idle-reading migration, undone
         s.db.execute("PRAGMA user_version = 7")  # before ticket 07's migration 8
     with Store(tmp_path / "m.db") as s:
         assert s.server("llama") == {**server}
@@ -398,6 +424,7 @@ def test_the_dark_mode_setting_becomes_the_theme(tmp_path, dark, theme):
         s.set_setting("dark_mode", dark)
         s.db.execute("DROP TABLE chats")  # the step after it
         s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
+        s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")  # the idle-reading migration, undone
         s.db.execute("PRAGMA user_version = 11")  # before the UI redesign's theme migration, the 12th
     with Store(tmp_path / "m.db") as s:
         assert s.setting("theme") == theme and s.setting("dark_mode") is None
@@ -462,6 +489,7 @@ def test_the_suites_table_takes_the_sessions_kind_and_keeps_its_suites(tmp_path)
     with Store(tmp_path / "old.db") as s:
         s.add_suite("mine", "quality", {"tests": ["bfcl.simple"]}, notes="kept")
         s.db.execute("DROP TABLE sessions")
+        s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")  # the idle-reading migration, undone
         s.db.execute("PRAGMA user_version = 13")  # before agentic ticket 03's migration, the 14th
     with Store(tmp_path / "old.db") as s:
         assert s.suite("mine")["notes"] == "kept" and s.suite("mine")["config"] == {"tests": ["bfcl.simple"]}

@@ -381,11 +381,20 @@ MIGRATIONS = [
     ALTER TABLE suites ADD COLUMN measures TEXT NOT NULL DEFAULT '';
     """,
     _sampler_source,
+    """
+    -- the idle reading (telemetry with the server stopped, median) was `baseline`; the word now means the fixed set
+    -- of runs per model. telemetry.phase: idle | loading | steady | stopping (was baseline | ...); a running run's
+    -- progress phase follows, so its progress bar reads idle too
+    ALTER TABLE runs RENAME COLUMN baseline TO idle_reading;
+    UPDATE telemetry SET phase = 'idle' WHERE phase = 'baseline';
+    UPDATE runs SET progress = json_set(progress, '$.phase', 'idle')
+        WHERE json_extract(progress, '$.phase') = 'baseline';
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 
-JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "baseline",
+JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "idle_reading",
                 "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress",
                 "served_as", "raw", "start", "sampler", "base", "suites", "messages", "files_changed", "claimed",
                 "loop", "transcript", "verified", "regressions", "checks", "harness"}

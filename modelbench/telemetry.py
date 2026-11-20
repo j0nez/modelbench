@@ -212,14 +212,14 @@ class Sampler:
         self._seq += 1
         return row
 
-    def baseline(self, store, ticks=4):
+    def idle_reading(self, store, ticks=4):
         """The machine with no server of ours running, `ticks` reads apart by the loading interval: their median per
-        field, stored as baseline rows and returned."""
+        field, stored as idle rows and returned."""
         rows = []
         for i in range(ticks):
             if i:
                 time.sleep(self.loading_every)
-            rows.append(self._row("baseline", self.read(None)))
+            rows.append(self._row("idle", self.read(None)))
         store.add_telemetry(self.run_id, rows)
         fields = {k for row in rows for k, v in row.items() if k in TELEMETRY_FIELDS and v is not None}
         return {k: statistics.median(row[k] for row in rows if row.get(k) is not None) for k in sorted(fields)}
@@ -305,9 +305,9 @@ def spill_check(rows):
     return False, None
 
 
-def peaks(rows, baseline):
-    """Each memory field's peak over the run (not the baseline ticks) and, for the machine-wide ones, the peak above
-    the baseline: what the server cost, without the app's own UI or whatever else ran."""
+def peaks(rows, idle_reading):
+    """Each memory field's peak over the run (not the idle ticks) and, for the machine-wide ones, the peak above
+    the idle reading: what the server cost, without the app's own UI or whatever else ran."""
     out = {}
     measured = [r for r in rows if r["phase"] in ("loading", "steady")]
     for field in ("ram_pct", "ram_used_mib", "commit_mib", "commit_pct", "gpu_used_mib", "adapter_dedicated_mib",
@@ -317,8 +317,8 @@ def peaks(rows, baseline):
         if not values:
             continue
         out[field] = round(max(values), 1)
-        if field in baseline and field.endswith("_mib"):
-            out[field + "_net"] = round(max(values) - baseline[field], 1)
+        if field in idle_reading and field.endswith("_mib"):
+            out[field + "_net"] = round(max(values) - idle_reading[field], 1)
     return out
 
 

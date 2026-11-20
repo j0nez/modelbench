@@ -120,8 +120,8 @@ class MemoryGuard(RuntimeError):
 class Session:
     """A server the app starts with a model and keeps running until `stop`, stored as a run of `kind` (`serve` for
     the owner's own use from the UI, `check` for a check) with its log. A `watch`ed session is sampled like a suite
-    run: a baseline before the start, telemetry every tick, and the memory guard, which stops the server when RAM or
-    commit reach their limit. Each call opens its own database connection, so start and stop may come from different
+    run: an idle reading before the start, telemetry every tick, and the memory guard, which stops the server when RAM
+    or commit reach their limit. Each call opens its own database connection, so start and stop may come from different
     threads.
 
     A `system_prompt` (llama.cpp only: the server has no flag for it) goes to every client that sends none: the
@@ -197,9 +197,9 @@ class Session:
                                                  on_trip=lambda status: adapter.kill())
         try:
             if self.sampler:
-                self.adapter.refuse_if_busy()  # before a baseline that would be wasted
+                self.adapter.refuse_if_busy()  # before an idle reading that would be wasted
                 with Store(self.db_path) as store:
-                    store.update_run(self.run_id, baseline=self.sampler.baseline(store))
+                    store.update_run(self.run_id, idle_reading=self.sampler.idle_reading(store))
                 self.sampler.start()
             self.adapter.ensure_loaded()
             ready_s = self.adapter.wait_ready(timeout)
@@ -343,7 +343,7 @@ def bench(store, server_name, model_name, flags=(), probe=None):
     server, model = resolve(store, server_name, model_name, ("llama-bench",))
     argv = argv_of(server["exe"])
     command = llama_bench_command(argv, model["path"], [*server["flags"], *flags])
-    procs.refuse_if_busy()  # before a baseline that would be wasted
+    procs.refuse_if_busy()  # before an idle reading that would be wasted
     run_id = store.new_run("bench", family="llamacpp", model_id=model["id"], server_id=server["id"], command=command)
     capture = LogCapture(store.path, run_id, "llamacpp")
     own_probe = probe is None
@@ -355,7 +355,7 @@ def bench(store, server_name, model_name, flags=(), probe=None):
                                 on_trip=lambda status: running.get("proc") and procs.stop_tree(running["proc"], 5))
     status, code, error, rows = "failed", None, None, []
     try:
-        store.update_run(run_id, baseline=sampler.baseline(store))
+        store.update_run(run_id, idle_reading=sampler.idle_reading(store))
         sampler.start()
         sampler.steady()
         code = run_cli(command, "llama-bench", capture,
@@ -394,7 +394,7 @@ def bench(store, server_name, model_name, flags=(), probe=None):
             store.finish_run(run_id, status, exit_code=code, error=error, provenance=prov)
             finalize(store, run_id)
             store.update_run(run_id, result={"rows": len(rows), "memory": telemetry.peaks(
-                store.telemetry(run_id), store.run(run_id)["baseline"])})
+                store.telemetry(run_id), store.run(run_id)["idle_reading"])})
     return run_id
 
 
@@ -445,9 +445,9 @@ class SuiteRun:
 
 
 def execute_suite(store, run_id, measure, conclude, probe=None):
-    """Run a queued suite run end to end: telemetry baseline with the server stopped, start, ready, `measure`, stop,
-    provenance, result; its final status. `measure(suite: SuiteRun)` does the suite's requests and returns the flags
-    they earn; `conclude(store, run_id, finished_run)` returns the run's (result, flags). The memory guard
+    """Run a queued suite run end to end: the idle reading (telemetry with the server stopped), start, ready, `measure`,
+    stop, provenance, result; its final status. `measure(suite: SuiteRun)` does the suite's requests and returns the
+    flags they earn; `conclude(store, run_id, finished_run)` returns the run's (result, flags). The memory guard
     (telemetry.Sampler) stops the server from its own thread when RAM or commit reach their limit, which also ends a
     request in flight. `probe` reads telemetry (default: this machine)."""
     run = store.run(run_id)
@@ -467,9 +467,9 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
                                 on_trip=lambda status: adapter.kill())
     status, error, info, interrupted, flags = "failed", None, None, False, set()
     try:
-        store.set_progress(run_id, phase="baseline")
-        baseline = sampler.baseline(store)
-        store.update_run(run_id, baseline=baseline)
+        store.set_progress(run_id, phase="idle")
+        idle_reading = sampler.idle_reading(store)
+        store.update_run(run_id, idle_reading=idle_reading)
         sampler.start()
         store.set_progress(run_id, phase="loading")
         adapter.ensure_loaded()

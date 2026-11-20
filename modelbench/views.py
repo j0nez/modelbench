@@ -234,7 +234,7 @@ def run_times(run, now=None):
             "measuring": duration(measured), "waited": duration(waited)}
 
 
-PHASES = {"baseline": "measuring the idle machine", "loading": "loading the model", "measuring": "measuring",
+PHASES = {"idle": "measuring the idle machine", "loading": "loading the model", "measuring": "measuring",
           "stopping": "stopping the server"}
 
 

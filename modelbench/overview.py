@@ -200,7 +200,7 @@ def _who(row, cell, value):
 def best_for(store, page):
     """Per suite in view, and per test of a quality suite: the top config, the runner-up, the margin and whether the
     gap is real (compare's paired interval: `better` is a real lead, `no difference` inside the noise), and the runs
-    to open in Compare (the runner-up as the baseline). A speed suite ranks by decode tok/s at the 4k prompt."""
+    to open in Compare (the runner-up as the reference run). A speed suite ranks by decode tok/s at the 4k prompt."""
     predictions = {}
 
     def preds(run_id):

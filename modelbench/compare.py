@@ -1,7 +1,8 @@
-"""A baseline run against 1-3 others, shaped for the Compare page without the UI.
+"""A reference run against 1-3 others, shaped for the Compare page without the UI.
 
-Per prompt size and metric, each run's samples are aligned with the baseline's by (prompt size, repetition); the delta
-is the mean of the paired differences. A paired t interval (95 %) of that mean that holds 0 makes it "no difference":
+Per prompt size and metric, each run's samples are aligned with the reference run's by (prompt size, repetition); the
+delta is the mean of the paired differences. A paired t interval (95 %) of that mean that holds 0 makes it
+"no difference":
 a gain inside the noise is not a gain. With the suite's few repetitions a t interval is honest where a bootstrap is
 not (three differences of one sign always bootstrap to "better").
 """
@@ -116,7 +117,7 @@ def _run_value(run, metric):
 
 
 def run_deltas(base, run):
-    """Load time and memory peaks against the baseline's."""
+    """Load time and memory peaks against the reference run's."""
     values = [(m, _run_value(base, m), _run_value(run, m)) for m in RUN_METRICS]
     return [_delta(None, m, b, o) for m, b, o in values if b is not None and o is not None]
 
@@ -162,10 +163,10 @@ def _apart(base, run):
     if "nonconforming" in (run.get("flags") or []):
         return "a prompt cache served part of its prefills (nonconforming): never averaged in"
     if slots(run) != slots(base):
-        return f"{slots(run)} slots, the baseline has {slots(base)}"
+        return f"{slots(run)} slots, the reference run has {slots(base)}"
     if run.get("model") != base.get("model") and _sampler(run) != _sampler(base):
         # a sampler changes each model differently (UI redesign ticket 10); one model's samplers compare
-        return (f"another model at another sampler ({_sampler_text(run)}; the baseline: {_sampler_text(base)}): "
+        return (f"another model at another sampler ({_sampler_text(run)}; the reference run: {_sampler_text(base)}): "
                 "two models compare only at the same sampler")
     return None
 
@@ -186,14 +187,15 @@ def compare(store, base_id, other_ids):
     base_samples, base_predictions = store.samples(base_id), store.predictions(base_id)
     others, apart, notes = [], [], []
     if "nonconforming" in (base.get("flags") or []):
-        notes.append(f"the baseline #{base_id} is nonconforming: its prompt-cache requests are left out of the pairs")
+        notes.append(f"the reference run #{base_id} is nonconforming: its prompt-cache requests are left out of the "
+                     "pairs")
     for i in other_ids:
         run = runs[i]
         if reason := _apart(base, run):
             apart.append({"run_id": i, "reason": reason})
             continue
         if run["ctx"] != base["ctx"]:
-            notes.append(f"#{i} ran with context {run['ctx']}, the baseline with {base['ctx']}")
+            notes.append(f"#{i} ran with context {run['ctx']}, the reference run with {base['ctx']}")
         others.append({"run": run, "label": label(run), "deltas": paired_deltas(base_samples, store.samples(i)),
                        "run_deltas": run_deltas(base, run),
                        "quality": quality_deltas(base_predictions, other_predictions := store.predictions(i)),
@@ -205,7 +207,7 @@ def compare(store, base_id, other_ids):
             "charts": charts(store, shown)}
 
 
-# the short answer: each compared run against the baseline in a few plain sentences
+# the short answer: each compared run against the reference run in a few plain sentences
 
 # metric -> (topic, word when the value went up, word when it went down)
 SUMMARY_SPEED = {"decode_tps": ("Writing speed", "faster", "slower"),
@@ -273,7 +275,7 @@ def summary(comparison):
 
 def charts(store, runs):
     """What the charts draw, per run: tok/s by prompt tokens (p50), memory over time (seconds from the first tick
-    after the baseline), TTFT percentiles by prompt size, per test the quality score, its samples and how many
+    after the idle reading), TTFT percentiles by prompt size, per test the quality score, its samples and how many
     passed, and the recall score per (length, depth) for the heatmap."""
     by_context, memory, ttft, quality = [], [], [], []
     for run in runs:
@@ -283,7 +285,7 @@ def charts(store, runs):
             key: [[r["prompt_tokens"], r[metric]["p50"]] for r in rungs
                   if (r.get(metric) or {}).get("p50") is not None]
             for key, metric in (("decode", "decode_tps"), ("prefill", "prefill_tps"))}})
-        ticks = [t for t in store.telemetry(run["id"]) if t["phase"] != "baseline"]
+        ticks = [t for t in store.telemetry(run["id"]) if t["phase"] != "idle"]
         t0 = ticks[0]["t"] if ticks else 0
         memory.append({"label": name, **{f: [[round(t["t"] - t0, 2), t[f]] for t in ticks if t.get(f) is not None]
                                          for f in MEMORY_SERIES}})
@@ -298,7 +300,7 @@ def charts(store, runs):
 
 # export
 
-CSV_COLUMNS = ("run", "label", "baseline", "prompt", "test", "metric", "base", "other", "delta", "pct", "ci_low",
+CSV_COLUMNS = ("run", "label", "reference", "prompt", "test", "metric", "base", "other", "delta", "pct", "ci_low",
                "ci_high", "pairs", "verdict")
 
 
@@ -315,7 +317,7 @@ def to_csv(comparison):
     """The delta table: a row per compared run, prompt size or quality test, and metric (memory and load as rows
     without either)."""
     base_id = comparison["base"]["run"]["id"]
-    rows = [{"run": o["run"]["id"], "label": o["label"], "baseline": base_id, "prompt": d["rung"],
+    rows = [{"run": o["run"]["id"], "label": o["label"], "reference": base_id, "prompt": d["rung"],
              "test": d.get("test"), "metric": d["metric"], "base": d["base"], "other": d["other"],
              "delta": d["delta"], "pct": d["pct"],
              "ci_low": d["ci"][0] if d["ci"] else None, "ci_high": d["ci"][1] if d["ci"] else None,
@@ -446,7 +448,7 @@ def sessions_variants(store, run_ids):
             "leaks": sorted({leak for x in results for leak in x.get("leaks") or []})})
     if variants:
         for v in variants:
-            v["verdict"] = "baseline" if v is variants[0] else _against(variants[0], v)
+            v["verdict"] = "reference" if v is variants[0] else _against(variants[0], v)
             clean = next((c for c in variants if c["fault"] is None
                           and _without_fault(c["settings"]) == _without_fault(v["settings"])), None)
             if v["fault"] and clean:  # recovery: the share two sessions after the fault, against the same variant

@@ -665,7 +665,7 @@ def conclude(store, run_id, finished):
     ids, sessions = _tickets(cfg, result), store.sessions(run_id)
     out = {**_run_facts(cfg, run_id), **result,
            **summarize(ids, sessions, end, result.get("test_totals"), cfg),
-           "memory": telemetry.peaks(rows, finished["baseline"]), "spill": evidence if spilled else None}
+           "memory": telemetry.peaks(rows, finished["idle_reading"]), "spill": evidence if spilled else None}
     flags = _flags(sessions, ids, cfg) | ({"spill"} if spilled else set())
     return out, flags
 

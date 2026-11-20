@@ -96,7 +96,7 @@ def test_a_session_keeps_the_server_running_until_stopped(fake_servers, no_other
     session = runs.Session(store.path, "fake-llama", "9b", probe=FakeProbe())
     session.start(timeout=20)
     run = store.run(session.run_id)
-    assert run["baseline"]["ram_pct"] == 50.0  # telemetry and the memory guard watch it like a suite run
+    assert run["idle_reading"]["ram_pct"] == 50.0  # telemetry and the memory guard watch it like a suite run
     assert run["kind"] == "serve" and run["status"] == "running" and run["ready_s"] > 0
     assert session.running and session.pid
     assert session.adapter.ready()  # it answers until stopped

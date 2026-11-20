@@ -6,9 +6,9 @@ fixed-length decode (256+ tokens). Each request is streamed and timed per chunk:
 output, a role-only chunk skipped), TTST, inter-token latency, prefill and decode tok/s; the server's own numbers for
 the same request are kept beside them, and the run states how far the two differ.
 
-`execute` runs one queued suite run end to end: telemetry baseline with the server stopped, start, ready, the ladder,
-stop, result. The memory guard (telemetry.Sampler) stops the server from its own thread when RAM or commit reach
-their limit, which also ends a request in flight.
+`execute` runs one queued suite run end to end: the idle reading (telemetry with the server stopped), start, ready,
+the ladder, stop, result. The memory guard (telemetry.Sampler) stops the server from its own thread when RAM or commit
+reach their limit, which also ends a request in flight.
 """
 
 import re
@@ -218,7 +218,7 @@ def _median(values):
     return statistics.median(values) if values else None
 
 
-def summarize(samples, rows, baseline):
+def summarize(samples, rows, idle_reading):
     """A run's result from its samples and telemetry: per prompt size the percentiles of every metric (warmups and
     failed requests left out), the client-against-server timing check, memory peaks and the spill check."""
     measured = [s for s in samples if not s["warmup"] and not s["error"]]
@@ -243,12 +243,12 @@ def summarize(samples, rows, baseline):
     spilled, evidence = telemetry.spill_check(rows)
     return {"rungs": rungs, "timing_check": check, "failed": sum(1 for s in samples if s["error"]),
             "nonconforming": sum(s["nonconforming"] for s in samples),
-            "memory": telemetry.peaks(rows, baseline), "spill": evidence if spilled else None}
+            "memory": telemetry.peaks(rows, idle_reading), "spill": evidence if spilled else None}
 
 
 def conclude(store, run_id, finished):
     """The speed result of a finished run and the flags it earns."""
-    result = summarize(store.samples(run_id), store.telemetry(run_id), finished["baseline"])
+    result = summarize(store.samples(run_id), store.telemetry(run_id), finished["idle_reading"])
     flags = ({"spill"} if result["spill"] else set()) | ({"nonconforming"} if result["nonconforming"] else set())
     return result, flags
 

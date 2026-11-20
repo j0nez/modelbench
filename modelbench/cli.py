@@ -176,9 +176,9 @@ def _show_memory(result):
     if mem:
         def gib(key):
             return "-" if mem.get(key) is None else f"{mem[key] / 1024:.2f} GiB"
-        print(f"  memory   RAM peak {_fmt(mem.get('ram_pct'))} % ({gib('ram_used_mib_net')} over baseline), "
-              f"commit peak {_fmt(mem.get('commit_pct'))} % ({gib('commit_mib_net')} over baseline)")
-        print(f"  vram     card peak {gib('gpu_used_mib')} ({gib('gpu_used_mib_net')} over baseline), server "
+        print(f"  memory   RAM peak {_fmt(mem.get('ram_pct'))} % ({gib('ram_used_mib_net')} over idle), "
+              f"commit peak {_fmt(mem.get('commit_pct'))} % ({gib('commit_mib_net')} over idle)")
+        print(f"  vram     card peak {gib('gpu_used_mib')} ({gib('gpu_used_mib_net')} over idle), server "
               f"dedicated {gib('proc_dedicated_mib')}, shared {gib('proc_shared_mib')}; server working set "
               f"{gib('proc_ws_mib')}, private {gib('proc_private_mib')}")
     spill = result.get("spill")
