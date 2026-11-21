@@ -22,6 +22,11 @@ def run_dir(run_id):
     return home() / "runs" / str(run_id)
 
 
+def trial_dir(trial_id):
+    """A trial's own folder: its terminal log, the intervened record, later its agent folder and workspace."""
+    return home() / "trials" / str(trial_id)
+
+
 def load_defaults(path=DEFAULTS):
     """{"servers": {name: {...}}, "settings": {key: value}, "suites": {name: {...}}} from defaults.toml."""
     with open(path, "rb") as f:
