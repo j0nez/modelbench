@@ -49,10 +49,6 @@ def load(name):
     return brief
 
 
-def folder(name):
-    return root() / name
-
-
 def save(brief, files=None):
     """Write a brief's `brief.toml` and add `files` ({"references"|"assets": {filename: bytes}}). ValueError when the
     name is not a plain name or its gate does not exist."""

@@ -33,15 +33,14 @@ def briefs_page():
     prompt = ui.textarea("prompt").classes("w-full").mark("brief-prompt")
     pending = {"references": {}, "assets": {}}
 
-    async def reference(e: events.UploadEventArguments):
-        pending["references"][e.file.name] = await e.file.read()
-
-    async def asset(e: events.UploadEventArguments):
-        pending["assets"][e.file.name] = await e.file.read()
+    def keep(kind):
+        async def uploaded(e: events.UploadEventArguments):
+            pending[kind][e.file.name] = await e.file.read()
+        return uploaded
 
     with ui.row():
-        ui.upload(label="references", multiple=True, auto_upload=True, on_upload=reference)
-        ui.upload(label="assets", multiple=True, auto_upload=True, on_upload=asset)
+        for kind in briefs.FOLDERS:
+            ui.upload(label=kind, multiple=True, auto_upload=True, on_upload=keep(kind))
 
     def save():
         try:

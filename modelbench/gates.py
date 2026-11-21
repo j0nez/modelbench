@@ -7,10 +7,13 @@ those of every gate it builds on; a `builds_on` entry can take single checks ins
 Gates live in `<home>/gates/<name>/v<N>.toml`. Editing a gate writes the next version; a `builds_on` entry without a
 version uses the newest one at resolve time, so gates built on an edited gate pick it up for new trials. `resolve`
 gives a self-contained copy (every check, with the version it came from) that a trial keeps, so its verdict never
-changes. The library (`modelbench/library/gates`) seeds gates the home does not have yet.
+changes. The library (`modelbench/library/gates`) seeds the home: a library gate whose own `version` the home has not
+taken yet is written as the gate's next version, marked `library = <its version>`, so a library fix reaches the home
+the same way an edit does. When the owner has edited the gate since (its newest version is not from the library), the
+owner's edit stays the newest and the library version is not written.
 
 A gate judges **evidence**, a folder with `evidence.json` and the frames it names: what a collector saw of the product
-(`gate-web.mjs` for a web page) or what a stored trial kept. `judge` reads that folder only, so a stored trial can be
+(`gate_web.mjs` for a web page) or what a stored trial kept. `judge` reads that folder only, so a stored trial can be
 judged again without a model (replay). The program checks run their command in the workspace instead.
 """
 
@@ -36,23 +39,39 @@ def root():
 
 # ---- storage and versions ----
 
-def seed_library(dest=None):
-    """Copy each library gate the home does not have yet, as its first version. Returns the names copied."""
-    dest = Path(dest or root())
-    copied = []
-    for path in sorted((LIBRARY / "gates").glob("*.toml")):
-        folder = dest / path.stem
-        if not folder.exists():
-            folder.mkdir(parents=True)
-            gate = tomllib.loads(path.read_text(encoding="utf-8"))
-            (folder / f"v{gate['version']}.toml").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
-            copied.append(path.stem)
-    return copied
-
-
 def versions(name):
     folder = root() / name
     return sorted(int(p.stem[1:]) for p in folder.glob("v*.toml") if p.stem[1:].isdigit())
+
+
+def _read(name, version):
+    return tomllib.loads((root() / name / f"v{version}.toml").read_text(encoding="utf-8"))
+
+
+def _write(gate, library=None):
+    folder = root() / gate["name"]
+    folder.mkdir(parents=True, exist_ok=True)
+    have = versions(gate["name"])
+    version = (have[-1] + 1) if have else 1
+    data = {k: v for k, v in gate.items() if k not in ("version", "library")}
+    if library is not None:
+        data["library"] = library
+    (folder / f"v{version}.toml").write_text(tomli_w.dumps({"version": version, **data}, multiline_strings=True),
+                                            encoding="utf-8")
+    return version
+
+
+def seed_library():
+    """Write each library gate whose version the home has not taken yet as that gate's next version, unless the
+    owner edited the gate since its last library version. Returns the names written."""
+    written = []
+    for path in sorted((LIBRARY / "gates").glob("*.toml")):
+        gate = tomllib.loads(path.read_text(encoding="utf-8"))
+        stored = [_read(gate["name"], v).get("library") for v in versions(gate["name"])]
+        if not stored or (stored[-1] is not None and gate["version"] not in stored):
+            _write(gate, library=gate["version"])
+            written.append(gate["name"])
+    return written
 
 
 def names():
@@ -66,8 +85,7 @@ def load(name, version=None):
     have = versions(name)
     if not have or (version is not None and version not in have):
         raise KeyError(f"no gate {name}" + (f" version {version}" if version is not None else ""))
-    version = have[-1] if version is None else version
-    return tomllib.loads((root() / name / f"v{version}.toml").read_text(encoding="utf-8"))
+    return _read(name, have[-1] if version is None else version)
 
 
 def validate(gate):
@@ -95,54 +113,64 @@ def save(gate):
     """Write `gate` as the next version of its name and return that version. Stored versions never change."""
     validate(gate)
     seed_library()
-    folder = root() / gate["name"]
-    folder.mkdir(parents=True, exist_ok=True)
-    have = versions(gate["name"])
-    version = (have[-1] + 1) if have else 1
-    data = {k: v for k, v in gate.items() if k != "version"}
-    (folder / f"v{version}.toml").write_text(tomli_w.dumps({"version": version, **data}), encoding="utf-8")
-    return version
+    return _write(gate)
 
 
 # ---- building on gates ----
 
-def resolve(name, version=None, _seen=()):
-    """A self-contained copy of the gate: its name and version, `checks` (each with `id` "<gate>.<check>", `kind`,
-    `values`, `level` and `source` "<gate>@<version>") and `builds_on` with the versions used. A check of a gate built
-    on comes first; the gate's own check with the same id replaces it."""
-    if name in _seen:
-        raise ValueError(f"gates build on each other in a circle: {' -> '.join((*_seen, name))}")
+def resolve(name, version=None):
+    """A self-contained copy of the gate: its name and version, `checks` (each with `id` "<gate>.<check>", `gate`,
+    `check`, `kind`, `values`, `level` and `source` "<gate>@<version>") and `builds_on` with the versions used. A check
+    of a gate built on comes first; the gate's own check with the same id replaces it."""
+    return _resolve(name, version, ())
+
+
+def _pick(inner, wanted, gate):
+    """The ids of `inner`'s checks that `wanted` names: a full id, or a short one that only one check has."""
+    picked = {}
+    for want in wanted:
+        hits = [c["id"] for c in inner["checks"] if want in (c["id"], c["check"])]
+        if not hits:
+            raise ValueError(f"gate {gate} names {want!r} from {inner['name']}, which has no such check")
+        if len(hits) > 1:
+            raise ValueError(f"gate {gate} names {want!r} from {inner['name']}, which has {len(hits)} such checks "
+                             f"({', '.join(hits)}): use the full id")
+        picked[want] = hits[0]
+    return picked
+
+
+def _resolve(name, version, path):
+    if name in path:
+        raise ValueError(f"gates build on each other in a circle: {' -> '.join((*path, name))}")
     gate = load(name, version)
     checks, used = {}, []
     for base in gate.get("builds_on", []):
-        inner = resolve(base["gate"], base.get("version"), (*_seen, name))
+        inner = _resolve(base["gate"], base.get("version"), (*path, name))
         used.append({"gate": inner["name"], "version": inner["version"]})
         take = base.get("take")
+        taken = set(_pick(inner, take, name).values()) if take is not None else None
+        levels = {cid: base["levels"][want] for want, cid in _pick(inner, base.get("levels", {}), name).items()}
         for check in inner["checks"]:
-            short = check["id"].split(".", 1)[1]
-            if take is not None and short not in take and check["id"] not in take:
-                continue
-            level = base.get("levels", {}).get(short, base.get("levels", {}).get(check["id"], check["level"]))
-            checks[check["id"]] = {**check, "level": level}
-        missing = [t for t in (take or []) if not any(c["id"] in (t, f"{inner['name']}.{t}") for c in inner["checks"])]
-        if missing:
-            raise ValueError(f"gate {name} takes {missing} from {inner['name']}, which has no such check")
+            if taken is None or check["id"] in taken:
+                checks[check["id"]] = {**check, "level": levels.get(check["id"], check["level"])}
     for check in gate.get("checks", []):
         cid = f"{gate['name']}.{check['id']}"
-        checks[cid] = {"id": cid, "kind": check["kind"], "values": check.get("values", {}),
-                       "level": check.get("level", "warn"), "source": f"{gate['name']}@{gate['version']}"}
+        checks[cid] = {"id": cid, "gate": gate["name"], "check": check["id"], "kind": check["kind"],
+                       "values": check.get("values", {}), "level": check.get("level", "warn"),
+                       "source": f"{gate['name']}@{gate['version']}"}
     return {"name": gate["name"], "version": gate["version"], "checks": list(checks.values()), "builds_on": used}
 
 
-# ---- the checks: each takes (values, evidence, workspace) and returns (ok, detail) ----
+# ---- the checks: each takes (values, evidence, workspace) and returns (ok, detail); `values` already holds the
+# kind's defaults (KINDS) under the check's own ----
 
 class Evidence:
-    """A folder holding `evidence.json` and the frames it names (paths relative to the folder)."""
+    """A folder holding `evidence.json` and the frames it names (paths relative to the folder); None is no evidence."""
 
-    def __init__(self, folder):
-        self.folder = Path(folder)
-        path = self.folder / "evidence.json"
-        self.data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    def __init__(self, folder=None):
+        self.folder = Path(folder) if folder else None
+        path = self.folder / "evidence.json" if self.folder else None
+        self.data = json.loads(path.read_text(encoding="utf-8")) if path and path.exists() else {}
 
     def get(self, key, default=None):
         return self.data.get(key, default)
@@ -154,23 +182,22 @@ class Evidence:
         return Image.open(self.folder / rel).convert("RGB")
 
 
-def _page_loads(values, ev, ws):
-    if ev.get("loaded"):
+def _page_loads(values, evidence, workspace):
+    if evidence.get("loaded"):
         return True, "the page loaded"
-    return False, ev.get("load_error") or "the page did not load"
+    return False, evidence.get("load_error") or "the page did not load"
 
 
-def _no_console_errors(values, ev, ws):
-    errors = ev.get("console_errors", [])
+def _no_console_errors(values, evidence, workspace):
+    errors = evidence.get("console_errors", [])
     return (not errors), (f"{len(errors)} console errors: " + "; ".join(errors[:3]) if errors else "no console errors")
 
 
-def _draw_calls(values, ev, ws):
-    calls = ev.get("draw_calls")
+def _draw_calls(values, evidence, workspace):
+    calls = evidence.get("draw_calls")
     if calls is None:
         return False, "no draw-call count recorded"
-    least = values.get("min", 1)
-    return calls >= least, f"{calls} draw calls (needs {least} or more)"
+    return calls >= values["min"], f"{calls} draw calls (needs {values['min']} or more)"
 
 
 # The scene area is the frame without the HUD: top text strip, bottom hotbar band, a box around the crosshair. Same
@@ -194,26 +221,28 @@ def scene_shares(img, top=SCENE["top"], bottom=SCENE["bottom"], cross_half=SCENE
     return sorted((n / total for n in counts.values() if n > 0), reverse=True)
 
 
-def _scene_not_sky(values, ev, ws):
-    img = ev.frame(values.get("frame", "start"))
-    if img is None:
+def _scene(values, evidence):
+    """The scene shares of the check's frame, or None when the evidence has no such frame."""
+    img = evidence.frame(values["frame"])
+    return scene_shares(img) if img is not None else None
+
+
+def _scene_not_sky(values, evidence, workspace):
+    shares = _scene(values, evidence)
+    if shares is None:
         return False, "no frame to look at"
-    shares = scene_shares(img)
     clusters = sum(1 for s in shares if s >= 0.05)
-    empty = values.get("max_share", 0.98)
-    if shares[0] >= empty or clusters < 2:
+    if shares[0] >= values["max_share"] or clusters < 2:
         return False, f"one colour covers {shares[0]:.1%} of the scene: nothing but sky or a flat fill is drawn"
     return True, f"largest colour {shares[0]:.1%}, {clusters} colours above 5 %"
 
 
-def _scene_not_flat(values, ev, ws):
-    img = ev.frame(values.get("frame", "start"))
-    if img is None:
+def _scene_not_flat(values, evidence, workspace):
+    shares = _scene(values, evidence)
+    if shares is None:
         return False, "no frame to look at"
-    share = scene_shares(img)[0]
-    flat = values.get("max_share", 0.70)
-    return share < flat, f"one colour fills {share:.1%} of the view" + (" (camera against a block?)" if share >= flat
-                                                                         else "")
+    flat = shares[0] >= values["max_share"]
+    return not flat, f"one colour fills {shares[0]:.1%} of the view" + (" (camera against a block?)" if flat else "")
 
 
 def frame_change(a, b):
@@ -224,80 +253,75 @@ def frame_change(a, b):
     return diff.histogram()[255] / (a.size[0] * a.size[1])
 
 
-def _frames_differ(values, ev, ws):
-    first, second = values.get("frames", ["start", "after_input"])
-    a, b = ev.frame(first), ev.frame(second)
+def _frames_differ(values, evidence, workspace):
+    first, second = values["frames"]
+    a, b = evidence.frame(first), evidence.frame(second)
     if a is None or b is None:
         return False, f"needs frames {first} and {second}"
     share = frame_change(a, b)
-    least = values.get("min_share", 0.01)
+    least = values["min_share"]
     return share >= least, f"{share:.1%} of the pixels changed between {first} and {second} (needs {least:.0%})"
 
 
-def _process_starts(values, ev, ws):
-    proc = ev.get("process", {})
-    return bool(proc.get("started")), "the process started" if proc.get("started") else "the process did not start"
+def _process_starts(values, evidence, workspace):
+    started = evidence.get("process", {}).get("started")
+    return bool(started), "the process started" if started else "the process did not start"
 
 
-def _no_traceback(values, ev, ws):
-    err = ev.get("process", {}).get("stderr", "")
+def _no_traceback(values, evidence, workspace):
+    err = evidence.get("process", {}).get("stderr", "")
     found = "Traceback (most recent call last)" in err
     return (not found), ("a traceback: " + err.strip().splitlines()[-1][:200]) if found else "no traceback"
 
 
-def _run(command, ws, timeout):
+def _run(command, workspace, timeout):
     try:
-        p = subprocess.run(command, cwd=ws, shell=True, capture_output=True, text=True, timeout=timeout,
+        p = subprocess.run(command, cwd=workspace, shell=True, capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired:
         return None, f"timed out after {timeout} s"
     return p.returncode, (p.stdout + p.stderr).strip()[-400:]
 
 
-def _command_runs(values, ev, ws):
-    if ws is None:
+def _command_runs(values, evidence, workspace):
+    if workspace is None:
         return False, "no workspace to run in"
-    code, out = _run(values["command"], ws, values.get("timeout", 120))
+    code, out = _run(values["command"], workspace, values["timeout"])
     return code == 0, f"exit {code}: {out}" if code is not None else out
 
 
-def _tests_pass(values, ev, ws):
-    if ws is None:
+def _tests_pass(values, evidence, workspace):
+    if workspace is None:
         return False, "no workspace to run in"
-    tests = values.get("tests", [])
-    command = " ".join([values.get("command", "python -m pytest -q"), *tests])
-    code, out = _run(command, ws, values.get("timeout", 300))
-    return code == 0, (f"exit {code}: {out}" if code is not None else out)
+    code, out = _run(" ".join([values["command"], *values["tests"]]), workspace, values["timeout"])
+    return code == 0, f"exit {code}: {out}" if code is not None else out
 
 
-# kind -> (function, the fill-in values it reads, what it checks)
+# kind -> (function, the fill-in values it reads with their defaults)
 KINDS = {
-    "page_loads": (_page_loads, {}, "the page loads"),
-    "no_console_errors": (_no_console_errors, {}, "no console errors or missing files while the page runs"),
-    "draw_calls": (_draw_calls, {"min": 1}, "the page issues WebGL draw calls (B100)"),
-    "scene_not_sky": (_scene_not_sky, {"frame": "start", "max_share": 0.98},
-                      "the frame without the HUD is more than sky or one flat fill (B96)"),
-    "scene_not_flat": (_scene_not_flat, {"frame": "start", "max_share": 0.70},
-                       "no single colour fills most of the view (camera against a block)"),
-    "frames_differ": (_frames_differ, {"frames": ["start", "after_input"], "min_share": 0.01},
-                      "two frames differ: input moved the camera, or the game animates"),
-    "process_starts": (_process_starts, {}, "the program's process starts"),
-    "no_traceback": (_no_traceback, {}, "no Python traceback on stderr"),
-    "command_runs": (_command_runs, {"command": "", "timeout": 120}, "a command exits 0 in the workspace"),
-    "tests_pass": (_tests_pass, {"command": "python -m pytest -q", "tests": [], "timeout": 300},
-                   "the named tests pass"),
+    "page_loads": (_page_loads, {}),
+    "no_console_errors": (_no_console_errors, {}),  # console errors, uncaught exceptions and missing files (404)
+    "draw_calls": (_draw_calls, {"min": 1}),  # B100
+    "scene_not_sky": (_scene_not_sky, {"frame": "start", "max_share": 0.98}),  # B96
+    "scene_not_flat": (_scene_not_flat, {"frame": "start", "max_share": 0.70}),
+    # `keys`: what the web collector presses between the two frames (input moves the camera)
+    "frames_differ": (_frames_differ, {"frames": ["start", "after_input"], "keys": [], "min_share": 0.01}),
+    "process_starts": (_process_starts, {}),
+    "no_traceback": (_no_traceback, {}),
+    "command_runs": (_command_runs, {"command": "", "timeout": 120}),
+    "tests_pass": (_tests_pass, {"command": "python -m pytest -q", "tests": [], "timeout": 300}),
 }
 
 
 def judge(resolved, evidence=None, workspace=None):
     """Run every check of a resolved gate. `evidence`: a folder (see `Evidence`); `workspace`: where commands run.
     Returns {"ok": no fail-level check failed, "checks": [{id, kind, level, ok, detail}]}."""
-    ev = Evidence(evidence) if evidence else Evidence(Path("/nonexistent"))
+    ev = Evidence(evidence)
     results = []
     for check in resolved["checks"]:
-        fn = KINDS[check["kind"]][0]
+        fn, defaults = KINDS[check["kind"]]
         try:
-            ok, detail = fn(check.get("values", {}), ev, workspace)
+            ok, detail = fn({**defaults, **check.get("values", {})}, ev, workspace)
         except Exception as e:  # a broken product must not break the judge
             ok, detail = False, f"the check failed to run: {type(e).__name__}: {e}"
         results.append({"id": check["id"], "kind": check["kind"], "level": check["level"], "ok": ok, "detail": detail})
@@ -309,13 +333,21 @@ WEB_COLLECTOR = Path(__file__).with_name("gate_web.mjs")
 
 def collect_web(resolved, workspace, out, wait_ms=4000, timeout=120):
     """Write web evidence for `workspace` into `out` with gate_web.mjs; the keys come from the gate's frames_differ
-    checks. Returns the evidence folder."""
+    checks. Returns the evidence folder. RuntimeError when the collector wrote no evidence (it crashed or node is
+    missing); a page that fails to load is evidence, not an error."""
     keys = [k for c in resolved["checks"] if c["kind"] == "frames_differ" for k in c.get("values", {}).get("keys", [])]
     cmd = ["node", str(WEB_COLLECTOR), str(workspace), str(out), "--wait", str(wait_ms)]
     if keys:
         cmd += ["--keys", ",".join(keys)]
-    subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    return Path(out)
+    out = Path(out)
+    (out / "evidence.json").unlink(missing_ok=True)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RuntimeError(f"the web collector did not run: {e}") from e
+    if not (out / "evidence.json").exists():
+        raise RuntimeError(f"the web collector exited {p.returncode} without evidence: {(p.stderr or p.stdout)[-400:]}")
+    return out
 
 
 def replay(resolved, trial_folder):

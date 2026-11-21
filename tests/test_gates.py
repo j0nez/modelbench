@@ -212,3 +212,46 @@ frame(); console.error('deliberate');
     assert any("deliberate" in e for e in data["console_errors"])
     v = verdict(gates.judge(gates.resolve("web-game"), ev))
     assert v["input_moves_camera"] and not v["no_console_errors"]
+
+
+def test_a_short_id_two_checks_share_is_refused_until_the_full_id_is_used():
+    """middle builds on web-game and has its own draw_calls: `draw_calls` from middle could mean either."""
+    gates.save({"name": "middle", "builds_on": [{"gate": "web-game"}],
+                "checks": [{"id": "draw_calls", "kind": "draw_calls", "level": "warn", "values": {"min": 100}}]})
+    gates.save({"name": "top", "builds_on": [{"gate": "middle", "levels": {"draw_calls": "warn"}}], "checks": []})
+    with pytest.raises(ValueError, match="use the full id"):
+        gates.resolve("top")
+    gates.save({"name": "top", "builds_on": [{"gate": "middle", "levels": {"web-game.draw_calls": "warn"}}],
+                "checks": []})
+    levels = {c["id"]: c["level"] for c in gates.resolve("top")["checks"]}
+    assert levels["web-game.draw_calls"] == "warn" and levels["middle.draw_calls"] == "warn"
+    assert levels["web-game.page_loads"] == "fail"
+
+
+def test_a_library_update_arrives_as_a_new_version_unless_the_owner_edited_since(tmp_path, monkeypatch):
+    library = tmp_path / "library"
+    (library / "gates").mkdir(parents=True)
+    monkeypatch.setattr(gates, "LIBRARY", library)
+    gate = {"name": "lib", "version": 1, "checks": [{"id": "a", "kind": "page_loads", "level": "fail"}]}
+    path = library / "gates" / "lib.toml"
+    path.write_text(gates.tomli_w.dumps(gate))
+    assert gates.versions("lib") == [] and gates.names() == ["lib"]
+    assert gates.versions("lib") == [1] and gates.load("lib")["library"] == 1
+    path.write_text(gates.tomli_w.dumps({**gate, "version": 2, "checks": [*gate["checks"],
+                                                                           {"id": "b", "kind": "draw_calls"}]}))
+    assert gates.seed_library() == ["lib"] and gates.versions("lib") == [1, 2]
+    assert gates.seed_library() == []  # taken once
+    edited = gates.load("lib")
+    assert gates.save(edited) == 3 and "library" not in gates.load("lib")  # the owner's edit carries no mark
+    path.write_text(gates.tomli_w.dumps({**gate, "version": 3}))
+    assert gates.seed_library() == [] and gates.versions("lib") == [1, 2, 3]  # the owner's edit stays newest
+
+
+def test_a_collector_that_writes_no_evidence_is_an_error(tmp_path, monkeypatch):
+    broken = tmp_path / "broken.mjs"
+    broken.write_text("console.error('boom'); process.exit(3);")
+    monkeypatch.setattr(gates, "WEB_COLLECTOR", broken)
+    if not shutil.which("node"):
+        pytest.skip("needs node")
+    with pytest.raises(RuntimeError, match="exited 3 without evidence: boom"):
+        gates.collect_web(gates.resolve("web-game"), tmp_path, tmp_path / "gate")

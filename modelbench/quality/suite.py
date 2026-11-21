@@ -1,9 +1,8 @@
 """The quality suite: a queued run starts its server like the speed suite (runs.execute_suite: the idle reading, memory
-guard,
-provenance), then runs inspect_ai against the server's OpenAI-compatible base URL (inspect's `--model-base-url`),
-one task per test, one request at a time. inspect's .eval logs stay under `<MODELBENCH_HOME>/inspect/run-<id>/` (inspect
-view opens them); each sample's prediction and score go to the database apart, so `rescore` re-scores a run with
-the current scorer and no model.
+guard, provenance), then runs inspect_ai against the server's OpenAI-compatible base URL (inspect's
+`--model-base-url`), one task per test, one request at a time. inspect's .eval logs stay under
+`<MODELBENCH_HOME>/inspect/run-<id>/` (inspect view opens them); each sample's prediction and score go to the database
+apart, so `rescore` re-scores a run with the current scorer and no model.
 
 The sampler is the suite's own, the same on every server (top_k, min_p, repeat penalty and DRY sent as llama.cpp's own
 fields), or loop rates would rank samplers instead of models; a run queued from a profile may override it (profiles.py)

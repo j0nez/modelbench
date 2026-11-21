@@ -41,7 +41,7 @@ async def test_a_saved_brief_keeps_its_files_and_refuses_an_unknown_gate(store):
                         files={"references": {"spec.md": b"# spec"}, "assets": {"lib.js": b"x"}})
     assert saved == {"name": "tiny", "gate": "program-with-tests", "network": False, "links": ["https://example.org"],
                      "prompt": "Write a calculator.\nWith tests.", "references": ["spec.md"], "assets": ["lib.js"]}
-    assert (briefs.folder("tiny") / "references" / "spec.md").read_bytes() == b"# spec"
+    assert ((briefs.root() / "tiny") / "references" / "spec.md").read_bytes() == b"# spec"
     with pytest.raises(KeyError):
         briefs.save({"name": "other", "gate": "no-such-gate", "prompt": "x"})
     with pytest.raises(ValueError):
@@ -59,7 +59,7 @@ async def test_a_brief_made_in_the_form_round_trips(store):
         user.find("Save brief").click()
         await user.should_see("saved brief snake-tests")
         await user.should_see("snake-tests: gate program-with-tests v1")
-    data = tomllib.loads((briefs.folder("snake-tests") / "brief.toml").read_text(encoding="utf-8"))
+    data = tomllib.loads(((briefs.root() / "snake-tests") / "brief.toml").read_text(encoding="utf-8"))
     assert data == {"name": "snake-tests", "gate": "program-with-tests", "network": False, "links": [],
                     "prompt": "Write snake logic with pytest tests."}
     assert briefs.load("snake-tests")["prompt"] == data["prompt"]

@@ -1,10 +1,9 @@
 """A reference run against 1-3 others, shaped for the Compare page without the UI.
 
 Per prompt size and metric, each run's samples are aligned with the reference run's by (prompt size, repetition); the
-delta is the mean of the paired differences. A paired t interval (95 %) of that mean that holds 0 makes it
-"no difference":
-a gain inside the noise is not a gain. With the suite's few repetitions a t interval is honest where a bootstrap is
-not (three differences of one sign always bootstrap to "better").
+delta is the mean of the paired differences. A paired t interval (95 %) of that mean that holds 0 makes it "no
+difference": a gain inside the noise is not a gain. With the suite's few repetitions a t interval is honest where a
+bootstrap is not (three differences of one sign always bootstrap to "better").
 """
 
 import csv
