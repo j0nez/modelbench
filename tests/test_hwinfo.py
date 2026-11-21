@@ -1,7 +1,7 @@
 import os
 import time
 
-from modelbench import hwinfo
+from modelbench import hwinfo, manifest
 
 HEADER = 'Date,Time,"Physical Memory Load [%]","Virtual Memory Committed [MB]","GPU Memory Allocated [MB]","Fan"\n'
 
@@ -95,3 +95,21 @@ def test_timeline_reads_the_whole_newest_log_thinned_to_its_peaks_and_then_only_
     _, points, _ = hwinfo.timeline(str(tmp_path / "hwinfo*.CSV"), points=100)
     assert len(points) == 11 and points[-1]["ram_pct"] == 41.0
     assert hwinfo.timeline(str(tmp_path / "none*.CSV")) == (None, [], 0)
+
+
+def test_span_names_the_csv_rows_attach_assigns_to_a_run(store, tmp_path):
+    t0 = time.time() // 60 * 60 + 10
+    run_id = store.new_run("suite", started_at=t0)
+    store.finish_run(run_id, "done")
+    store.update_run(run_id, ended_at=t0 + 20)
+    csv = tmp_path / "hwinfo9.CSV"
+    rows = [HEADER, f"{stamp(t0 - 3600)},40.0,9000,1000,Yes\n"]  # data row 1: an hour earlier
+    rows += [f"{stamp(t0 + i + 0.2)},51.0,13100,4100,Yes\n" for i in range(0, 20, 2)]  # data rows 2 to 11
+    rows += [f"{stamp(t0 + 3600)},40.0,9000,1000,Yes\n"]  # data row 12: an hour later
+    csv.write_bytes("".join(rows).encode("latin-1"))
+
+    span = hwinfo.span(store.run(run_id), csv)
+    assert (span["path"], span["first_row"], span["last_row"], span["rows"]) == (str(csv), 2, 11, 10)
+    assert span["rows"] == hwinfo.attach(store, run_id, csv)[1]  # the same rows
+    # the manifest names the log attached to the run (here none matches the pattern), with the same rows
+    assert manifest.build(store, run_id)["hwinfo"] == span

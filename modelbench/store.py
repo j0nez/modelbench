@@ -959,6 +959,9 @@ class Store:
             sql, args = sql + " LIMIT ?", args + [limit]
         return [_row(r) for r in self.db.execute(sql, args)]
 
+    def line_count(self, run_id):
+        return self.db.execute("SELECT COUNT(*) FROM log_lines WHERE run_id = ?", (run_id,)).fetchone()[0]
+
     def last_line(self, run_id, kind):
         """A run's latest log line of `kind` (a server's last request timing, say), or None."""
         return _row(self.db.execute("SELECT * FROM log_lines WHERE run_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1",
@@ -1005,6 +1008,11 @@ class Store:
 
     def telemetry(self, run_id, after=None):
         return self._select("telemetry", run_id, after)
+
+    def first_telemetry(self, run_id):
+        """The run's first telemetry row (the machine before its server), or None."""
+        return _row(self.db.execute("SELECT * FROM telemetry WHERE run_id = ? ORDER BY seq LIMIT 1",
+                                    (run_id,)).fetchone())
 
     def set_hwinfo(self, run_id, source, rows):
         """Replace the run's HWiNFO rows with `rows`, (t, {column: value}) pairs read from `source`."""

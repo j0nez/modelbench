@@ -46,24 +46,45 @@ def _value(text):
         return text
 
 
-def read(path, start, end):
-    """(t, {column: value}) for every row of `path` from `start` to `end` (unix seconds)."""
+def _scan(path, start, end):
+    """(n, t, {column: value}) for every row of `path` from `start` to `end` (unix seconds); n counts the data rows
+    after the header from 1. Rows outside the window are skipped on their date and time alone: a day's log is big."""
     with open(path, encoding="latin-1", newline="") as f:  # read-only, always
-        reader = csv.reader(f)
-        header = next(reader)
         names, seen = [], {}
-        for name in header:  # some sensors share a name: keep each, numbered
+        for name in next(csv.reader([f.readline()]), []):  # some sensors share a name: keep each, numbered
             seen[name] = seen.get(name, 0) + 1
             names.append(name if seen[name] == 1 else f"{name} #{seen[name]}")
-        rows = []
-        for row in reader:
+        for n, line in enumerate(f, 1):
+            head = line.split(",", 2)
             try:
-                t = _when(row[0], row[1])
+                t = _when(head[0], head[1])
             except (ValueError, IndexError):
                 continue  # a repeated header, the footer, or a line HWiNFO is still writing
-            if start <= t <= end:
-                rows.append((t, {n: _value(v) for n, v in zip(names[2:], row[2:], strict=False)}))
-    return rows
+            if t > end:
+                break  # the log is in time order
+            if t >= start:
+                row = next(csv.reader([line.rstrip("\r\n")]), [])
+                yield n, t, {k: _value(v) for k, v in zip(names[2:], row[2:], strict=False)}
+
+
+def read(path, start, end):
+    """(t, {column: value}) for every row of `path` from `start` to `end` (unix seconds)."""
+    return [(t, values) for _, t, values in _scan(path, start, end)]
+
+
+def window(run):
+    """The minutes a run's rows come from: (start, end) unix seconds, whole minutes."""
+    return run["started_at"] // 60 * 60, (run["ended_at"] or time.time()) // 60 * 60 + 60
+
+
+def span(run, path):
+    """Which rows of the CSV `path` `attach` stores for `run`: {path, first_row, last_row (data rows from 1), rows,
+    first_t, last_t}, or None when the log has none of the run's minutes."""
+    rows = [(n, t) for n, t, _ in _scan(path, *window(run))]
+    if not rows:
+        return None
+    return {"path": str(path), "first_row": rows[0][0], "last_row": rows[-1][0], "rows": len(rows),
+            "first_t": rows[0][1], "last_t": rows[-1][1]}
 
 
 # (telemetry field, HWiNFO columns, the first one present wins): the CPU readings only HWiNFO's driver can see
@@ -209,9 +230,7 @@ def attach(store, run_id, path=None):
     path = Path(path) if path else newest(pattern)
     if path is None:
         raise FileNotFoundError(f"no HWiNFO log matches {pattern}")
-    start = run["started_at"] // 60 * 60
-    end = (run["ended_at"] or time.time()) // 60 * 60 + 60
-    rows = read(path, start, end)
+    rows = read(path, *window(run))
     store.set_hwinfo(run_id, path, rows)
     return path, len(rows)
 

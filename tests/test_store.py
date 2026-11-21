@@ -495,3 +495,39 @@ def test_the_suites_table_takes_the_sessions_kind_and_keeps_its_suites(tmp_path)
         assert s.suite("mine")["notes"] == "kept" and s.suite("mine")["config"] == {"tests": ["bfcl.simple"]}
         assert s.add_suite("project", "sessions", {})["kind"] == "sessions"
         assert s.sessions(1) == []
+
+
+def test_backfill_writes_a_manifest_for_each_older_run_and_is_safe_twice(store):
+    from modelbench import manifest
+    store.add_model("9b", "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf", ctx=4096)
+    store.add_server("fake", "llamacpp", "D:/x/llama-server.exe", port=8123)
+    old = store.new_run("check", model_id=1, server_id=1, command=["llama-server", "-c", "4096"], ctx=4096,
+                        started_at=1_700_000_000)
+    store.finish_run(old, "failed", error="the server exited with code 3")
+    store.update_run(old, ended_at=1_700_000_060, ready_s=None,
+                     provenance={"server": {"name": "fake", "kind": "llamacpp", "exe": "D:/x/llama-server.exe",
+                                            "version": "version: 1 (abc)"}})
+    imported = store.new_run("import", started_at=1_700_000_100)
+    store.finish_run(imported, "done")
+    queued = store.new_run("suite", status="queued", suite=None)
+    live = store.new_run("check", model_id=1, server_id=1)
+    store.finish_run(live, "done")
+    manifest.write(store, live)  # a manifest of its own
+
+    assert manifest.backfill(store) == (2, 1)
+    assert not manifest.path(queued).exists()
+    m = json.loads(manifest.path(old).read_text(encoding="utf-8"))
+    assert m["run"] == {"id": old, "kind": "check", "status": "failed", "end_reason": "failed",
+                        "error": "the server exited with code 3", "exit_code": None, "backfilled": True}
+    assert (m["model"]["name"], m["server"]["name"], m["server"]["version"]) == ("9b", "fake", "version: 1 (abc)")
+    assert (m["times"]["started"]["utc"], m["times"]["ended"]["utc"]) == ("2023-11-14T22:13:20Z",
+                                                                          "2023-11-14T22:14:20Z")
+    assert m["machine"] is None and "before ticket 11" in m["unknown"]["machine"]
+    assert m["unknown"]["model.sha256"] and "hwinfo" in m["unknown"] and m["command"] == ["llama-server", "-c", "4096"]
+    assert json.loads(manifest.path(imported).read_text(encoding="utf-8"))["unknown"]["command"]
+    assert not json.loads(manifest.path(live).read_text(encoding="utf-8"))["run"]["backfilled"]
+
+    before = {p.name: p.read_bytes() for r in (old, imported, live) for p in [manifest.path(r)]}
+    assert manifest.backfill(store) == (0, 3)
+    assert before == {p.name: p.read_bytes() for r in (old, imported, live) for p in [manifest.path(r)]}
+    assert config.run_dir(old) == manifest.path(old).parent

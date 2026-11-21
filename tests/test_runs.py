@@ -7,7 +7,7 @@ import pytest
 from conftest import FAKE, FIXTURES, FakeProbe
 from test_gguf import write_gguf
 
-from modelbench import procs, runs
+from modelbench import config, procs, runs
 
 # bmoe-cli's stand-in: prints hand run A's console tail, whatever its arguments
 FAKE_CLI = f"""
@@ -179,3 +179,72 @@ def test_a_system_prompt_is_refused_where_it_cannot_apply(templated, no_other_se
         runs.Session(store.path, "fake-rec", "tiny", flags=["--chat-template-file", "x.jinja"],
                      system_prompt="You are Ada.")
     assert store.runs() == []
+
+
+def manifest_of(run_id):
+    return json.loads((config.run_dir(run_id) / "run.json").read_text(encoding="utf-8"))
+
+
+def test_a_check_leaves_a_manifest_naming_what_served_it(fake_servers, no_other_servers):
+    store, _ = fake_servers
+    run_id = runs.check(store, "fake-llama", "9b", timeout=20)
+    m = manifest_of(run_id)
+    assert m["run"] == {"id": run_id, "kind": "check", "status": "done", "end_reason": "done", "error": None,
+                        "exit_code": store.run(run_id)["exit_code"], "backfilled": False}
+    assert (m["model"]["name"], m["model"]["id"], m["model"]["path"]) == ("9b", 1,
+                                                                        "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf")
+    assert (m["server"]["name"], m["server"]["kind"], m["server"]["exe"]) == ("fake-llama", "llamacpp", str(FAKE))
+    assert m["server"]["version"] == "version: 12248 (3837bf0bc)"
+    assert m["command"] == store.run(run_id)["command"] and m["command"][m["command"].index("-c") + 1] == "24576"
+    assert m["machine"]["label"] == "16 GB 2x8 @2133"
+    assert (m["experiment"], m["arm"], m["baseline_version"]) == (None, None, None)
+    t = m["times"]
+    assert t["started"]["utc"].endswith("Z") and t["ready"] and t["ended"]["local"][:4] == t["ended"]["utc"][:4]
+    logs = m["logs"]
+    assert logs["server_log"]["lines"] == len(store.lines(run_id)) > 0 and logs["server_log"]["in"] == "database"
+    assert (logs["inspect"], logs["request_proxy"]) == ([], None)
+    assert m["unknown"]["request_proxy"].startswith("ticket 04")
+
+
+def test_a_manifest_is_written_at_the_start_and_completed_at_the_end(fake_servers, no_other_servers):
+    store, _ = fake_servers
+    session = runs.Session(store.path, "fake-llama", "9b", probe=FakeProbe())
+    session.start(timeout=20)
+    m = manifest_of(session.run_id)
+    assert (m["run"]["status"], m["run"]["end_reason"], m["times"]["ended"]) == ("running", None, None)
+    assert m["command"][0] and m["times"]["started"] and m["unknown"].keys() == {"request_proxy"}
+    session.stop()
+    m = manifest_of(session.run_id)
+    assert (m["run"]["status"], m["run"]["end_reason"]) == ("done", "done") and m["times"]["ended"]
+    assert m["idle_reading"]["ram_pct"] == 50.0 and m["at_start"]["gpu_total_mib"] == 8192.0
+    assert m["machine"]["label"] == "16 GB 2x8 @2133"
+
+
+def test_a_failed_run_and_a_memory_abort_end_their_manifests(fake_servers, no_other_servers):
+    store, _ = fake_servers
+    failed = runs.check(store, "fake-dying", "9b", timeout=20)
+    m = manifest_of(failed)
+    assert (m["run"]["status"], m["run"]["end_reason"]) == ("failed", "failed")
+    assert "exited with code 3" in m["run"]["error"]
+    assert m["times"]["ready"] is None and "never became ready" in m["unknown"]["times.ready"]
+    session = runs.Session(store.path, "fake-llama", "9b", probe=FakeProbe(ram=lambda n, pid: 90.0 if pid else 50.0))
+    with pytest.raises(runs.MemoryGuard):
+        session.start(timeout=20)
+    m = manifest_of(session.run_id)
+    assert m["run"]["status"] == "aborted-memory" and "RAM at 90.0 %" in m["run"]["error"]
+
+
+def test_a_refused_start_leaves_no_manifest(fake_servers, monkeypatch):
+    store, _ = fake_servers
+    monkeypatch.setattr(procs, "running_model_servers", lambda: [("llama-server.exe", 4242)])
+    session = runs.Session(store.path, "fake-llama", "9b", probe=FakeProbe())
+    with pytest.raises(procs.Busy):
+        session.start(timeout=20)
+    assert not (config.home() / "runs").exists() or not list((config.home() / "runs").iterdir())
+
+
+def test_an_imported_log_says_what_it_could_not_know(store):
+    run_id = runs.import_log(store, FIXTURES / "bmoe-cli-run-a.log", "bmoe")
+    m = manifest_of(run_id)
+    assert m["run"]["kind"] == "import" and m["command"] is None and m["model"]["name"] is None
+    assert m["unknown"]["command"] and m["unknown"]["machine"] and "hwinfo" in m["unknown"]

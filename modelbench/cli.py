@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import app, config, gguf, hwinfo, machine, profiles, runs, views, worker
+from . import app, config, gguf, hwinfo, machine, manifest, profiles, runs, views, worker
 from .procs import Busy
 from .quality import sessions
 from .quality import suite as quality
@@ -56,6 +56,41 @@ def _show_run(store, run_id, as_json=False):
         _show_result(store, run)
     if run["kind"] == "bench":
         _show_bench(store.bench_rows(run_id=run_id))
+
+
+def _show_manifest(store, run_id, as_json=False):
+    """The run manifest (`run.json`; built from the database for a run that has none): names beside ids."""
+    if store.run(run_id) is None:
+        raise runs.RunError(f"no run {run_id}")
+    m = manifest.load(store, run_id)
+    if as_json:
+        print(json.dumps(m, indent=2, ensure_ascii=False))
+        return
+    r, model, server, t, logs = m["run"], m["model"], m["server"], m["times"], m["logs"]
+    print(f"run {r['id']} ({r['kind']}): {r['status']}" + (f", {r['end_reason']}" if r["end_reason"] not in
+                                                           (None, r["status"]) else "") +
+          (f": {r['error']}" if r["error"] else "") + ("  [backfilled from the database]" if r["backfilled"] else ""))
+    print(f"  model    {model['name'] or '-'} (id {model['id']}), {model['path'] or '-'}, "
+          f"quant {model['quant'] or '-'}, sha256 {model['sha256'] or '-'}")
+    print(f"  server   {server['name'] or '-'} (id {server['id']}), {server['kind']}, {server['exe']}, "
+          f"{server['version'] or 'version unknown'}")
+    print(f"  command  {' '.join(str(a) for a in m['command']) if m['command'] else '-'}")
+    for what in ("profile", "suite"):
+        if m[what]:
+            print(f"  {what:<8} {m[what]['name']} (version {m[what]['version'] or 'none'})")
+    print(f"  machine  {m['machine']['label'] if m['machine'] else '-'}")
+    for what in ("started", "ready", "ended"):
+        print(f"  {what:<8} " + (f"{t[what]['local']} (UTC {t[what]['utc']})" if t[what] else "-"))
+    h = m["hwinfo"]
+    print("  hwinfo   " + (f"{h['path']}, rows {h['first_row']} to {h['last_row']} ({h['rows']})" if h else "-"))
+    print("  at start " + (", ".join(f"{k} {v}" for k, v in m["at_start"].items()) if m["at_start"] else "-"))
+    print("  idle     " + (", ".join(f"{k} {v:g}" for k, v in m["idle_reading"].items()) if m["idle_reading"] else "-"))
+    print(f"  log      {logs['server_log']['lines']} lines in the database: {logs['server_log']['show']}")
+    for path in logs["inspect"]:
+        print(f"  inspect  {path}")
+    print(f"  proxy    {logs['request_proxy'] or '-'}")
+    for field, why in m["unknown"].items():
+        print(f"  unknown  {field}: {why}")
 
 
 def _show_bench(rows):
@@ -274,7 +309,21 @@ def cmd_runs(store, args):
 
 
 def cmd_show(store, args):
-    _show_run(store, args.run, as_json=args.json)
+    """`show <id>`: the run's log and summary; `show run <id>`: its manifest."""
+    words = args.run
+    try:
+        if len(words) == 2 and words[0] == "run":
+            return _show_manifest(store, int(words[1]), as_json=args.json)
+        if len(words) == 1:
+            return _show_run(store, int(words[0]), as_json=args.json)
+    except ValueError:
+        pass
+    raise runs.RunError("usage: modelbench show <run id>, or modelbench show run <run id> for its manifest")
+
+
+def cmd_manifest(store, args):
+    written, kept = manifest.backfill(store)
+    print(f"wrote {written} manifest{'s' * (written != 1)}, kept {kept} (a run that has one keeps it)")
 
 
 def cmd_log(store, args):
@@ -428,6 +477,7 @@ def cmd_reconstruct(store, args):
 
 def cmd_hwinfo(store, args):
     path, count = hwinfo.attach(store, args.run, args.file)
+    manifest.record(store, args.run)
     print(f"{count} rows of {path} attached to run {args.run}")
     for field, c in hwinfo.compare(store, args.run).items():
         print(f"  {field:<22} app {c['app']:>9}  HWiNFO {c['hwinfo']:>9}  |diff| mean {c['mean_abs_diff']:>7} "
@@ -520,9 +570,13 @@ def parser():
     c.add_argument("--model")
     c = command("runs", cmd_runs, "list the latest runs")
     c.add_argument("--limit", type=int, default=30)
-    c = command("show", cmd_show, "one run: status, load time, backend and its evidence, flags, parsed summary")
-    c.add_argument("run", type=int)
-    c.add_argument("--json", action="store_true")
+    c = command("show", cmd_show, "one run: status, load time, backend and its evidence, flags, parsed summary; "
+                                  "`show run <id>`: its manifest (what served it, where its logs are)")
+    c.add_argument("run", nargs="+", metavar="run id", help="`<id>`, or `run <id>` for the manifest")
+    c.add_argument("--json", action="store_true", help="the database row, or with `run` the manifest file")
+    c = command("manifest", cmd_manifest, "write run.json for every finished run that has none, from the database "
+                                          "(safe to run twice)")
+    c.add_argument("--backfill", action="store_true", required=True)
     c = command("log", cmd_log, "a run's log lines (seconds since start, stream, raw text)")
     c.add_argument("run", type=int)
     c.add_argument("--grep")

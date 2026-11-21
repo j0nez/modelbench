@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from . import chat_template, config, hwinfo, machine, procs, telemetry
+from . import chat_template, config, hwinfo, machine, manifest, procs, telemetry
 from .adapters import (
     NO_WINDOW,
     BmoeServer,
@@ -185,6 +185,7 @@ class Session:
                 self.launch.flags = [*self.launch.flags, "--jinja", "--chat-template-file", str(self.template_file)]
             self.adapter = make_adapter(self.server, self.model, self.argv, self.launch, self.capture)
             store.update_run(self.run_id, command=self.adapter.command())
+            manifest.record(store, self.run_id)
             timeout = timeout or store.setting("ready_timeout_s", 600)
             if self.watch:
                 self._own_probe = self.probe is None
@@ -211,8 +212,7 @@ class Session:
             self.capture.close()
             with Store(self.db_path) as store:
                 store.delete_run(self.run_id)
-            if self.template_file:
-                shutil.rmtree(self.template_file.parent, ignore_errors=True)
+            shutil.rmtree(config.run_dir(self.run_id), ignore_errors=True)  # its manifest, its template
             self.adapter = self.run_id = self.template_file = None
             raise
         except KeyboardInterrupt:
@@ -263,6 +263,7 @@ class Session:
                 prov["system_prompt"] = {"text": self.system_prompt, "template_file": str(self.template_file)}
             store.finish_run(self.run_id, status, exit_code=code, error=error, provenance=prov)
             finalize(store, self.run_id)
+            manifest.record(store, self.run_id)
 
 
 def check(store, server_name, model_name, ctx=None, port=None, flags=(), prompt=CHECK_PROMPT, timeout=None):
@@ -295,6 +296,7 @@ def cli_run(store, server_name, model_name, prompt, n_predict=256, ctx=None, fla
     command = bmoe_cli_command(argv, launch, prompt, n_predict)
     run_id = store.new_run("cli", family="bmoe", model_id=model["id"], server_id=server["id"], ctx=launch.ctx,
                            command=command)
+    manifest.record(store, run_id)
     capture = LogCapture(store.path, run_id, "bmoe")
     status, code, error = "failed", None, None
     try:
@@ -304,6 +306,7 @@ def cli_run(store, server_name, model_name, prompt, n_predict=256, ctx=None, fla
     except Busy:
         capture.close()
         store.delete_run(run_id)
+        shutil.rmtree(config.run_dir(run_id), ignore_errors=True)
         raise
     except KeyboardInterrupt:
         status, error = "interrupted", "stopped by the owner"
@@ -314,6 +317,7 @@ def cli_run(store, server_name, model_name, prompt, n_predict=256, ctx=None, fla
             store.finish_run(run_id, status, exit_code=code, error=error,
                              provenance=provenance(store, server, model, argv, launch))
             finalize(store, run_id)
+            manifest.record(store, run_id)
     return run_id
 
 
@@ -345,6 +349,7 @@ def bench(store, server_name, model_name, flags=(), probe=None):
     command = llama_bench_command(argv, model["path"], [*server["flags"], *flags])
     procs.refuse_if_busy()  # before an idle reading that would be wasted
     run_id = store.new_run("bench", family="llamacpp", model_id=model["id"], server_id=server["id"], command=command)
+    manifest.record(store, run_id)
     capture = LogCapture(store.path, run_id, "llamacpp")
     own_probe = probe is None
     probe = probe or telemetry.Probe(hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))
@@ -375,6 +380,7 @@ def bench(store, server_name, model_name, flags=(), probe=None):
         sampler.stop()
         capture.close()
         store.delete_run(run_id)
+        shutil.rmtree(config.run_dir(run_id), ignore_errors=True)
         raise
     except KeyboardInterrupt:
         status, error = "interrupted", "stopped by the owner"
@@ -395,6 +401,7 @@ def bench(store, server_name, model_name, flags=(), probe=None):
             finalize(store, run_id)
             store.update_run(run_id, result={"rows": len(rows), "memory": telemetry.peaks(
                 store.telemetry(run_id), store.run(run_id)["idle_reading"])})
+            manifest.record(store, run_id)
     return run_id
 
 
@@ -411,7 +418,9 @@ def import_log(store, path, family, model_name=None, source="import"):
         capture.add(source, "stdout", line)
     capture.close()
     store.finish_run(run_id, "done", flags=["imported"], provenance={"file": str(Path(path).resolve())})
-    return finalize(store, run_id)["id"]
+    finalize(store, run_id)
+    manifest.record(store, run_id)
+    return run_id
 
 
 def reparse(store, run_id, family=None):
@@ -426,7 +435,9 @@ def reparse(store, run_id, family=None):
         parsed.append((line["seq"], kind, fields))
     store.set_parsed(run_id, parsed)
     store.update_run(run_id, family=family)
-    return finalize(store, run_id)
+    run = finalize(store, run_id)
+    manifest.record(store, run_id)
+    return run
 
 
 @dataclass
@@ -459,6 +470,7 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
     capture = LogCapture(store.path, run_id, run["family"])
     adapter = make_adapter(server, model, argv, launch, capture)
     store.update_run(run_id, status="running", started_at=time.time(), command=adapter.command())
+    manifest.record(store, run_id)
     own_probe = probe is None
     probe = probe or telemetry.Probe(hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))
     sampler = telemetry.Sampler(store.path, run_id, probe.read, pid=lambda: adapter.pid,
@@ -503,6 +515,7 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
         result, more = conclude(store, run_id, finished)
         flags |= set(more)
         store.update_run(run_id, result=result, flags=[*finished["flags"], *sorted(flags - set(finished["flags"]))])
+        manifest.record(store, run_id)
     if interrupted:
         raise KeyboardInterrupt
     return status

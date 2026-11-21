@@ -59,7 +59,7 @@ import shutil
 import time
 from collections import Counter
 
-from .. import chat, request, runs, telemetry
+from .. import chat, manifest, request, runs, telemetry
 from .. import config as app_config
 from ..runs import RunError, Stopped
 from ..speed import CTX_MARGIN
@@ -696,4 +696,5 @@ def rescore(store, run_id):
     result = {**result, "test_totals": totals,
               **summarize(proj.ticket_ids(), store.sessions(run_id), result.get("end"), totals, cfg)}
     store.update_run(run_id, result=result)
+    manifest.record(store, run_id)
     return result

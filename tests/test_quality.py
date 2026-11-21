@@ -1,6 +1,7 @@
 """Seam 4: a queued quality run against the fake server, end to end, and rescore without a server."""
 
 import json
+from pathlib import Path
 
 import pytest
 from conftest import FAKE, FakeProbe
@@ -213,3 +214,36 @@ def test_a_cut_reply_fails_the_strict_instruction_score_too():
             for i, p in enumerate([{"answer": "", "reasoning": "hmm", "finish_reason": "max_tokens"},
                                    {"answer": "Cats purr.", "finish_reason": "stop"}])]
     assert suite.summarize(rows)["tests"][0]["strict"] == 0.5
+
+
+def manifest_of(run_id):
+    return json.loads((config.run_dir(run_id) / "run.json").read_text(encoding="utf-8"))
+
+
+def test_a_quality_run_leaves_a_manifest_that_finds_its_inspect_logs(quality_run):
+    store, run_id = quality_run
+    m = manifest_of(run_id)
+    assert (m["run"]["status"], m["suite"]["name"], m["suite"]["kind"]) == ("done", "quality", "quality")
+    assert (m["model"]["name"], m["server"]["name"]) == ("9b", "fake")
+    assert len(m["logs"]["inspect"]) == 3 and all(Path(p).is_file() for p in m["logs"]["inspect"])
+    assert all(f"run-{run_id}" in p for p in m["logs"]["inspect"])
+    assert m["result"]["tests"][0]["test"] == "bfcl.simple" and m["machine"]["label"] == "16 GB 2x8 @2133"
+
+
+def test_rescoring_rewrites_the_manifest_result(quality_run, monkeypatch):
+    store, run_id = quality_run
+    monkeypatch.setitem(scoring.CHECKS, "no_call", lambda target, output: (0.0, False, "a stricter rule"))
+    result = suite.rescore(store, run_id)
+    assert manifest_of(run_id)["result"] == json.loads(json.dumps(result))
+
+
+def test_a_failed_quality_run_ends_its_manifest(store, free_port, no_other_servers):
+    store.add_model("9b", "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf", ctx=4096)
+    store.add_suite("quality", "quality", {"tests": TESTS, "limit": 2, "max_steps": 3,
+                                           "sampler": {"temperature": 0.0, "seed": 7, "repeat_penalty": 1.0}})
+    store.add_server("dying", "llamacpp", FAKE, port=free_port, flags=["--mode", "llamacpp", "--die-while-loading"])
+    run_id = worker.enqueue(store, "quality", "dying", "9b")
+    worker.drain(store, probe=FakeProbe())
+    m = manifest_of(run_id)
+    assert (m["run"]["status"], m["run"]["end_reason"]) == ("failed", "failed") and m["run"]["error"]
+    assert m["logs"]["inspect"] == [] and m["times"]["ended"]

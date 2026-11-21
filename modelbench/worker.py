@@ -12,7 +12,7 @@ import time
 
 import psutil
 
-from . import gguf, runs, speed
+from . import gguf, manifest, runs, speed
 from .quality import sessions
 from .quality import suite as quality
 from .runs import RunError
@@ -66,7 +66,10 @@ def _release(store):
 
 def recover(store):
     """Runs left `running` by a worker that is gone are `interrupted`; their ids. Nothing while a worker lives."""
-    return [] if worker(store) else store.mark_interrupted()
+    ids = [] if worker(store) else store.mark_interrupted()
+    for run_id in ids:
+        manifest.record(store, run_id)
+    return ids
 
 
 def tokens_text(n):
@@ -191,7 +194,8 @@ def drain(store, probe=None, stop=lambda: False):
         return None, holder
     ran = []
     try:
-        store.mark_interrupted("suite")  # the previous worker died with this run in its hands
+        for run_id in store.mark_interrupted("suite"):  # the previous worker died with this run in its hands
+            manifest.record(store, run_id)
         while not stop() and (run_id := store.next_queued()) is not None:
             run = store.run(run_id)
             EXECUTORS[store.suite(run["suite"])["kind"]](store, run_id, probe=probe)
@@ -212,4 +216,6 @@ def cancel(store, run_id):
                                (time.time(), "cancelled before it started", run_id)).rowcount == 0
     if started:  # its worker reads the flag every tick
         store.update_run(run_id, cancel_requested=1)
+    else:
+        manifest.record(store, run_id)
     return store.run(run_id)

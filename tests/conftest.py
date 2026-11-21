@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from modelbench import machine, procs
+from modelbench import hwinfo, machine, procs
 from modelbench.store import Store
 
 TESTS = Path(__file__).parent
@@ -20,6 +20,19 @@ FAKE_MACHINE = {"ram_mib": 16384, "modules": [], "mts": 2133, "cpu": "fake", "co
 def fake_machine(monkeypatch):
     """No WMI query in tests: every run records this machine."""
     monkeypatch.setattr(machine, "_facts", FAKE_MACHINE)
+
+
+@pytest.fixture(autouse=True)
+def own_home(monkeypatch, tmp_path_factory):
+    """No test writes under the owner's data/ (run folders, manifests): its MODELBENCH_HOME is a temp folder unless
+    the test sets another."""
+    monkeypatch.setenv("MODELBENCH_HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture(autouse=True)
+def no_hwinfo_log(monkeypatch, tmp_path_factory):
+    """No HWiNFO log in tests unless one writes its own: the owner's `D:/temp` CSVs are not ours to read."""
+    monkeypatch.setattr(hwinfo, "PATTERN", str(tmp_path_factory.mktemp("nohwinfo") / "hwinfo*.CSV"))
 
 
 @pytest.fixture

@@ -31,7 +31,7 @@ from collections import Counter
 from pathlib import Path
 
 from .. import config as app_config
-from .. import request, runs, telemetry
+from .. import manifest, request, runs, telemetry
 from ..runs import RunError, Stopped
 from ..speed import CTX_MARGIN, TokenCounter
 from ..store import Store
@@ -331,4 +331,5 @@ def rescore(store, run_id):
     store.set_scores(run_id, [(p["seq"], scoring.score(p["target"], p["prediction"])) for p in predictions])
     result = {**(run["result"] or {}), **summarize(store.predictions(run_id))}
     store.update_run(run_id, result=result)
+    manifest.record(store, run_id)
     return result

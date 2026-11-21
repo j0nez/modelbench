@@ -179,3 +179,27 @@ def test_a_sessions_run_is_shown_and_rescored_as_one(home, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "sessions       A project over sessions (built-in): Can the model finish" in out
     assert "\n               context: needs 32,768 tokens: a session's conversation" in out
+
+
+def test_show_run_prints_the_manifest_with_names_and_manifest_backfills(home, capsys, free_port, no_other_servers):
+    main(["init"])
+    main(["add-model", "9b", "D:/x/Q-9B-Q4_K_M.gguf", "--ctx", "4096"])
+    from modelbench.store import Store
+    with Store(home / "modelbench.db") as store:
+        store.add_server("fake", "llamacpp", FAKE, port=free_port)
+    main(["check", "fake", "9b", "--timeout", "20", "--", "--log", str(FIXTURES / "llama-server-9b-cuda.log")])
+    capsys.readouterr()
+    main(["show", "run", "1"])
+    out = capsys.readouterr().out
+    assert "run 1 (check): done" in out and "model    9b (id 1)" in out and "server   fake (id 6), llamacpp" in out
+    assert "machine  16 GB 2x8 @2133" in out and "command  " in out and "log      " in out
+    assert "unknown  request_proxy: ticket 04" in out
+    main(["show", "run", "1", "--json"])
+    shown = json.loads(capsys.readouterr().out)
+    assert shown == json.loads((home / "runs" / "1" / "run.json").read_text(encoding="utf-8"))
+    (home / "runs" / "1" / "run.json").unlink()
+    main(["manifest", "--backfill"])
+    assert "wrote 1 manifest, kept 0" in capsys.readouterr().out
+    main(["manifest", "--backfill"])
+    assert "wrote 0 manifests, kept 1" in capsys.readouterr().out
+    assert json.loads((home / "runs" / "1" / "run.json").read_text(encoding="utf-8"))["run"]["backfilled"] is True

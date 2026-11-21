@@ -1,3 +1,4 @@
+import json
 import os
 import threading
 import time
@@ -7,6 +8,7 @@ import pytest
 from conftest import FAKE, FakeProbe
 
 from modelbench import chat, speed, telemetry, worker
+from modelbench import config as app_config
 from modelbench.adapters import Launch, LlamaServer, argv_of
 from modelbench.capture import LogCapture
 from modelbench.store import Store
@@ -223,3 +225,58 @@ def test_suite_config_check():
                          ({"repetitions": True}, "repetitions")]:
         with pytest.raises(ValueError, match=message):
             speed.check_config({**good, **bad})
+
+
+def manifest_of(run_id):
+    return json.loads((app_config.run_dir(run_id) / "run.json").read_text(encoding="utf-8"))
+
+
+def test_a_speed_run_leaves_a_complete_manifest(setup):
+    store, server = setup
+    server("fake")
+    run_id = worker.enqueue(store, "speed", "fake", "9b")
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    m = manifest_of(run_id)
+    assert (m["run"]["status"], m["suite"]["name"], m["suite"]["kind"]) == ("done", "speed", "speed")
+    assert (m["model"]["name"], m["server"]["name"], m["server"]["kind"]) == ("9b", "fake", "llamacpp")
+    assert m["command"] == run["command"] and m["machine"]["label"] == "16 GB 2x8 @2133"
+    assert m["idle_reading"]["gpu_used_mib"] == 1500 and m["at_start"]["gpu_used_mib"] == 1500.0
+    assert m["result"]["rungs"][0]["rung"] == 20 and m["times"]["ready"] and m["times"]["ended"]
+    assert m["logs"]["server_log"]["lines"] == store.line_count(run_id) > 0
+    assert (m["hwinfo"], "hwinfo" in m["unknown"]) == (None, True)  # no HWiNFO log in tests
+
+
+def test_a_cancelled_and_an_aborted_speed_run_end_their_manifests(setup):
+    store, server = setup
+    server("fake-slow", "--itl-ms", "50")
+    queued = worker.enqueue(store, "speed", "fake-slow", "9b")
+    worker.cancel(store, queued)  # before it started
+    m = manifest_of(queued)
+    assert (m["run"]["status"], m["run"]["error"]) == ("cancelled", "cancelled before it started")
+    aborted = worker.enqueue(store, "speed", "fake-slow", "9b", output_tokens=400)
+    worker.drain(store, probe=FakeProbe(ram=lambda n, pid: 95.0 if pid and n > 10 else 50.0))
+    m = manifest_of(aborted)
+    assert m["run"]["status"] == "aborted-memory" and "RAM at 95.0 %" in m["run"]["error"]
+    assert m["times"]["ended"] and m["result"] is not None
+
+
+def test_a_running_speed_run_cancelled_ends_its_manifest(setup):
+    store, server = setup
+    server("fake-slow", "--itl-ms", "50")
+    run_id = worker.enqueue(store, "speed", "fake-slow", "9b", output_tokens=400)
+
+    def drain():
+        with Store(store.path) as own:
+            worker.drain(own, probe=FakeProbe())
+
+    drained = threading.Thread(target=drain)
+    drained.start()
+    deadline = time.monotonic() + 20
+    while not store.samples(run_id) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert manifest_of(run_id)["run"]["status"] == "running"  # written at the start
+    worker.cancel(store, run_id)
+    drained.join(20)
+    m = manifest_of(run_id)
+    assert m["run"]["status"] == "cancelled" and m["times"]["ended"]
