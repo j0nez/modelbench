@@ -13,6 +13,7 @@ SETTINGS = {
     "ui_port": "this app's port (not 8080/8081, 8765 or 9931); takes effect at the next start",
     "inspect_view_port": "inspect view's port, where a quality run's page opens its logs",
     "brain_models_json": "the brain's model profiles, for Import",
+    "research_dir": "the research program's vault (plan/backlog.md and its notes), read by the Research page",
     "hwinfo_pattern": "HWiNFO's CSV logs, newest first (read-only)",
 }
 

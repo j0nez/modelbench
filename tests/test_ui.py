@@ -857,3 +857,31 @@ async def test_a_cut_off_sessions_run_offers_to_continue_and_the_new_run_links_b
         await user.should_see(f"continues run {cut} after its last stored session", retries=50)  # the new run's page
         new = store.runs(limit=1)[0]
         assert new["status"] == "queued" and new["config"]["continue_from"] == cut and new["id"] != cut
+
+
+async def test_the_research_page_lists_the_backlog_and_opens_notes_as_data(store):
+    from pathlib import Path
+    vault = Path(__file__).parent / "fixtures" / "research"
+    store.set_setting("research_dir", str(vault / "nowhere"))
+    store.db.commit()
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/research")
+        await user.should_see("no plan/backlog.md")
+        store.set_setting("research_dir", str(vault))
+        store.db.commit()
+        await user.open("/research")
+        await user.should_see("waits on you")
+        table = user.find(nicegui_ui.table).elements.pop()
+        assert [r["id"] for r in table.rows] == [f"B{n}" for n in range(91, 98)]  # done rows are hidden by default
+        assert table.rows[0]["experiment"] == "Compare `a | b` against `c`"
+        user.find(marker="research-search").type("approval")
+        assert [r["id"] for r in table.rows] == ["B97"]
+        await user.open("/research?note=F901-fixture-claim")
+        await user.should_see("A made-up claim about the fixture")
+        await user.should_see("M+V")
+        body = user.find(nicegui_ui.html).elements.pop().content
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body and "<script>" not in body  # shown, never run
+        assert '<a href="/research?note=scaffold">scaffold</a>' in body  # a wikilink opens its note
+        await user.open("/research?note=scaffold")
+        await user.should_see("The scaffold lever")
+        await user.should_not_see("A made-up claim")

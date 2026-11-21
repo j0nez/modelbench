@@ -21,6 +21,7 @@ from .models import models_page, servers_page
 from .overview import overview_page
 from .profiles import profile_page, profiles_page
 from .queue import queue_page, sweep_page
+from .research import research_page
 from .results import results_page, run_page
 from .settings import settings_page
 from .shared import SESSIONS, _server_state, models_layout, start_dialog, start_server, stop_server
@@ -32,7 +33,7 @@ ROUTES = {"/": home_page, "/chat": chat_page, "/chat/{chat_id}": chat_page, "/re
           "/compare": compare_page, "/compare/{ids}": compare_page, "/queue": queue_page, "/system": system_page,
           "/models": models_page, "/servers": servers_page, "/profiles": profiles_page,
           "/profiles/{name}": profile_page, "/sweep/{sweep_id}": sweep_page, "/suites": suites_page,
-          "/settings": settings_page, "/brain": brain_page, "/briefs": briefs_page}
+          "/settings": settings_page, "/brain": brain_page, "/briefs": briefs_page, "/research": research_page}
 
 # (group, label, path, icon). The Agents group (agent runs, tuning: the agentic tickets) joins once its pages exist;
 # until then no agent suite can exist, so the group stays out.
@@ -44,6 +45,7 @@ def nav_items(layout="one"):
     """The sidebar's pages; `layout` (the models_layout setting) puts models and servers on one page or two."""
     return [("", "Home", "/", "home"), ("", "Chat", "/chat", "chat"), *MODELS_NAV[layout],
             ("Run", "Profiles", "/profiles", "tune"), ("Run", "Queue", "/queue", "playlist_play"),
+            ("Run", "Research", "/research", "menu_book"),
             ("Analyze", "Results", "/results", "table_rows"), ("Analyze", "Overview", "/overview", "insights"),
             ("Analyze", "Compare", "/compare", "compare_arrows"),
             ("Setup", "Suites", "/suites", "science"), ("Setup", "Briefs", "/briefs", "lightbulb"),

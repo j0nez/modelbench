@@ -59,6 +59,8 @@ ready_timeout_s = 600
 # the brain's model profiles (`import-models`, the Models page), and the HWiNFO logs `hwinfo` reads (read-only)
 brain_models_json = "D:/brain/scripts/models.json"
 hwinfo_pattern = "D:/temp/hwinfo*.CSV"
+# the research program's vault, which the Research page reads
+research_dir = "D:/research/local-frontier"
 # the sampler of a run whose suite pins none and that has no profile (a profile's sampler is set over it): greedy,
 # the values the research pinned on every suite (F011: temperature-0 reruns are stable). The Settings page edits it.
 default_sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
