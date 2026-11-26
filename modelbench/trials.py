@@ -116,10 +116,10 @@ def _loaded(load, what, name):
         raise RunError(f"{what} {name!r}: {exc}") from None
 
 
-def enqueue(store, brief, profile, workflow="one-session", models=None, changes=None, tools=None, notes="",
+def enqueue(store, brief, profile, workflow="one-session", models=None, changes=None, ticked=None, notes="",
             tags=()):
     """Queue a trial: its run id. `models` gives a step's model ({step: model name}; the profile's for a step left
-    out), `changes` the arm's changes (CHANGES), `tools` the ticked tools (None: `default_tools`). Everything is
+    out), `changes` the arm's changes (CHANGES), `ticked` the ticked tools (None: `default_tools`). Everything is
     checked here, so a refused trial queues nothing. The launcher page and `modelbench trial` both call this."""
     b = _loaded(briefs.load, "brief", brief)
     w = _loaded(workflows.load, "workflow", workflow)
@@ -130,6 +130,9 @@ def enqueue(store, brief, profile, workflow="one-session", models=None, changes=
     if unknown := [k for k in changes if k not in CHANGES]:
         raise RunError(f"{unknown[0]!r} is not a trial's arm change; the changes are {', '.join(CHANGES)}")
     steps = [s["name"] for s in w["steps"]]
+    if len(steps) > 1:  # nothing would run the later steps yet: refused rather than silently left out
+        raise RunError(f"workflow {workflow!r} has {len(steps)} steps; a trial runs a workflow of one step until a "
+                       "later ticket runs several (28, 39)")
     models = dict(models or {})
     if unknown := [s for s in models if s not in steps]:
         raise RunError(f"workflow {workflow!r} has no step {unknown[0]!r}; its steps: {', '.join(steps)}")
@@ -137,9 +140,9 @@ def enqueue(store, brief, profile, workflow="one-session", models=None, changes=
     for name in models.values():
         if store.model(name) is None:
             raise RunError(f"no model {name!r}; `modelbench models` lists them")
-    chosen = default_tools(b, w) if tools is None else list(dict.fromkeys(tools))
+    chosen = default_tools(b, w) if ticked is None else list(dict.fromkeys(ticked))
     for name in chosen:
-        _loaded(_tool, "tool", name)
+        _loaded(tools.load, "tool", name)
     try:
         arm = experiments.with_changes(p, changes)
         profiles.check(arm)
@@ -173,10 +176,6 @@ def enqueue(store, brief, profile, workflow="one-session", models=None, changes=
     return run_id
 
 
-def _tool(name):
-    return tools.load(name)  # `enqueue`'s `tools` argument hides the module there
-
-
 # the worker's side
 
 def omp_exe(store):
@@ -187,25 +186,33 @@ def omp_exe(store):
     return exe
 
 
-def mark(run_id, status, error):
-    """Write a trial's end into its trial.json, when the trial got that far (an interrupted or cancelled trial)."""
-    path = config.trial_dir(run_id) / STATE
-    if path.exists():
-        state = json.loads(path.read_text(encoding="utf-8"))
-        if state.get("status") in ("starting", "running", None):
-            state.update(status=status, error=error, ended=time.time())
-            path.write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
-
-
 def _state(folder):
     path = Path(folder) / STATE
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
+def mark(run_id, status, error):
+    """Write a trial's end into its trial.json, when the trial got that far (an interrupted or cancelled trial)."""
+    folder = config.trial_dir(run_id)
+    state = _state(folder)
+    if state and state.get("status") in ("starting", "running", None):
+        _write_json(folder / STATE, {**state, "status": status, "error": error, "ended": time.time()})
+
+
+def _wait_exit(term, timeout=5.0):
+    """omp's exit code once the process is gone (the pty reports it a moment after the process ends)."""
+    deadline = time.monotonic() + timeout
+    while term.exit_code is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return term.exit_code
+
+
 def execute(store, run_id, probe=None, poll=0.5):
     """Run a queued trial: its folder, its server, proxy and omp settings, then omp in goal mode under the trial's
-    terminal until omp exits, the run is cancelled or the memory guard ends it. The run ends done, cancelled,
-    aborted-memory, failed or interrupted, and so does its trial.json."""
+    terminal until omp exits, the run is cancelled or the memory guard ends it. The run ends done (omp exited with
+    0), cancelled, aborted-memory, failed (omp exited with another code, or anything went wrong: the error is kept on
+    the run and in trial.json, and the queue goes on with the next run) or interrupted (Ctrl+C), and so does its
+    trial.json."""
     run = store.run(run_id)
     cfg = run["config"]
     folder = config.trial_dir(run_id)
@@ -232,30 +239,46 @@ def execute(store, run_id, probe=None, poll=0.5):
         store.update_run(run_id, command=argv)
         term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder)
         stoppers.append(term)
-        status = "done"
+        status = None
         while term.alive and not trial.wait(poll):
             if store.run(run_id)["cancel_requested"]:
                 status, error = "cancelled", "cancelled while it ran"
                 break
         if trial.wait(0) and _state(folder).get("status") == "aborted-memory":
             status, error = "aborted-memory", _state(folder).get("error")
+        elif status is None:  # omp ended by itself: done only when it says it succeeded
+            code = _wait_exit(term)
+            status, error = ("done", None) if code == 0 else ("failed", f"omp exited with code {code}")
     except KeyboardInterrupt:
         status, error = "interrupted", "stopped by Ctrl+C"
         raise
-    except (RunError, Refused, procs.Busy, runs.MemoryGuard, OSError, ValueError, KeyError) as exc:
-        status, error = (_state(folder).get("status") if _state(folder).get("status") == "aborted-memory"
-                         else "failed"), str(exc) or type(exc).__name__
+    except Exception as exc:  # whatever it is, the run ends with its reason and the queue goes on
+        aborted = _state(folder).get("status") == "aborted-memory"
+        status = "aborted-memory" if aborted else "failed"
+        error = str(exc) if isinstance(exc, (RunError, Refused, procs.Busy, runs.MemoryGuard)) and str(exc) else \
+            f"{type(exc).__name__}: {exc}"
     finally:
-        if term is not None:
+        _end(store, run_id, folder, trial, term, status, error, result)
+
+
+def _end(store, run_id, folder, trial, term, status, error, result):
+    """Stop what still runs and store the end on the run, in trial.json and in run.json; nothing here raises."""
+    if term is not None:
+        try:
             term.stop()
-            result["omp_exit_code"] = term.exit_code
-        if trial is not None and trial.run_id is not None:  # a refused start stored no server run to stop
-            try:
-                trial.stop(status if status in ("done", "cancelled", "interrupted") else "failed", error)
-            except Exception as exc:  # the trial says why; the run still ends
-                error = error or f"stopping the trial: {exc}"
-        result["end"] = status
-        result["intervened"] = len(trial_terminal.intervened(folder))
-        store.finish_run(run_id, status, error=error, result=result,
-                         exit_code=result.get("omp_exit_code"))
-        manifest.record(store, run_id)
+        except Exception as exc:
+            error = error or f"stopping omp: {type(exc).__name__}: {exc}"
+        result["omp_exit_code"] = term.exit_code if result.get("omp_exit_code") is None else result["omp_exit_code"]
+    if trial is not None and trial.run_id is not None:  # a refused start stored no server run to stop
+        try:
+            trial.stop(status if status in ("done", "cancelled", "interrupted") else "failed", error)
+        except Exception as exc:  # the trial says why; the run still ends
+            error = error or f"stopping the trial: {type(exc).__name__}: {exc}"
+    elif _state(folder).get("status") != "refused":  # the trial never wrote its end: say it here
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_json(folder / STATE, {"id": str(run_id), **_state(folder), "status": status, "error": error,
+                                     "ended": time.time()})
+    result["end"] = status
+    result["intervened"] = len(trial_terminal.intervened(folder))
+    store.finish_run(run_id, status, error=error, result=result, exit_code=result.get("omp_exit_code"))
+    manifest.record(store, run_id)

@@ -212,7 +212,11 @@ uv run modelbench trial deep-game --profile <profile> --changes '{"omp": {"compa
   ticked tools reach the workspace; the brief's and the workflow's are ticked first.
 - **Briefs** may add a `system_prompt` file (given to omp as `--system-prompt`), `workspace/` files copied in as they
   lie, `tools`, and `asset_paths` (an asset at the path the prompt imports it from). `deep-game` (from
-  `D:/omp-runs/deep-game`) uses all four; here it runs as one session (its plan-then-task loop is ticket 28's).
+  `D:/omp-runs/deep-game`) uses all four; here it runs as one session (its plan-then-task loop is ticket 28's). A
+  path that leads outside the brief's folder or the workspace (`..`, absolute, a link) is refused.
+- A trial runs a workflow of one step for now; one of several steps, or a model for a step it lacks, is refused.
+- The run ends `done` only when omp exits with 0; another exit code, or any error on the way, ends it `failed` with
+  the reason (on the run and in `trial.json`), and the queue goes on.
 - **The trial folder** `<MODELBENCH_HOME>/trials/<run id>/`: `workspace/` (a git repository: `PROMPT.md` with the
   tools' definitions after the prompt, `references/`, the assets, the brief's files, the tools, in one first commit),
   `sessions/` (omp's session log, outside the workspace), `terminal.log`, and the copies the trial ran with, each with

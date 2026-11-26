@@ -10,6 +10,7 @@ judged by the same gate because the gate belongs to the brief. The library (`mod
 the home does not have yet.
 """
 
+import os
 import shutil
 import tomllib
 from pathlib import Path
@@ -55,7 +56,39 @@ def load(name):
         brief[folder] = sorted(p.name for p in d.iterdir() if p.is_file()) if d.exists() else []
     d = root() / name / WORKSPACE
     brief[WORKSPACE] = sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file()) if d.exists() else []
+    check_paths(brief, root() / name)
     return brief
+
+
+def _inside(base, rel, what):
+    """`rel` as a path inside `base`; ValueError when it is absolute or leads outside (`..`, a drive)."""
+    base = Path(base).resolve()
+    target = (base / str(rel)).resolve()
+    if not str(rel).strip() or Path(str(rel)).is_absolute() or Path(str(rel)).drive or not target.is_relative_to(base) \
+            or target == base:
+        raise ValueError(f"{what} {rel!r} leads outside {base.name}: a brief's paths stay inside it and the workspace")
+    return target
+
+
+def check_paths(brief, folder):
+    """ValueError when a path the brief names would lead outside its folder or the trial's workspace: the system
+    prompt file, each asset's name and target (`asset_paths`), and links among its workspace files (copying would
+    follow them)."""
+    folder = Path(folder)
+    if brief.get("system_prompt"):
+        _inside(folder, brief["system_prompt"], "system_prompt")
+    workspace = folder / "a-workspace"  # stands for the trial's: only the relative path matters
+    for name, target in (brief.get("asset_paths") or {}).items():
+        if Path(name).name != name or name in (".", ".."):
+            raise ValueError(f"asset_paths: {name!r} leads outside the brief's assets: give an asset's file name")
+        _inside(workspace, target, f"asset_paths[{name!r}]")
+    ws = folder / WORKSPACE
+    for top, dirs, files in os.walk(ws):
+        for entry in [*dirs, *files]:
+            path = Path(top) / entry
+            if path.is_symlink() or path.is_junction():
+                raise ValueError(f"workspace file {path.relative_to(ws).as_posix()!r} is a link: it would lead "
+                                 "outside the brief's folder")
 
 
 def asset_path(brief, name):
@@ -74,6 +107,7 @@ def save(brief, files=None):
     gates.load(brief["gate"], brief.get("gate_version"))  # KeyError for a gate that does not exist
     seed_library()
     target = root() / name
+    check_paths(brief, target)
     target.mkdir(parents=True, exist_ok=True)
     data = {"name": name, "gate": brief["gate"], "network": bool(brief.get("network", False)),
             "links": [link for link in brief.get("links", []) if link], "prompt": brief["prompt"]}

@@ -1,13 +1,17 @@
 """Workflows, script tools and the trial launcher (benchmarking ticket 22): a trial folder built from a brief, a
 workflow and the ticked tools, the copies it keeps, and a one-session trial run by the queue on the fake server with a
-stub omp. Never starts a real model or the real omp."""
+stub omp. Never starts a real model; the real omp only in the proof at the end, when MODELBENCH_OMP is set."""
 
 import json
+import os
+import shutil
 import subprocess
 import threading
 import time
+import tomllib
 
 import pytest
+import tomli_w
 from conftest import FAKE, TESTS, FakeProbe
 from nicegui.testing import user_simulation
 
@@ -25,7 +29,10 @@ from modelbench import (
     worker,
     workflows,
 )
+from modelbench.quality.gitrepo import GitError
+from modelbench.runs import RunError
 from modelbench.store import Store
+from modelbench.trial_isolation import Trial
 from modelbench.ui import system
 
 STUB_OMP = TESTS / "stub_omp.py"
@@ -50,7 +57,7 @@ def served(store, free_port, tmp_path, no_other_servers):
 
 def test_a_one_session_trial_of_the_threejs_brief_runs_on_the_fake_server_with_a_stub_omp(served):
     store = served
-    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", tools=["shot"], notes="first look", tags=["smoke"])
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=["shot"], notes="first look", tags=["smoke"])
     run = store.run(run_id)
     assert (run["kind"], run["status"]) == ("trial", "queued")
     ran, _ = worker.drain(store, probe=FakeProbe())
@@ -151,6 +158,91 @@ def test_a_trial_the_owner_cancels_or_an_app_restart_cuts_off_is_marked(served, 
     assert store.run(cut)["status"] == "interrupted" and store.run(later)["status"] == "queued"
     assert json.loads((folder / "trial.json").read_text(encoding="utf-8"))["status"] == "interrupted"
     assert manifest.load(store, cut)["run"]["status"] == "interrupted"
+    monkeypatch.delenv("STUB_OMP_HOLD")
+    assert worker.drain(store, probe=FakeProbe())[0] == [later]  # the queued one runs when the queue does
+    assert store.run(later)["status"] == "done"
+
+
+def test_a_trial_that_fails_unexpectedly_is_stored_failed_and_the_queue_goes_on(served, monkeypatch):
+    store = served
+    broken = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    after = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    real, calls = trials.Git, []
+
+    def no_git_the_first_time(home):  # git missing while the first trial's workspace is made
+        calls.append(home)
+        if len(calls) == 1:
+            raise GitError("git was not found on PATH")
+        return real(home)
+    monkeypatch.setattr(trials, "Git", no_git_the_first_time)
+    assert worker.drain(store, probe=FakeProbe())[0] == [broken, after]
+    run = store.run(broken)
+    assert run["status"] == "failed" and "git was not found on PATH" in run["error"]
+    state = json.loads((config.trial_dir(broken) / "trial.json").read_text(encoding="utf-8"))
+    assert state["status"] == "failed" and "git was not found on PATH" in state["error"]
+    assert store.run(after)["status"] == "done"
+
+
+def test_an_omp_that_crashes_ends_the_trial_failed_with_its_exit_code(served, monkeypatch):
+    store = served
+    monkeypatch.setenv("STUB_OMP_EXIT", "3")
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b")
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    assert run["status"] == "failed" and run["error"] == "omp exited with code 3"
+    assert run["exit_code"] == 3 and run["result"]["omp_exit_code"] == 3
+    state = json.loads((config.trial_dir(run_id) / "trial.json").read_text(encoding="utf-8"))
+    assert state["status"] == "failed" and state["error"] == "omp exited with code 3"
+
+
+def test_a_step_the_workflow_lacks_or_a_workflow_of_several_steps_is_refused(served):
+    store = served
+    with pytest.raises(RunError, match="no step 'plan'"):
+        trials.enqueue(store, "threejs-voxel", "fake-9b", models={"plan": "4b"})
+    one = workflows.load("one-session")
+    two = {**one, "name": "two-steps", "steps": [*one["steps"], {**one["steps"][0], "name": "again"}]}
+    workflows.folder("two-steps").mkdir(parents=True)
+    (workflows.folder("two-steps") / workflows.FILE).write_text(tomli_w.dumps(two), encoding="utf-8")
+    with pytest.raises(RunError, match="one step"):
+        trials.enqueue(store, "threejs-voxel", "fake-9b", workflow="two-steps")
+    assert store.runs(status=("queued",)) == []
+
+
+@pytest.mark.parametrize("field, value", [
+    ("asset_paths", {"three.module.min.js": "../outside.js"}),
+    ("asset_paths", {"three.module.min.js": "C:/Windows/evil.js"}),
+    ("asset_paths", {"three.module.min.js": "/evil.js"}),
+    ("asset_paths", {"../../x.js": "assets/x.js"}),
+    ("system_prompt", "../../secret.txt"),
+    ("system_prompt", "D:/elsewhere/secret.txt"),
+])
+def test_a_brief_whose_paths_lead_outside_the_workspace_or_its_folder_is_refused(tmp_path, field, value):
+    voxel = briefs.load("threejs-voxel")
+    with pytest.raises(ValueError, match="outside"):
+        briefs.save({**voxel, "name": "escape", field: value})
+    path = briefs.root() / "threejs-voxel" / "brief.toml"
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    path.write_text(tomli_w.dumps({**data, field: value}), encoding="utf-8")  # edited by hand
+    with pytest.raises(ValueError, match="outside"):
+        briefs.load("threejs-voxel")
+    with pytest.raises(ValueError, match="outside"):
+        trials.prepare_folder(tmp_path / "trial", "threejs-voxel", "one-session", [])
+    assert not (tmp_path / "outside.js").exists()
+
+
+def test_a_workspace_file_that_is_a_link_out_of_the_brief_is_refused(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("x", encoding="utf-8")
+    briefs.seed_library()
+    inner = briefs.root() / "deep-game" / briefs.WORKSPACE
+    done = subprocess.run(["cmd", "/c", "mklink", "/J", str(inner / "linked"), str(outside)], capture_output=True)
+    assert done.returncode == 0, done.stderr
+    try:
+        with pytest.raises(ValueError, match="outside"):
+            briefs.load("deep-game")
+    finally:
+        os.rmdir(inner / "linked")
 
 
 def test_the_deep_game_brief_builds_its_workspace(tmp_path):
@@ -188,7 +280,11 @@ def test_a_trial_gets_exactly_the_ticked_tools(tmp_path):
     assert not (none / "shot.mjs").exists() and "## Tools" not in (none / "PROMPT.md").read_text(encoding="utf-8")
 
 
-def test_the_copies_and_their_hashes_stay_when_the_brief_is_edited_afterwards(tmp_path):
+def test_the_copies_and_their_hashes_stay_when_the_brief_tool_and_workflow_are_edited_afterwards(tmp_path,
+                                                                                                monkeypatch):
+    library = tmp_path / "tools"
+    shutil.copytree(tools.LIBRARY, library)
+    monkeypatch.setattr(tools, "LIBRARY", library)  # a library of our own to edit
     folder = tmp_path / "trial"
     built = trials.prepare_folder(folder, "threejs-voxel", "one-session", ["shot"])
     copies = json.loads((folder / trials.COPIES).read_text(encoding="utf-8"))
@@ -207,7 +303,73 @@ def test_the_copies_and_their_hashes_stay_when_the_brief_is_edited_afterwards(tm
     assert voxel["prompt"].strip() in (folder / "brief" / "brief.toml").read_text(encoding="utf-8")
     assert (folder / "workspace" / "PROMPT.md").read_text(encoding="utf-8").startswith(voxel["prompt"])
 
+    shot = (folder / "tools" / "shot" / "shot.mjs").read_bytes()
+    (library / "shot" / "shot.mjs").write_bytes(b"// changed\n" + shot)
+    assert tools.load("shot")["hash"] != copies["tools"]["shot"]["hash"]
+    assert tools.tree_hash(folder / "tools" / "shot") == copies["tools"]["shot"]["hash"]
+    assert (folder / "workspace" / "shot.mjs").read_bytes() == shot
+    flow = workflows.folder("one-session") / workflows.FILE
+    flow.write_text(flow.read_text(encoding="utf-8").replace("version = 1", "version = 2"), encoding="utf-8")
+    assert workflows.load("one-session")["version"] == 2
+    assert tools.file_hash(folder / workflows.FILE) == copies["workflow"]["hash"]
+    assert "version = 1" in (folder / workflows.FILE).read_text(encoding="utf-8")
+
 
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+# How omp 19 takes `--system-prompt`: the real omp on the fake server, through a trial folder, as ticket 19's proof. It
+# starts no model; it runs only when MODELBENCH_OMP names omp.exe (`$env:MODELBENCH_OMP = 'D:\omp\omp.exe'`).
+
+OMP = os.environ.get("MODELBENCH_OMP")
+MARKER = "TRIAL22-SYSTEM-PROMPT"
+
+
+def text_of(content):
+    if isinstance(content, list):
+        return " ".join(p.get("text") or "" for p in content if isinstance(p, dict))
+    return content or ""
+
+
+@pytest.mark.skipif(not OMP, reason="runs the real omp: set MODELBENCH_OMP to omp.exe")
+@pytest.mark.parametrize("mode", ["print", "goal"])
+def test_proof_omp_reads_the_system_prompt_file_a_brief_gives_it(store, free_port, tmp_path, no_other_servers, mode):
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps({MARKER: [{"content": "done"}]}), encoding="utf-8")
+    store.add_model("9b", "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf", ctx=8192)
+    store.add_server("fake-llama", "llamacpp", FAKE, port=free_port,
+                     flags=["--mode", "llamacpp", "--load-seconds", "0.1", "--script", str(script), "--ttft-ms", "5",
+                            "--itl-ms", "2"])
+    built = trials.prepare_folder(tmp_path / "trial", "deep-game", "one-session", [])
+    small = built["system_prompt"].read_text(encoding="utf-8")
+    trial = Trial(store.path, f"proof22-{mode}", "fake-llama", "9b", built["workspace"], OMP,
+                  folder=tmp_path / "trial", probe=FakeProbe())
+    trial.start(timeout=30)
+    goal = f"{MARKER}: say done and stop"
+    try:
+        argv = trial.goal_argv(goal, system_prompt=built["system_prompt"])
+        if mode == "print":  # the same flags with -p in place of --goal
+            at = argv.index("--goal")
+            argv = [*argv[:at], *argv[at + 2:], "-p", goal]
+            subprocess.run(argv, cwd=built["workspace"], env=trial.env, capture_output=True, timeout=120)
+        else:
+            term = trial_terminal.Terminal(argv, built["workspace"], tmp_path / "trial" / "term", env=trial.env)
+            deadline = time.monotonic() + 60
+            while not proxy.read_log(tmp_path / "trial" / proxy.FILE) and time.monotonic() < deadline:
+                time.sleep(0.2)
+            term.stop()
+    finally:
+        trial.stop()
+    rows = proxy.read_log(tmp_path / "trial" / proxy.FILE)
+    assert rows, "omp sent no request"
+    system = text_of(rows[0]["received"]["messages"][0].get("content"))
+    assert rows[0]["received"]["messages"][0]["role"] in ("system", "developer")
+    line = "You are one session in a long project"
+    assert line in small and line in system  # the file's contents reached the model, not its path
+    if os.environ.get("MODELBENCH_PROOF_OUT"):
+        with open(os.environ["MODELBENCH_PROOF_OUT"], "a", encoding="utf-8") as f:
+            f.write(json.dumps({"mode": mode, "system_chars": len(system), "file_chars": len(small),
+                                "path_in_system": str(built["system_prompt"]) in system,
+                                "system_head": system[:300]}) + "\n")

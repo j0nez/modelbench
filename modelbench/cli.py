@@ -485,7 +485,7 @@ def cmd_trial(store, args):
         raise runs.RunError(f"--changes is not JSON: {exc}") from None
     chosen = None if args.tools is None else [t for t in args.tools.split(",") if t.strip()]
     run_id = trials.enqueue(store, args.brief, args.profile, workflow=args.workflow,
-                            models=_step_models(args.model), changes=changes, tools=chosen, notes=args.notes or "",
+                            models=_step_models(args.model), changes=changes, ticked=chosen, notes=args.notes or "",
                             tags=args.tag or [])
     run = store.run(run_id)
     print(f"queued trial run {run_id}: brief {args.brief}, workflow {args.workflow}, tools "

@@ -3,8 +3,9 @@
 folder `config path` reports instead (omp reading another folder than the trial's).
 
 Goal mode (`--goal`, a trial's session, ticket 22): one chat request to the model models.yml names (the trial's proxy),
-`hello.txt` written in `--cwd`, its arguments and the reply kept as the session log in `--session-dir`, then exit 0.
-STUB_OMP_HOLD, when set, waits that many seconds before it exits (a trial to cancel)."""
+`hello.txt` written in `--cwd`, its arguments and the reply kept as the session log in `--session-dir`, then it exits.
+STUB_OMP_HOLD, when set, waits that many seconds before it exits (a trial to cancel); STUB_OMP_EXIT is its exit code
+(default 0; another: a crashed omp)."""
 
 import http.client
 import json
@@ -51,5 +52,6 @@ elif "--goal" in args:
     (sessions / "session.jsonl").write_text(json.dumps({"argv": args, "reply": reply}) + "\n", encoding="utf-8")
     print("stub omp: goal done", flush=True)
     time.sleep(float(os.environ.get("STUB_OMP_HOLD") or 0))
+    sys.exit(int(os.environ.get("STUB_OMP_EXIT") or 0))
 else:
     sys.exit(f"stub omp: unknown arguments {args}")

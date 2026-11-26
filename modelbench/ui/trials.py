@@ -71,7 +71,7 @@ def trial_launch_page():
             with app.store() as s:
                 run_id = trials.enqueue(s, brief.value, profile.value, workflow=flow.value,
                                         models={k: v.value for k, v in step_models.items() if v.value},
-                                        changes=arm, tools=[n for n, box in ticks.items() if box.value],
+                                        changes=arm, ticked=[n for n, box in ticks.items() if box.value],
                                         notes=notes.value or "",
                                         tags=[t.strip() for t in (tags.value or "").split(",") if t.strip()])
         except RunError as exc:
