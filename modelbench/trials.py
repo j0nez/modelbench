@@ -340,7 +340,7 @@ def _end(store, run_id, folder, trial, term, status, error, result):
         manifest.record(store, run_id)
     except Exception:
         pass
-    research_inbox.deliver(store, run_id)  # ticket 41: the bundle reaches research; never raises
+    research_inbox.deliver_async(store, run_id)  # ticket 41: the bundle reaches research, off the queue's path
 
 
 # the gate, and what the owner has typed into

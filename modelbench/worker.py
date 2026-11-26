@@ -68,11 +68,14 @@ def _release(store):
 
 def _interrupted(store, ids):
     """The run.json of each interrupted run, and a trial's trial.json too (ticket 22)."""
-    from . import trials  # trials queues through profiles, which import this module
+    from . import research_inbox, trials  # trials queues through profiles, which import this module
     for run_id in ids:
-        if store.run(run_id)["kind"] == trials.KIND:
+        is_trial = store.run(run_id)["kind"] == trials.KIND
+        if is_trial:
             trials.mark(run_id, "interrupted", "the app stopped while this trial was running")
         manifest.record(store, run_id)
+        if is_trial:  # ticket 41: a trial cut off by a restart reaches research too, once
+            research_inbox.deliver_async(store, run_id)
 
 
 def recover(store):

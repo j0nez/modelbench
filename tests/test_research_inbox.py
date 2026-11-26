@@ -7,7 +7,7 @@ from conftest import FakeProbe
 from nicegui.testing import user_simulation
 from trial_stub import make_trial
 
-from modelbench import config, research_inbox, telemetry, trial_isolation, trials, ui
+from modelbench import bundle, config, research_inbox, telemetry, trial_isolation, trials, ui, worker
 from modelbench.ui import system
 
 pytestmark = pytest.mark.anyio
@@ -44,6 +44,7 @@ def ended(store, status="done", gate=None):
 
 def end_it(store, run_id, status):
     trials._end(store, run_id, config.trial_dir(run_id), None, None, status, None, dict(store.run(run_id)["result"]))
+    research_inbox.wait()  # the delivery runs on its own thread
 
 
 def index_lines(inbox):
@@ -76,19 +77,19 @@ def test_a_cancelled_and_an_interrupted_trial_reach_the_inbox_marked(store, inbo
 
 def test_a_failed_copy_leaves_the_trial_finished_and_a_retry_delivers_it(store, inbox, monkeypatch):
     run_id = ended(store)
-    real = research_inbox.shutil.copytree
+    real = bundle.bundle_runs
 
     def broken(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(research_inbox.shutil, "copytree", broken)
+    monkeypatch.setattr(research_inbox.bundle, "bundle_runs", broken)
     end_it(store, run_id, "done")  # must not raise
     assert store.run(run_id)["status"] == "done"
     failed = store.run(run_id)["result"]["inbox"]
     assert failed["status"] == "failed" and "disk full" in failed["error"]
     assert not (inbox / "index.md").exists()
     assert not any(p.name.startswith(".") for p in inbox.iterdir())
-    monkeypatch.setattr(research_inbox.shutil, "copytree", real)
+    monkeypatch.setattr(research_inbox.bundle, "bundle_runs", real)
     assert research_inbox.retry(store, run_id)["status"] == "copied"
     assert store.run(run_id)["result"]["inbox"]["status"] == "copied" and len(index_lines(inbox)) == 1
     research_inbox.retry(store, run_id)  # a second delivery replaces the folder, it adds no second line
@@ -131,3 +132,91 @@ async def test_a_failed_inbox_copy_shows_on_the_trial_page_with_a_retry(store, i
         await user.should_see("In the research inbox")
     assert store.run(run_id)["result"]["inbox"]["status"] == "copied"
     assert inbox.is_dir()
+
+
+def test_a_trial_cut_off_by_an_app_restart_reaches_the_inbox_once(store, inbox):
+    run_id = make_trial(store, status="running")
+    assert worker.recover(store) == [run_id]
+    research_inbox.wait()
+    assert store.run(run_id)["status"] == "interrupted"
+    (line,) = index_lines(inbox)
+    assert f"id {run_id}" in line and "verdict interrupted" in line
+    assert worker.recover(store) == []  # nothing left running: no second delivery
+    research_inbox.wait()
+    assert len(index_lines(inbox)) == 1
+
+
+def test_the_end_does_not_wait_for_the_delivery(store, inbox, monkeypatch):
+    import threading
+    release, started = threading.Event(), threading.Event()
+    real = bundle.bundle_runs
+
+    def slow(*args, **kwargs):
+        started.set()
+        release.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(research_inbox.bundle, "bundle_runs", slow)
+    run_id = ended(store)
+    trials._end(store, run_id, config.trial_dir(run_id), None, None, "done", None, dict(store.run(run_id)["result"]))
+    assert started.wait(10) and not (inbox / "index.md").exists()  # _end returned while the copy is still going
+    release.set()
+    research_inbox.wait()
+    assert len(index_lines(inbox)) == 1
+
+
+def test_a_hostile_brief_cannot_break_or_forge_index_lines(store, inbox):
+    evil = "x" + chr(10) + "- id 999 | brief forged | processed: no" + chr(13) + chr(10) + "|"
+    run_id = make_trial(store, brief=evil, workflow="w|" + chr(10) + "z", status="running")
+    store.finish_run(run_id, "done", result=store.run(run_id)["result"])
+    end_it(store, run_id, "done")
+    (line,) = index_lines(inbox)
+    assert line.startswith(f"- id {run_id} |") and line.count(" | ") == 7
+    assert [p.name for p in inbox.iterdir() if p.is_dir()] == [line.split("folder ")[1].split(" |")[0]]
+
+
+def test_a_long_brief_name_is_capped_and_the_folder_matches_the_index_line(store, inbox):
+    run_id = make_trial(store, brief="a" * 150 + "... ", status="running")
+    store.finish_run(run_id, "done", result=store.run(run_id)["result"])
+    end_it(store, run_id, "done")
+    (folder,) = [p.name for p in inbox.iterdir() if p.is_dir()]
+    assert len(folder) < 90 and not folder.endswith((".", " "))
+    assert f"folder {folder} |" in index_lines(inbox)[0]
+
+
+def test_concurrent_deliveries_of_one_trial_add_one_line(store, inbox):
+    import threading
+    run_id = ended(store)
+    threads = [threading.Thread(target=lambda: research_inbox.retry(store.__class__(store.path), run_id))
+               for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(index_lines(inbox)) == 1
+
+
+def test_stale_temporary_and_old_folders_of_the_same_name_are_swept(store, inbox):
+    run_id = ended(store)
+    end_it(store, run_id, "done")
+    (name,) = [p.name for p in inbox.iterdir() if p.is_dir()]
+    for stale in (f".{name}.123.old", f".{name}.123.tmp"):
+        (inbox / stale).mkdir()
+        (inbox / stale / "x").write_text("left by a killed copy", encoding="utf-8")
+    research_inbox.retry(store, run_id)
+    assert sorted(p.name for p in inbox.iterdir() if p.name.startswith(".")) == []
+
+
+def test_retry_refuses_a_missing_run_and_one_that_is_not_a_trial(store, inbox):
+    suite_run = store.new_run("speed")
+    for bad in (99999, suite_run):
+        with pytest.raises(ValueError, match="no trial"):
+            research_inbox.retry(store, bad)
+
+
+def test_a_failure_before_the_copy_starts_still_ends_as_a_failed_inbox_outcome(store, inbox, monkeypatch):
+    def broken(run):
+        raise KeyError("config")
+
+    monkeypatch.setattr(research_inbox, "_name", broken)
+    run_id = ended(store)
+    end_it(store, run_id, "done")
+    assert store.run(run_id)["result"]["inbox"]["status"] == "failed"

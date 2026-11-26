@@ -167,6 +167,11 @@ def gate(run):
     return (run.get("result") or {}).get("gate")
 
 
+def inbox(run):
+    """How the trial's delivery to the research inbox went ({status: copied|failed, folder, error}), None if none."""
+    return (run.get("result") or {}).get("inbox")
+
+
 def settings(run):
     """The trial's settings for the page: the arm (models per step, changes, tools with their kind, network mark,
     flags) and whether it ran on its own omp settings with how they differ from the owner's live config

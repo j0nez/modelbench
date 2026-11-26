@@ -186,8 +186,9 @@ def _readme(store, name, runs, arms, experiment, slices, missing, run_files):
     return "\n".join(lines) + "\n"
 
 
-def _put_in_place(temp, final, old):
-    """Rename `temp` to `final`; an existing `final` is moved to `old` first and put back if the rename fails."""
+def put_in_place(temp, final, old):
+    """(Public: the research inbox uses it too.) Rename `temp` to `final`; an existing `final` is moved to `old` first
+    and put back if the rename fails."""
     had_old = final.exists()
     if had_old:
         os.replace(final, old)
@@ -200,17 +201,18 @@ def _put_in_place(temp, final, old):
     shutil.rmtree(old, ignore_errors=True)
 
 
-def bundle_runs(store, run_ids, name, experiment_id=None, sessions=False):
+def bundle_runs(store, run_ids, name, experiment_id=None, sessions=False, root=None, extra=None):
     """Write the bundle `name` of the runs `run_ids` (and, with `experiment_id`, that experiment's record) under
-    `bundles/`: its folder. A trial's session log joins only with `sessions`. An older bundle of the same name is
-    replaced."""
+    `bundles/` (or under `root`): its folder; `extra` is {name: source file} to add. A trial's session log joins
+    only with `sessions`. An older bundle of the same name is replaced."""
     runs = [store.run(i) for i in run_ids]
     experiment = store.experiment(experiment_id) if experiment_id else None
     arms = {a["id"]: a for a in store.arms(experiment_id)} if experiment else {}
     arms.update({r["arm_id"]: store.arm(r["arm_id"]) for r in runs if r["arm_id"] and r["arm_id"] not in arms})
-    root = bundles_dir()
+    root = Path(root) if root else bundles_dir()
     root.mkdir(parents=True, exist_ok=True)
-    for stale in glob.glob(str(root / f".{glob.escape(name)}.*.tmp")):  # left by a run that was killed
+    for stale in (*glob.glob(str(root / f".{glob.escape(name)}.*.tmp")),
+                  *glob.glob(str(root / f".{glob.escape(name)}.*.old"))):  # left by a run that was killed
         shutil.rmtree(stale, ignore_errors=True)
     final, temp = root / name, root / f".{name}.{os.getpid()}.tmp"
     old = root / f".{name}.{os.getpid()}.old"
@@ -229,7 +231,9 @@ def bundle_runs(store, run_ids, name, experiment_id=None, sessions=False):
         (temp / "README.md").write_text(
             _readme(store, name, runs, arms, experiment, slices, missing + hwinfo_missing, run_files),
             encoding="utf-8")
-        _put_in_place(temp, final, old)
+        for rel, source in (extra or {}).items():  # files a caller adds (the research inbox: a loop's session list)
+            shutil.copy2(source, temp / rel)
+        put_in_place(temp, final, old)
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise

@@ -154,7 +154,7 @@ def _requests(run_id):
 def _inbox_row(run_id):
     """Whether the trial reached the research inbox (ticket 41); a failed copy shows its reason and a retry."""
     with app.store() as s:
-        info = ((s.run(run_id) or {}).get("result") or {}).get("inbox")
+        info = data.inbox(s.run(run_id))
     if not info:
         return
 
@@ -162,7 +162,10 @@ def _inbox_row(run_id):
         def run():
             with app.store() as s:
                 return research_inbox.retry(s, run_id)
-        await nice_run.io_bound(run)
+        try:
+            await nice_run.io_bound(run)
+        except ValueError as exc:
+            ui.notify(str(exc), type="negative")
         _inbox_row.refresh()
 
     with ui.row().classes("items-center gap-2"):
