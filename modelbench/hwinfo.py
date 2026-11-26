@@ -259,3 +259,24 @@ def compare(store, run_id, within=0.5):
                           "mean_abs_diff": round(sum(abs(a - h) for a, h in pairs) / len(pairs), 1),
                           "max_abs_diff": round(max(abs(a - h) for a, h in pairs), 1)}
     return out
+
+
+def slice_rows(path, windows):
+    """(header line, raw data lines) of the CSV `path` for every row whose time falls inside one of `windows`, (start,
+    end) unix seconds pairs: the lines as HWiNFO wrote them, so a bundle's slice is the owner's log cut down, not a
+    re-encoding. A line HWiNFO was still writing (no line ending) is left out."""
+    last = max((end for _, end in windows), default=0)
+    out = []
+    with open(path, encoding="latin-1", newline="") as f:  # read-only, always
+        header = f.readline()
+        for line in f:
+            head = line.split(",", 2)
+            try:
+                t = _when(head[0], head[1])
+            except (ValueError, IndexError):
+                continue  # a repeated header, the footer, or a line HWiNFO is still writing
+            if t > last:
+                break  # the log is in time order
+            if line.endswith("\n") and any(start <= t <= end for start, end in windows):
+                out.append(line)
+    return header, out

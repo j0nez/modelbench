@@ -885,3 +885,29 @@ async def test_the_research_page_lists_the_backlog_and_opens_notes_as_data(store
         await user.open("/research?note=scaffold")
         await user.should_see("The scaffold lever")
         await user.should_not_see("A made-up claim")
+
+
+async def test_the_run_page_bundle_button_writes_the_bundle(seeded):
+    from modelbench import config
+
+    _, run_id = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/run/{run_id}")
+        user.find(marker="bundle-run").click()
+        await user.should_see("bundle written to", retries=50)
+    assert (config.home() / "bundles" / f"run-{run_id}" / "README.md").is_file()
+
+
+async def test_the_run_page_bundle_experiment_button_writes_the_experiment_bundle(seeded):
+    from modelbench import config
+
+    store, run_id = seeded
+    experiment_id = store.add_experiment({
+        "question": "q?", "origin": "own", "notes": "", "suites": ["speed"], "repeats": {"speed": 1}, "seed": 1,
+        "arms": [{"label": "a", "profile": "p", "changes": {}}]})
+    store.update_run(run_id, experiment_id=experiment_id)
+    async with user_simulation(root=ui.root) as user:
+        await user.open(f"/run/{run_id}")
+        user.find(marker="bundle-experiment").click()
+        await user.should_see("bundle written to", retries=50)
+    assert (config.home() / "bundles" / f"experiment-{experiment_id}" / "README.md").is_file()

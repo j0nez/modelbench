@@ -8,6 +8,7 @@ from pathlib import Path
 
 from . import (
     app,
+    bundle,
     config,
     experiments,
     gates,
@@ -815,6 +816,11 @@ def parser():
                                       "cover a run, and compare them with the app's telemetry")
     c.add_argument("run", type=int)
     c.add_argument("--file", help="this CSV instead of the newest")
+    c = command("bundle", cmd_bundle, "write a folder under MODELBENCH_HOME/bundles an agent can analyse without the "
+                                      "database: manifests, logs, predictions.csv, the HWiNFO rows that cover the runs")
+    c.add_argument("action", choices=("run", "experiment"))
+    c.add_argument("id", type=int)
+    c.add_argument("--sessions", action="store_true", help="a trial's session log too")
     c = command("ui", cmd_ui, "start the app (API and UI on 127.0.0.1) and open an Edge window; when it already "
                               "runs, open a window on it")
     c.add_argument("--port", type=int, help="default: the ui_port setting")
@@ -824,6 +830,14 @@ def parser():
     c.add_argument("--reserve-mib", type=int, default=1024, help="CUDA context and compute buffers (default 1024)")
     c.add_argument("--kv-mib", type=int, default=0, help="the KV cache at the run's context")
     return p
+
+
+def cmd_bundle(store, args):
+    if args.action == "run":
+        folder = bundle.bundle_run(store, args.id, sessions=args.sessions)
+    else:
+        folder = bundle.bundle_experiment(store, args.id, sessions=args.sessions)
+    print(f"bundle of {args.action} {args.id}: {folder}")
 
 
 def main(argv=None):

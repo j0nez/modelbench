@@ -45,6 +45,12 @@ def trial_terminal_page(trial_id: str):
         if (folder / "terminal.log").exists():
             ui.label(f"Its session log: {folder / 'terminal.log'}").classes("text-sm")
         return
+    terminal_panel(term)
+
+
+def terminal_panel(term, height="70vh"):
+    """The terminal's state line and xterm for the live terminal `term` (the live view puts it beside the trial's
+    other panels)."""
     state = ui.label().classes("text-sm").mark("trial-state")
 
     def refresh():
@@ -55,7 +61,7 @@ def trial_terminal_page(trial_id: str):
 
     refresh()
     ui.timer(1.0, refresh)
-    xterm = ui.xterm({"cursorBlink": True, "scrollback": 5000}).classes("w-full").style("height: 70vh")
+    xterm = ui.xterm({"cursorBlink": True, "scrollback": 5000}).classes("w-full").style(f"height: {height}")
     attached = []
 
     def live(data):  # runs on the reader thread: hand the write to the event loop

@@ -113,3 +113,17 @@ def test_span_names_the_csv_rows_attach_assigns_to_a_run(store, tmp_path):
     assert span["rows"] == hwinfo.attach(store, run_id, csv)[1]  # the same rows
     # the manifest names the log attached to the run (here none matches the pattern), with the same rows
     assert manifest.build(store, run_id)["hwinfo"] == span
+
+
+def test_slice_keeps_the_header_and_exactly_the_rows_inside_the_windows(tmp_path):
+    t0 = time.time() // 60 * 60
+    log = tmp_path / "hwinfo4.CSV"
+    rows = [HEADER] + [f"{stamp(t0 + s)},{s},Yes\n" for s in (-30, 5, 20, 70, 130, 190)]
+    rows += ["13.11.2026,12:48"]  # HWiNFO still writing the last line
+    log.write_bytes("".join(rows).encode("latin-1"))
+    before = log.read_bytes()
+    # two windows with a gap: seconds 0-60 and 120-180
+    header, lines = hwinfo.slice_rows(log, [(t0, t0 + 60), (t0 + 120, t0 + 180)])
+    assert header == HEADER and [line.split(",")[2] for line in lines] == ["5", "20", "130"]
+    assert hwinfo.slice_rows(log, [(t0 + 1000, t0 + 1100)]) == (HEADER, [])
+    assert log.read_bytes() == before  # read-only
