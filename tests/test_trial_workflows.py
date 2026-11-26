@@ -29,6 +29,7 @@ from modelbench import (
     worker,
     workflows,
 )
+from modelbench import trial_isolation as ti
 from modelbench.quality.gitrepo import GitError
 from modelbench.runs import RunError
 from modelbench.store import Store
@@ -392,10 +393,10 @@ def library(tmp_path, monkeypatch):
     source = tmp_path / "brain-pi"
     source.mkdir()
     (source / "index.ts").write_text("// brain_search\n", encoding="utf-8")
-    (library / "brain").mkdir()
+    (library / "brain").mkdir(exist_ok=True)
     (library / "brain" / "tool.toml").write_text(tomli_w.dumps({
         "name": "brain", "kind": "harness", "description": "the brain's tools", "entry": "index.ts", "brain": True,
-        "source": str(source)}), encoding="utf-8")
+        "source": str(source), "repo": str(TESTS / "stub_brain")}), encoding="utf-8")
     return library
 
 
@@ -415,12 +416,32 @@ def test_the_same_ability_as_a_script_or_a_harness_tool_lands_in_different_place
 
 def test_two_arms_of_one_experiment_differ_only_in_tool_kind(served, library):
     store = served
-    a = store.run(trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=["shot"]))
-    b = store.run(trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=["shot-ext"]))
-    assert a["config"]["arm"]["tools"] == ["shot"] and b["config"]["arm"]["tools"] == ["shot-ext"]
-    same = lambda run: {**run["config"], "arm": {**run["config"]["arm"], "tools": None}}  # noqa: E731
-    assert same(a) == same(b)
+    ids = [trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=t) for t in (["shot"], ["shot-ext"])]
+    worker.drain(store, probe=FakeProbe())
+    records = [manifest.load(store, i)["trial"] for i in ids]
+    folders = [config.trial_dir(i) for i in ids]
+    assert [store.run(i)["status"] for i in ids] == ["done", "done"]
+
+    # each record names its arm's tool, its kind and its hash
+    script, harness = (r["copies"]["tools"] for r in records)
+    assert script == {"shot": {"path": "tools/shot", "kind": "script",
+                               "hash": tools.tree_hash(folders[0] / "tools" / "shot")}}
+    assert harness == {"shot-ext": {"path": "tools/shot-ext", "kind": "harness",
+                                    "hash": tools.tree_hash(folders[1] / "tools" / "shot-ext")}}
+    assert script["shot"]["hash"] != harness["shot-ext"]["hash"]
+
+    # and nothing else differs: the tools, the agent folder (it holds the extension) and the folder itself aside
+    def rest(record):
+        copies = {k: v for k, v in record["copies"].items() if k not in ("tools", "agent")}
+        arm = {k: v for k, v in record["arm"].items() if k != "tools"}
+        skip = ("folder", "copies", "arm", "server_run")  # the server run is another run in each
+        return {**{k: v for k, v in record.items() if k not in skip}, "copies": copies,
+                "arm": arm}
+
+    assert rest(records[0]) == rest(records[1])
+    a, b = (store.run(i) for i in ids)
     assert {k: a[k] for k in ("model_id", "server_id", "ctx")} == {k: b[k] for k in ("model_id", "server_id", "ctx")}
+    assert {**a["config"], "arm": None} == {**b["config"], "arm": None}
 
 
 def test_a_harness_tool_trial_keeps_its_kind_and_hash_and_the_extension_is_in_the_agent_folder(served, library):
@@ -445,13 +466,19 @@ def test_a_brain_tool_trial_runs_on_a_fake_brain_and_records_the_sources_hash(se
     folder = config.trial_dir(run_id)
     isolation = json.loads((folder / "isolation.json").read_text(encoding="utf-8"))
     assert isolation["brain_home"] == str(folder / "brain-home") and (folder / "brain-home").is_dir()
+    config_toml = (folder / "brain-home" / "config.toml").read_text(encoding="utf-8")  # no server of the owner's
+    assert "8080" not in config_toml and "8081" not in config_toml and "embed_endpoint" in config_toml
+    seeded = [json.loads(x)["argv"] for x in
+              (folder / "brain-home" / "stub-brain.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert seeded[0] == ["init"] and ["remember", ti.SEED_NOTES[0]] in seeded
+    assert isolation["env"]["PYTHONDONTWRITEBYTECODE"] == "1"
     source = library.parent / "brain-pi"
     assert not (folder / "agent" / "extensions").exists()  # read in place, never copied
     assert isolation["harness"] == [{"name": "brain", "entry": str(source / "index.ts"),
-                                     "hash": tools.tree_hash(source)}]
+                                     "hash": tools.tree_hash(source, tools.SOURCE_SKIP)}]
     copies = manifest.load(store, run_id)["trial"]["copies"]["tools"]["brain"]
-    assert copies["kind"] == "harness" and copies["source_hash"] == tools.tree_hash(source)
-    assert tools.tree_hash(source) == tools.load("brain")["source_hash"]  # and the source was left as it was
+    assert copies["kind"] == "harness" and copies["source_hash"] == tools.tree_hash(source, tools.SOURCE_SKIP)
+    assert tools.tree_hash(source, tools.SOURCE_SKIP) == tools.load("brain")["source_hash"]
 
 
 def test_a_brain_tool_trial_whose_source_is_missing_is_refused_and_the_brain_is_not_a_default_tool(served, library,

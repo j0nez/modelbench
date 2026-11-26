@@ -232,8 +232,8 @@ def execute(store, run_id, probe=None, poll=0.5):
         trial = Trial(store.path, str(run_id), store.server_by_id(run["server_id"])["name"],
                       cfg["arm"]["models"][step["name"]], built["workspace"], exe, folder=folder, ctx=run["ctx"],
                       flags=cfg["flags"], changes=cfg["arm"]["changes"].get("omp"), request=cfg["request"],
-                      probe=probe, harness=built["harness"],
-                      brain_home=ti.fake_brain(folder) if tools.needs_brain(built["harness"]) else None)
+                      probe=probe, harness_tools=built["harness"],
+                      brain_home=ti.brain_home_for(folder, built["harness"]))
         stoppers = []
         trial.on_abort(lambda reason: [t.stop() for t in stoppers])  # the memory guard stops omp's terminal
         trial.start()

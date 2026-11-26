@@ -20,8 +20,10 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 import yaml
@@ -83,34 +85,79 @@ BRAIN_HOME = "brain-home"  # the fake brain's folder in the trial folder (ticket
 FAKE_BRAIN_NOTE = "A fake brain made for one modelbench trial, empty on purpose.\n"
 
 
+# The brain's config.toml keys that name a server (config.example.toml, brain/model.py, brain/embed.py): left out, the
+# brain falls back to 127.0.0.1:8080 and :8081, the owner's servers, so the fake brain's config names a dead port.
+ENDPOINT_KEYS = ("llm_endpoint", "embed_endpoint")
+DEAD_ENDPOINT = "http://127.0.0.1:9"  # the discard port: nothing listens, so a brain call fails at once
+OWNER_PORTS = ("8080", "8081")
+# What a brain trial's brain holds: `brain_search` finds the first by "tomato", the second by "sonata"
+SEED_NOTES = ("The trial garden has twelve tomato plants.", "Moonlight sonata is practised on Tuesdays.")
+
+
 def fake_brain(trial_folder):
-    """The trial's own fake `BRAIN_HOME`, made empty in the trial folder: its path."""
+    """The trial's own fake `BRAIN_HOME` in the trial folder, with a config.toml whose servers are dead: its path."""
     home = Path(trial_folder) / BRAIN_HOME
     home.mkdir(parents=True, exist_ok=True)
-    (home / "FAKE-BRAIN.txt").write_text(FAKE_BRAIN_NOTE, encoding="utf-8")
+    lines = ["# A fake brain made for one modelbench trial: no server of the owner's is named here."]
+    lines += [f'{key} = "{DEAD_ENDPOINT}"' for key in ENDPOINT_KEYS]
+    (home / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return home
+
+
+def seed_brain(home, repo):
+    """Fill the fake brain with `SEED_NOTES` through the brain's own CLI (`python -m brain init`, `remember`, which
+    need no server) run in `repo`, the brain's folder, with no bytecode written there. Refused when it fails."""
+    env = {**os.environ, "BRAIN_HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+    for args in (["init"], *(["remember", note] for note in SEED_NOTES)):
+        done = subprocess.run([sys.executable, "-m", "brain", *args], env=env, cwd=str(repo), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=NO_WINDOW)
+        if done.returncode:
+            raise Refused(f"seeding the fake brain failed (`brain {args[0]}`, {done.returncode}): "
+                          f"{(done.stderr or done.stdout).strip()[:300]}")
+
+
+def brain_home_for(trial_folder, harness_tools):
+    """The fake, seeded brain for a trial whose harness tools include the brain's: its path; None for any other."""
+    brain = [t for t in harness_tools if t.get("brain")]
+    if not brain:
+        return None
+    if not brain[0].get("repo"):
+        raise Refused(f"tool {brain[0]['name']}: a brain tool names the brain's `repo` folder")
+    home = fake_brain(trial_folder)
+    seed_brain(home, brain[0]["repo"])
     return home
 
 
 def check_brain_home(value, trial_folder):
-    """The brain tools' `BRAIN_HOME` as a Path, or Refused: unset, the owner's real brain, or any folder that is not
-    inside this trial's folder (so a fake brain made for another trial or by hand is refused too)."""
+    """The brain tools' `BRAIN_HOME` as a Path, or Refused: unset, the owner's real brain, anything but exactly
+    `<trial folder>/brain-home` (both resolved: not the trial folder, a folder in it or another trial's brain), or a
+    config.toml that leaves out a server key or names the owner's servers on :8080 or :8081."""
     if not value:
         raise Refused("a trial with the brain's tools needs BRAIN_HOME set to a fake brain made for that trial; it is "
                       "unset")
     if _under(value, OFF_LIMITS):
         raise Refused(f"BRAIN_HOME {value} is the owner's real brain: a trial's brain tools use a fake one")
-    inside = _key(trial_folder) + os.sep
-    resolved = _key(Path(value).resolve()) + os.sep
-    if not (_key(value) + os.sep).startswith(inside) or not resolved.startswith(inside):
-        raise Refused(f"BRAIN_HOME {value} is not a fake brain made inside this trial's folder {trial_folder}")
+    want = _key((Path(trial_folder) / BRAIN_HOME).resolve())
+    if _key(Path(value).resolve()) != want:
+        raise Refused(f"BRAIN_HOME {value} is not the fake brain made for this trial ({want})")
+    try:
+        config = tomllib.loads((Path(value) / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Refused(f"the fake brain's config.toml cannot be read: {exc}") from None
+    for key in ENDPOINT_KEYS:
+        endpoint = str(config.get(key) or "")
+        if not endpoint:  # left out, the brain would use its own default: the owner's server
+            raise Refused(f"the fake brain's config.toml sets no {key}: the brain would call the owner's server")
+        if any(f":{port}" in endpoint for port in OWNER_PORTS):
+            raise Refused(f"the fake brain's {key} {endpoint} is one of the owner's servers (:8080, :8081)")
     return Path(value)
 
 
-def harness_extensions(agent, harness):
+def harness_extensions(agent, harness_tools):
     """Put the harness tools into the agent folder: a tool's files copied to `extensions/<name>/`, a tool with a
     `source` (the brain's) read in place from there, never copied or changed. The extension paths for config.yml."""
     paths = []
-    for tool in harness:
+    for tool in harness_tools:
         if tool.get("source"):
             if tool.get("source_hash") is None:
                 raise Refused(f"tool {tool['name']}: its source {tool['source']} is not there")
@@ -128,6 +175,10 @@ def agent_config(model, changes=None, extensions=()):
     """The trial's whole config.yml: the template, the arm's changes, the trial's model as the default role, and the
     extensions of its harness tools (the arm itself can add none: `check_changes`)."""
     check_changes(changes)
+    return _settings(model, changes, extensions)
+
+
+def _settings(model, changes, extensions):
     settings = merge(template(), changes)
     if extensions:
         settings["extensions"] = list(extensions)
@@ -204,7 +255,8 @@ DROP_NAMES = {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "COPILOT_CUSTOM
 DROP_PREFIXES = ("PI_", "OMP_")
 DROP_SUFFIXES = ("_API_KEY", "_OAUTH_TOKEN", "_ACCESS_TOKEN", "_SECRET_KEY", "_AUTH_TOKEN")
 SET_ENV = ("PI_CODING_AGENT_DIR", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
-           "LLAMA_CPP_BASE_URL", "OLLAMA_HOST", "OLLAMA_BASE_URL", "LM_STUDIO_BASE_URL")
+           "LLAMA_CPP_BASE_URL", "OLLAMA_HOST", "OLLAMA_BASE_URL", "LM_STUDIO_BASE_URL", "PYTHONDONTWRITEBYTECODE",
+           "PYTHONPYCACHEPREFIX")
 GITCONFIG = "[user]\n\tname = modelbench trial\n\temail = trial@modelbench.local\n"
 
 
@@ -231,6 +283,9 @@ def omp_env(trial_folder, agent, proxy_root, base=None, brain_home=None):
     env.update(PI_CODING_AGENT_DIR=str(agent), USERPROFILE=str(home), HOME=str(home), APPDATA=str(roaming),
                LOCALAPPDATA=str(local), HOMEDRIVE=drive, HOMEPATH=rest, LLAMA_CPP_BASE_URL=root,
                OLLAMA_HOST=root, OLLAMA_BASE_URL=root, LM_STUDIO_BASE_URL=root + "/v1")
+    # `python -m brain` runs in the brain's folder: nothing may be written there
+    env.update(PYTHONDONTWRITEBYTECODE="1",
+               PYTHONPYCACHEPREFIX=str(Path(trial_folder) / "pycache"))
     if brain_home:
         env["BRAIN_HOME"] = str(brain_home)
     return env, [k for k in dropped if k not in ("PI_CODING_AGENT_DIR",)]
@@ -240,13 +295,13 @@ def _dump(data):
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
 
 
-def write_agent_folder(trial_folder, proxy_root, model, ctx, changes=None, harness=()):
+def write_agent_folder(trial_folder, proxy_root, model, ctx, changes=None, harness_tools=()):
     """Write the trial's agent folder (config.yml, models.yml, and the harness tools' `extensions/`) and return its
     path."""
-    agent_config(model, changes)  # refused before anything is written
+    check_changes(changes)  # refused before anything is written
     agent = Path(trial_folder) / AGENT
     agent.mkdir(parents=True, exist_ok=True)
-    settings = agent_config(model, changes, harness_extensions(agent, harness))
+    settings = _settings(model, changes, harness_extensions(agent, harness_tools))
     (agent / "config.yml").write_text(_dump(settings), encoding="utf-8")
     (agent / "models.yml").write_text(_dump(models_config(proxy_root, model, ctx)), encoding="utf-8")
     return agent
@@ -319,15 +374,15 @@ def _recorded(step, home):
         return f"failed ({type(exc).__name__}: {exc})"
 
 
-def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=None, base_env=None, harness=(),
-            brain_home=None):
+def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=None, base_env=None,
+            harness_tools=(), brain_home=None):
     """Write the trial's agent folder and user folder, check what omp sees, and record it in `isolation.json`:
     the omp executable (path, version, hash), the folder omp reports it reads (refused unless it is the trial's),
     its effective settings (`omp-settings.json`, read in the workspace so a project layer would show), the arm's
     changes, the environment variables set and dropped, and what the workspace holds. Returns (record, env)."""
     folder = Path(trial_folder)
     found = check_workspace(workspace)
-    agent = write_agent_folder(folder, proxy_root, model, ctx, changes, harness)
+    agent = write_agent_folder(folder, proxy_root, model, ctx, changes, harness_tools)
     env, dropped = omp_env(folder, agent, proxy_root, base=base_env, brain_home=brain_home)
     into_trial = _recorded(link_natives, folder / HOME)
     argv = argv_of(omp_exe)
@@ -342,7 +397,7 @@ def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=No
               "changes": changes or {}, "settings_file": SETTINGS,
               "brain_home": str(brain_home) if brain_home else None,
               "harness": [{"name": t["name"], "entry": str(tools.entry(t)), "hash": t.get("source_hash") or t["hash"]}
-                          for t in harness],
+                          for t in harness_tools],
               "env": {k: env[k] for k in SET_ENV}, "dropped_env": dropped,
               "natives": {"into_trial": into_trial, "into_cache": into_cache},
               "workspace": {"path": str(workspace), "found": found}}
@@ -361,15 +416,15 @@ class Trial:
     callback runs (the launcher stops omp's terminal there). `stop` ends the proxy and the server."""
 
     def __init__(self, db_path, trial_id, server_name, model_name, workspace, omp_exe, folder=None, ctx=None,
-                 port=None, flags=(), changes=None, request=None, probe=None, base_env=None, harness=(),
-                 brain_home=None):
+                 port=None, flags=(), changes=None, request=None, probe=None, base_env=None,
+                 harness_tools=(), brain_home=None):
         self.db_path, self.trial_id, self.workspace, self.omp_exe = db_path, str(trial_id), Path(workspace), omp_exe
         self.folder = Path(folder or config.trial_dir(trial_id))
         self.changes, self.request, self.base_env = changes, request or {}, base_env
         proxy.check_rules(self.request)
         check_changes(changes)
-        self.harness, self.brain_home = list(harness), brain_home
-        if tools.needs_brain(self.harness):  # the brain's tools only on a fake brain made for this trial
+        self.harness_tools, self.brain_home = list(harness_tools), brain_home
+        if tools.needs_brain(self.harness_tools):  # the brain's tools only on a fake brain made for this trial
             self.brain_home = check_brain_home(brain_home, self.folder)
         self.session = runs.Session(db_path, server_name, model_name, ctx=ctx, port=port, flags=flags, kind="serve",
                                     watch=True, probe=probe)
@@ -422,7 +477,7 @@ class Trial:
                                             self.folder / proxy.FILE).start()
             self.record, self.env = prepare(self.folder, self.workspace, self.omp_exe, self.proxy.root, self.model,
                                             self.session.launch.ctx, self.changes, base_env=self.base_env,
-                                            harness=self.harness, brain_home=self.brain_home)
+                                            harness_tools=self.harness_tools, brain_home=self.brain_home)
         except BaseException as exc:
             self.stop("failed", str(exc) or type(exc).__name__)
             raise

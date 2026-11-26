@@ -489,7 +489,11 @@ def anyio_backend():
     return "asyncio"
 
 
+
 # harness tools and the brain's tools (benchmarking ticket 36)
+
+STUB_BRAIN = TESTS / "stub_brain"  # a `python -m brain` stand-in: init and remember log into BRAIN_HOME
+
 
 def harness_tool(tmp_path, monkeypatch, name="peek", brain=False, source=None):
     """A harness tool in a library of our own: an extension file, or (`source`) one read in place from outside."""
@@ -500,6 +504,7 @@ def harness_tool(tmp_path, monkeypatch, name="peek", brain=False, source=None):
     spec = {"name": name, "kind": "harness", "description": "d", "entry": "index.ts", "brain": brain}
     if source:
         spec["source"] = str(source)
+        spec["repo"] = str(STUB_BRAIN)
     else:
         spec["files"] = ["index.ts"]
         (folder / "index.ts").write_text(f"// {name}\n", encoding="utf-8")
@@ -511,7 +516,7 @@ def harness_tool(tmp_path, monkeypatch, name="peek", brain=False, source=None):
 def test_a_harness_tool_lands_in_the_trials_agent_folder_and_nowhere_else(tmp_path, monkeypatch):
     tool = harness_tool(tmp_path, monkeypatch)
     trial = tmp_path / "t1"
-    agent = ti.write_agent_folder(trial, PROXY, "qwen-9b", 8192, harness=[tool])
+    agent = ti.write_agent_folder(trial, PROXY, "qwen-9b", 8192, harness_tools=[tool])
 
     ext = agent / "extensions" / "peek" / "index.ts"
     assert ext.read_text(encoding="utf-8") == "// peek\n"
@@ -525,38 +530,77 @@ def test_a_brain_tool_loads_from_its_source_read_only_with_its_hash_recorded(tmp
     from modelbench import tools
 
     source = tmp_path / "brain-pi"
-    source.mkdir()
+    (source / "node_modules" / "dep").mkdir(parents=True)
     (source / "index.ts").write_text("// brain\n", encoding="utf-8")
+    (source / "node_modules" / "dep" / "x.js").write_text("1", encoding="utf-8")
     tool = harness_tool(tmp_path, monkeypatch, "brain", brain=True, source=source)
-    agent = ti.write_agent_folder(tmp_path / "t1", PROXY, "m", 8192, harness=[tool])
+    agent = ti.write_agent_folder(tmp_path / "t1", PROXY, "m", 8192, harness_tools=[tool])
 
     assert not (agent / "extensions").exists()  # read in place, never copied
     settings = yaml.safe_load((agent / "config.yml").read_text(encoding="utf-8"))
     assert settings["extensions"] == [str(source / "index.ts")]
-    assert tool["source_hash"] == tools.tree_hash(source)
+    assert tool["source_hash"] == tools.tree_hash(source, skip=tools.SOURCE_SKIP)
+    (source / "node_modules" / "dep" / "x.js").write_text("2", encoding="utf-8")  # installed dependencies: not code
+    assert tools.load("brain")["source_hash"] == tool["source_hash"]
+    (source / "index.ts").write_text("// changed\n", encoding="utf-8")
+    assert tools.load("brain")["source_hash"] != tool["source_hash"]
 
 
-def test_a_brain_tool_trial_needs_a_fake_brain_home_made_for_that_trial(tmp_path):
+def test_the_fake_brain_names_no_endpoint_of_the_owners_servers(tmp_path):
+    import tomllib
+
+    home = ti.fake_brain(tmp_path / "t1")
+    config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+    assert {"llm_endpoint", "embed_endpoint"} <= set(config)  # every endpoint key brain/ reads (config.example.toml)
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    assert "8080" not in text and "8081" not in text
+    assert ti.check_brain_home(home, tmp_path / "t1") == home
+    (home / "config.toml").write_text('llm_endpoint = "http://127.0.0.1:8080"\nembed_endpoint = "http://127.0.0.1:9"\n',
+                                      encoding="utf-8")
+    with pytest.raises(ti.Refused, match="8080"):
+        ti.check_brain_home(home, tmp_path / "t1")
+    (home / "config.toml").write_text('embed_endpoint = "http://127.0.0.1:9"\n', encoding="utf-8")  # no llm one: the
+    with pytest.raises(ti.Refused, match="llm_endpoint"):  # brain's default is 8080
+        ti.check_brain_home(home, tmp_path / "t1")
+
+
+def test_a_brain_tool_trial_needs_exactly_the_fake_brain_made_for_that_trial(tmp_path):
     folder = tmp_path / "t1"
     fake = ti.fake_brain(folder)
-    assert ti.check_brain_home(fake, folder) == fake
-    for bad in (None, "", "D:/brain-data", "D:/brain-data/vault", "D:/brain", tmp_path / "t2" / "brain-home",
-                tmp_path):
+    other = ti.fake_brain(tmp_path / "t2")
+    sub = fake / "logs"
+    sub.mkdir()
+    for bad in (None, "", "D:/brain-data", "D:/brain-data/vault", "D:/brain", other, tmp_path, folder, sub,
+                folder / ".." / "t2" / "brain-home"):
         with pytest.raises(ti.Refused):
             ti.check_brain_home(bad, folder)
+    assert ti.check_brain_home(folder / "." / "brain-home", folder) == folder / "." / "brain-home"
 
 
 def test_a_trial_with_a_brain_tool_is_refused_without_a_fake_brain_home(tmp_path, monkeypatch):
     tool = harness_tool(tmp_path, monkeypatch, "brain", brain=True, source=tmp_path)
-    kw = dict(workspace=tmp_path / "ws", omp_exe=STUB_OMP, folder=tmp_path / "t1", harness=[tool])
+    kw = dict(workspace=tmp_path / "ws", omp_exe=STUB_OMP, folder=tmp_path / "t1", harness_tools=[tool])
     for bad in (None, Path("D:/brain-data")):
         with pytest.raises(ti.Refused, match="BRAIN_HOME"):
             ti.Trial(str(tmp_path / "db"), "1", "s", "m", brain_home=bad, **kw)
 
 
-def test_the_brain_tools_get_the_fake_brain_home_and_other_trials_none(tmp_path):
+def test_a_brain_tool_trial_gets_a_seeded_fake_brain_and_other_trials_none(tmp_path, monkeypatch):
+    brain = harness_tool(tmp_path, monkeypatch, "brain", brain=True, source=tmp_path)
+    peek = harness_tool(tmp_path, monkeypatch, "peek")
+    assert ti.brain_home_for(tmp_path / "t0", [peek]) is None and not (tmp_path / "t0").exists()
+    home = ti.brain_home_for(tmp_path / "t1", [brain])
+    assert home == tmp_path / "t1" / "brain-home"
+    rows = [json.loads(line) for line in (home / "stub-brain.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["argv"][0] for r in rows] == ["init", *["remember"] * len(ti.SEED_NOTES)]
+    assert [r["argv"][1] for r in rows[1:]] == list(ti.SEED_NOTES)
+    assert {r["cwd"] for r in rows} == {str(STUB_BRAIN)} and {r["bytecode"] for r in rows} == {"1"}
+
+
+def test_the_brain_tools_get_the_fake_brain_home_and_no_bytecode_is_written(tmp_path):
     base = {"BRAIN_HOME": "D:/brain-data", "PATH": "x"}
     env, _ = ti.omp_env(tmp_path / "t1", tmp_path / "a", PROXY, base=base, brain_home=tmp_path / "fb")
     assert env["BRAIN_HOME"] == str(tmp_path / "fb")
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1" and Path(env["PYTHONPYCACHEPREFIX"]).parent == tmp_path / "t1"
     env, dropped = ti.omp_env(tmp_path / "t2", tmp_path / "a", PROXY, base=base)
     assert "BRAIN_HOME" not in env and "BRAIN_HOME" in dropped

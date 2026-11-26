@@ -4,3 +4,4 @@ description = "The brain's tools (brain_search, ...) from D:/brain/brain-pi, on 
 entry = "index.ts"
 source = "D:/brain/brain-pi"
 brain = true
+repo = "D:/brain"

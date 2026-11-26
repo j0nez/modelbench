@@ -6,7 +6,8 @@ so far: `script`, a file put in the workspace that the agent runs with bash, its
 `harness` (ticket 36), a Pi/omp extension that registers real tools, put in the trial's own agent folder (never the
 owner's) and listed in its `extensions`: `entry` is the extension's file, `files` the files behind it, or `source` a
 folder outside the library read in place, never copied or changed, its hash recorded (the brain's tools, in
-`D:/brain/brain-pi`, with `brain = true`: such a trial needs a fake `BRAIN_HOME`, see `trial_isolation`). The same
+`D:/brain/brain-pi`, with `brain = true` and `repo` the brain's folder, where `python -m brain` runs: such a trial
+needs a fake `BRAIN_HOME`, see `trial_isolation`). The same
 ability can come as a script or as a harness tool, which an experiment compares. Library tools are generic and
 deterministic: they work on any project
 of their kind (any browser game), never on one brief. The loop scripts in `experiments/` read `shot.mjs` from here, so
@@ -23,12 +24,18 @@ KINDS = ("script", "harness")
 FILE = "tool.toml"
 
 
-def tree_hash(folder):
+# Left out of the hash of a source read in place: installed dependencies and caches are not the source's own code (the
+# brain's tools may get a node_modules or __pycache__ without the code changing), and can be huge.
+SOURCE_SKIP = ("node_modules", "__pycache__", ".git")
+
+
+def tree_hash(folder, skip=()):
     """sha256 over every file under `folder` (its relative path and bytes), so a changed, added or removed file
-    changes it."""
+    changes it; files under a folder named in `skip` are left out."""
     digest = hashlib.sha256()
     folder = Path(folder)
-    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()
+                       and not set(p.relative_to(folder).parts) & set(skip)):
         digest.update(path.relative_to(folder).as_posix().encode("utf-8") + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
@@ -55,7 +62,7 @@ def load(name):
     out = {**tool, "folder": folder, "hash": tree_hash(folder)}
     if tool.get("source"):  # read in place: the hash of what was there (None: not there, the trial is refused)
         source = Path(tool["source"])
-        out["source_hash"] = tree_hash(source) if source.is_dir() else None
+        out["source_hash"] = tree_hash(source, SOURCE_SKIP) if source.is_dir() else None
     return out
 
 
