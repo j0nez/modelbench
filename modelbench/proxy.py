@@ -207,3 +207,62 @@ def as_text(rows, bodies=False):
             lines.append("     received:  " + json.dumps(r["received"], ensure_ascii=False))
             lines.append("     forwarded: " + json.dumps(r["forwarded"], ensure_ascii=False))
     return "\n".join(lines)
+
+
+# Network soft-off (ticket 34, Q41): a trial's agent and its children get this proxy as HTTP(S)_PROXY / ALL_PROXY and
+# the request proxy as the one NO_PROXY exception, so a client that honours the variables reaches the request proxy
+# only. Everything else, the brain's servers and freellmapi on localhost included, lands here: refused (403) and
+# logged. A process that ignores the variables is not stopped: this is soft-off, not a firewall.
+NETWORK_FILE = "network.jsonl"
+
+
+class DenyProxy:
+    """Refuses every request or CONNECT that reaches it and logs it as a line of `log_file`: UTC time, method, target
+    (the URL, or host:port of a CONNECT)."""
+
+    def __init__(self, log_file, host="127.0.0.1"):
+        self.log_file = log_file
+        self.lock = threading.Lock()
+        self.server = ThreadingHTTPServer((host, 0), self._handler())
+        self.server.daemon_threads = True
+        self.thread = None
+
+    @property
+    def root(self):
+        host, port = self.server.server_address[:2]
+        return f"http://{host}:{port}"
+
+    def start(self):
+        self.log_file.parent.mkdir(parents=True, exist_ok=True)
+        self.log_file.touch()
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _log(self, row):
+        with self.lock, open(self.log_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def _handler(self):
+        deny = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _refuse(self):
+                try:
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                except (OSError, ValueError):
+                    pass
+                deny._log({"utc": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                           "method": self.command, "target": self.path})
+                self.send_error(403, "network is soft-off for this trial")
+
+            do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_CONNECT = _refuse
+
+        return Handler

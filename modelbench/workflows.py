@@ -1,9 +1,10 @@
 """Workflows (benchmarking ticket 22): the steps from an idea to the end product, with the tools the agent gets.
 
 A workflow is `<home>/workflows/<name>/workflow.toml`: name, version, description, steps, tools (library tool names
-every trial of it gets ticked), and a time limit (`time_limit_s`, 0 for none until ticket 34). The library
-(`library/workflows`) seeds the ones the home lacks. Step kinds so far: `omp-session`, one omp session in goal mode
-with its `goal` text. A trial keeps the copy it ran with; the editor (ticket 28) makes new versions.
+every trial of it gets ticked), and a time limit (`time_limit_s`, 0 for none; the library's is 2 h, ticket 34: the
+trial stops there with the end "time"). The library (`library/workflows`) seeds the ones the home
+lacks. Step kinds so far: `omp-session`, one omp session in goal mode with its `goal` text. A trial keeps the copy it
+ran with; the editor (ticket 28) makes new versions.
 
 Not the sessions suite's harness settings (`quality/workflow.py`), which the glossary does not call a workflow.
 """
@@ -50,6 +51,9 @@ def validate(workflow):
                              f"{', '.join(STEP_KINDS)}")
         if step["kind"] == "omp-session" and not str(step.get("goal") or "").strip():
             raise ValueError(f"step {step.get('name')!r}: an omp session needs its goal")
+    limit = workflow.get("time_limit_s", 0)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError(f"time_limit_s is whole seconds, 0 for none, not {limit!r}")
     if len({s.get("name") for s in steps}) < len(steps):
         raise ValueError("each step has its own name")
     for name in workflow.get("tools") or []:

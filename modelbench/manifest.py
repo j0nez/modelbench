@@ -133,11 +133,13 @@ def _trial(run):
     copies, state = folder / "copies.json", folder / "trial.json"
     return {"folder": folder.as_posix(), "brief": cfg.get("brief"), "workflow": cfg.get("workflow"),
             "profile": cfg.get("profile"), "arm": cfg.get("arm"), "notes": cfg.get("notes"), "tags": cfg.get("tags"),
+            "network": cfg.get("network"), "time_limit_s": cfg.get("time_limit_s"),
             "copies": json.loads(copies.read_text(encoding="utf-8")) if copies.exists() else None,
             "server_run": (run["result"] or {}).get("server_run"),
             "state": json.loads(state.read_text(encoding="utf-8")).get("status") if state.exists() else None,
             "where": {"workspace": "workspace", "sessions": "sessions", "terminal_log": "terminal.log",
-                      "requests": proxy.FILE, "isolation": "isolation.json", "intervened": "intervened.jsonl"}}
+                      "requests": proxy.FILE, "network_log": proxy.NETWORK_FILE, "isolation": "isolation.json",
+                      "intervened": "intervened.jsonl"}}
 
 
 def _proxy_log(run_id):

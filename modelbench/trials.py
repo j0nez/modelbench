@@ -43,9 +43,15 @@ from .trial_isolation import STATE, Refused, Trial, check_changes
 COPIES = "copies.json"
 KIND = "trial"  # runs.kind of a trial
 # what an arm may change for a trial: the server's start settings, extra flags, ctx, the sampler (start flags and
-# forced by the proxy, as for suite runs), the proxy's rules, and omp's settings (ticket 19's agent folder)
-CHANGES = ("start", "flags", "ctx", "sampler", "request", "omp")
+# forced by the proxy, as for suite runs), the proxy's rules, omp's settings (ticket 19's agent folder), and
+# `network` (true or false: whether the agent has network, over the brief's setting; ticket 34)
+CHANGES = ("start", "flags", "ctx", "sampler", "request", "omp", "network")
 FIRST_COMMIT = "The trial's start: the brief's prompt, references, assets and files, and the tools"
+
+
+def network_mark(on):
+    """How a trial's network is recorded: "on", or "soft-off" (ticket 34)."""
+    return "on" if on else "soft-off"
 
 
 def default_tools(brief, workflow):
@@ -129,6 +135,9 @@ def enqueue(store, brief, profile, workflow="one-session", models=None, changes=
     changes = dict(changes or {})
     if unknown := [k for k in changes if k not in CHANGES]:
         raise RunError(f"{unknown[0]!r} is not a trial's arm change; the changes are {', '.join(CHANGES)}")
+    if "network" in changes and not isinstance(changes["network"], bool):
+        raise RunError(f"the arm's network is true or false, not {changes['network']!r}")
+    network = changes["network"] if "network" in changes else bool(b["network"])
     steps = [s["name"] for s in w["steps"]]
     if len(steps) > 1:  # nothing would run the later steps yet: refused rather than silently left out
         raise RunError(f"workflow {workflow!r} has {len(steps)} steps; a trial runs a workflow of one step until a "
@@ -168,7 +177,8 @@ def enqueue(store, brief, profile, workflow="one-session", models=None, changes=
     server = store.server(p["server"])
     cfg = {"brief": brief, "workflow": workflow, "profile": profile,
            "arm": {"models": models, "changes": changes, "tools": chosen},
-           "flags": flags, "request": rules, "notes": notes or "", "tags": [t for t in tags if t]}
+           "flags": flags, "request": rules, "notes": notes or "", "tags": [t for t in tags if t],
+           "network": network_mark(network), "time_limit_s": w["time_limit_s"]}
     run_id = store.new_run(KIND, status="queued", config=cfg, model_id=model["id"], server_id=server["id"],
                            family=runs.FAMILIES[kind], ctx=arm["ctx"] or model["ctx"] or runs.DEFAULT_CTX,
                            queued_at=time.time())
@@ -227,7 +237,7 @@ def execute(store, run_id, probe=None, poll=0.5):
         trial = Trial(store.path, str(run_id), store.server_by_id(run["server_id"])["name"],
                       cfg["arm"]["models"][step["name"]], built["workspace"], exe, folder=folder, ctx=run["ctx"],
                       flags=cfg["flags"], changes=cfg["arm"]["changes"].get("omp"), request=cfg["request"],
-                      probe=probe)
+                      probe=probe, network=cfg.get("network") == network_mark(True))
         stoppers = []
         trial.on_abort(lambda reason: [t.stop() for t in stoppers])  # the memory guard stops omp's terminal
         trial.start()
@@ -240,9 +250,15 @@ def execute(store, run_id, probe=None, poll=0.5):
         term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder)
         stoppers.append(term)
         status = None
+        limit = workflows.load(cfg["workflow"])["time_limit_s"]  # the workflow's, 0 for none
+        deadline = time.monotonic() + limit if limit else None
         while term.alive and not trial.wait(poll):
             if store.run(run_id)["cancel_requested"]:
                 status, error = "cancelled", "cancelled while it ran"
+                break
+            if deadline and time.monotonic() >= deadline:  # omp may sit idle at its prompt after its goal (run 298)
+                status, error = "done", None
+                result["end"], result["time_limit_s"] = "time", limit
                 break
         if trial.wait(0) and _state(folder).get("status") == "aborted-memory":
             status, error = "aborted-memory", _state(folder).get("error")
@@ -278,7 +294,10 @@ def _end(store, run_id, folder, trial, term, status, error, result):
         folder.mkdir(parents=True, exist_ok=True)
         _write_json(folder / STATE, {"id": str(run_id), **_state(folder), "status": status, "error": error,
                                      "ended": time.time()})
-    result["end"] = status
+    result.setdefault("end", status)  # "time": the limit ended it; the trial finished and the gate judges the workspace
+    if result["end"] != status and folder.is_dir():
+        _write_json(folder / STATE, {**_state(folder), "end": result["end"],
+                                     "time_limit_s": result.get("time_limit_s")})
     result["intervened"] = len(trial_terminal.intervened(folder))
     store.finish_run(run_id, status, error=error, result=result, exit_code=result.get("omp_exit_code"))
     manifest.record(store, run_id)
