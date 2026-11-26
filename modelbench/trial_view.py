@@ -9,7 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import config, proxy, trial_isolation, trial_stats
+from . import config, proxy, trial_isolation, trial_stats, trials
 
 SCREENS = Path("screens")  # in the workspace: the page tools save `<label>.png` here, a copy of each in `history/`
 HIDDEN = {".git", "node_modules"}  # left out of the folder tree
@@ -26,24 +26,56 @@ def screens(trial):
     """{latest, history}: `latest` the newest screenshot's name in `workspace/screens/` (else the last history frame;
     None when there is none), `history` [{name, repeat}] in order, `repeat` True for a frame whose content an earlier
     frame has."""
-    base = Path(trial) / "workspace" / SCREENS
-    top = sorted((p for p in base.glob("*.png") if p.is_file()), key=lambda p: p.stat().st_mtime) \
-        if base.is_dir() else []
+    workspace = Path(trial) / "workspace"
+    base = workspace / SCREENS
+    top = sorted(_pngs(base, workspace), key=lambda p: p.stat().st_mtime)
     seen, history = set(), []
-    for path in sorted((base / "history").glob("*.png")) if (base / "history").is_dir() else []:
-        digest = hashlib.sha1(path.read_bytes()).hexdigest()
+    for path in _pngs(base / "history", workspace):
+        digest = _digest(path)
         history.append({"name": path.name, "repeat": digest in seen})
         seen.add(digest)
     latest = top[-1].name if top else (history[-1]["name"] if history else None)
     return {"latest": latest, "history": history}
 
 
+def _pngs(folder, within):
+    """The `.png` files directly in `folder`, by name, that really lie inside the folder `within` (the workspace): a
+    link the agent planted that leads out is not a screenshot."""
+    try:
+        root = Path(within).resolve()
+        if not folder.is_dir() or root not in folder.resolve().parents:
+            return []
+        found = sorted(folder.glob("*.png"))
+        return [p for p in found if p.is_file() and root in p.resolve().parents]
+    except OSError:
+        return []
+
+
+_HASHES = {}  # path -> ((size, mtime_ns), sha1): a screenshot is read again only when it changed
+
+
+def _sha1(path):
+    return hashlib.sha1(Path(path).read_bytes()).hexdigest()
+
+
+def _digest(path):
+    stat = path.stat()
+    key = (stat.st_size, stat.st_mtime_ns)
+    cached = _HASHES.get(str(path))
+    if cached is None or cached[0] != key:
+        cached = _HASHES[str(path)] = (key, _sha1(path))
+    return cached[1]
+
+
 def screen_path(trial, name, history=False):
-    """The file of screenshot `name` (a bare file name; ValueError otherwise), or None when it is not there."""
+    """The file of screenshot `name` (a bare file name; ValueError otherwise), or None when it is not there or not
+    inside the trial's screens folder (a planted link)."""
     if not name or name != Path(name).name or not name.endswith(".png"):
         raise ValueError(f"not a screenshot name: {name!r}")
-    path = Path(trial) / "workspace" / SCREENS / ("history" if history else "") / name
-    return path if path.is_file() else None
+    workspace = Path(trial) / "workspace"
+    base = workspace / SCREENS
+    found = _pngs(base / "history" if history else base, workspace)
+    return next((p for p in found if p.name == name), None)
 
 
 def tree(workspace, limit=MAX_TREE):
@@ -111,12 +143,13 @@ def request_log(trial, limit=LOG_ROWS):
             rows = proxy.read_log(path)
         except ValueError:  # cut off mid-write
             rows = _LOGS.get(str(path), (None, []))[1]
-        _LOGS.clear()
         _LOGS[str(path)] = (key, rows)
+        while len(_LOGS) > 8:  # a few trials' logs at most; the oldest goes
+            _LOGS.pop(next(iter(_LOGS)))
     rows = _LOGS[str(path)][1]
     keep = ("utc", "method", "path", "status", "prompt_tokens", "completion_tokens", "tool_bytes", "ms")
     return {"total": len(rows), "rows": [{**{k: r.get(k) for k in keep},
-                                          "changed": proxy._changes(r.get("received"), r.get("forwarded"))}
+                                          "changed": proxy.changed_fields(r.get("received"), r.get("forwarded"))}
                                          for r in rows[-limit:]]}
 
 
@@ -124,7 +157,7 @@ def stats(store, run_id):
     """A trial's numbers: the stored ones of a finished trial, else collected now from what it has so far."""
     run = store.run(run_id)
     stored = (run.get("result") or {}).get("stats")
-    if stored is not None and run["status"] not in ("running", "queued"):
+    if stored is not None and run["status"] not in trials.RUNNING:
         return stored
     return trial_stats.collect(store, run_id)
 

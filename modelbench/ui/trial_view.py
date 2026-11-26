@@ -21,15 +21,16 @@ from .. import app, proxy, trial_stats, trial_terminal, trials
 from .. import trial_view as data
 from .trial_terminal import terminal_panel, trial_settings
 
+RUNNING = trials.RUNNING
+
 LIVE_EVERY = 2.0  # seconds between two reads of a running trial's folder
 STATS_EVERY = 5  # ... of which the stats (they read every session log) are collected every this many reads
-RUNNING = ("running", "queued")
 
 
 @nice_app.get("/trial-files/{trial_id}/{where}/{name}")
 def trial_file(trial_id: str, where: str, name: str):
     """A screenshot of a trial (`screen`: workspace/screens, `history`: its history folder) for the page's images."""
-    if not trial_id.isdigit() or where not in ("screen", "history"):
+    if not (trial_id.isascii() and trial_id.isdigit()) or where not in ("screen", "history"):
         raise HTTPException(404)
     try:
         path = data.screen_path(data.folder(trial_id), name, history=where == "history")
@@ -150,7 +151,7 @@ def _requests(run_id):
 
 def trial_view_page(trial_id: str):
     with app.store() as s:
-        run = s.run(int(trial_id)) if trial_id.isdigit() else None
+        run = s.run(int(trial_id)) if trial_id.isascii() and trial_id.isdigit() else None
     if run is None or run["kind"] != trials.KIND:
         ui.label(f"No trial {trial_id}.").classes("text-sm")
         return

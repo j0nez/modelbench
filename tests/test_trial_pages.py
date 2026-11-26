@@ -1,7 +1,9 @@
 """The trial live view, list and clone form in NiceGUI's user simulation (ticket 24). Stored trials from
 `trial_stub.py`; a stub agent under a real pseudo-terminal plays the running trial. No model, no browser."""
 
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -50,6 +52,7 @@ async def test_a_finished_trial_shows_its_stored_data(store):
         await user.should_see(f"Trial {run_id}")
         await user.should_see("No live terminal")  # finished: stored data only
         await user.should_see("turns 7")
+        await user.should_see("Gate: fails")
         await user.should_see("loads-clean")
         await user.should_see("console error x")
         await user.should_see("003-final.png (repeat)")  # the repeated frame is marked
@@ -77,6 +80,10 @@ async def test_a_running_trial_shows_its_terminal_and_follows_new_screenshots_an
             await user.should_see("No gate verdict yet")
             (folder / "workspace" / "screens" / "history" / "004-new.png").write_bytes(PNG_A + b"new")
             (folder / "workspace" / "later.txt").write_text("later", encoding="utf-8")
+            newest = folder / "workspace" / "screens" / "newest.png"
+            newest.write_bytes(PNG_A + b"newest")
+            os.utime(newest, (time.time() + 60, time.time() + 60))
+            await user.should_see("latest: newest.png", retries=60)
             await user.should_see("4 frames", retries=60)
             await user.should_see("later.txt", retries=60)
     finally:

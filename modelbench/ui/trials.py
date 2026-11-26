@@ -13,7 +13,7 @@ def trial_launch_page(clone_id: str | None = None):
     spec = None
     if clone_id is not None:  # a clone: the form starts as the stored trial was (ticket 24)
         with app.store() as s:
-            source = s.run(int(clone_id)) if clone_id.isdigit() else None
+            source = s.run(int(clone_id)) if clone_id.isascii() and clone_id.isdigit() else None
         if source is None or source["kind"] != trials.KIND:
             ui.label(f"No trial {clone_id} to clone.").classes("text-sm")
             return

@@ -52,6 +52,7 @@ COPIES = "copies.json"
 VERDICT = "verdict.json"  # the gate's result on the workspace, in the trial folder
 STATS = "stats.json"  # trial_stats.collect at the end
 KIND = "trial"  # runs.kind of a trial
+RUNNING = ("running", "queued")  # a trial in these statuses has not ended
 # what an arm may change for a trial: the server's start settings, extra flags, ctx, the sampler (start flags and
 # forced by the proxy, as for suite runs), the proxy's rules, omp's settings (ticket 19's agent folder), and
 # `network` (true or false: whether the agent has network, over the brief's setting; ticket 34)
@@ -397,10 +398,8 @@ def filter_trials(store, brief=None, workflow=None, model=None, tag=None, interv
     tag, whether the owner typed into it (`intervened`, whether or not it was added since) and
     its network (True: on)."""
     out = []
-    for run in store.runs(limit=limit * 5):
+    for run in store.runs(limit=1_000_000, kind=KIND):
         cfg = run.get("config") or {}
-        if run["kind"] != KIND:
-            continue
         if brief and cfg.get("brief") != brief or workflow and cfg.get("workflow") != workflow:
             continue
         if model and model not in (cfg.get("arm", {}).get("models") or {}).values():
@@ -415,16 +414,6 @@ def filter_trials(store, brief=None, workflow=None, model=None, tag=None, interv
     return out[:limit]
 
 
-def _flat(data, prefix=""):
-    out = {}
-    for key, value in (data or {}).items():
-        if isinstance(value, dict) and value:
-            out.update(_flat(value, f"{prefix}{key}."))
-        else:
-            out[prefix + key] = value
-    return out
-
-
 def settings_of(run):
     """A trial run's settings as {field: value}, the fields `diff` compares: brief, workflow, profile, `model.<step>`,
     tools, network, time_limit_s, ctx, flags, `changes.<key>...` and `request.<rule>...`. Notes and tags are labels,
@@ -435,8 +424,8 @@ def settings_of(run):
            "tools": sorted(arm.get("tools") or []), "network": bool(cfg.get("network")),
            "time_limit_s": cfg.get("time_limit_s"), "ctx": run.get("ctx"), "flags": cfg.get("flags") or []}
     out.update({f"model.{step}": name for step, name in (arm.get("models") or {}).items()})
-    out.update(_flat({k: v for k, v in (arm.get("changes") or {}).items() if k != "network"}, "changes."))
-    out.update(_flat(cfg.get("request"), "request."))
+    out.update(ti._flat({k: v for k, v in (arm.get("changes") or {}).items() if k != "network"}, "changes."))
+    out.update(ti._flat(cfg.get("request"), "request."))
     return out
 
 
@@ -449,11 +438,14 @@ def diff(run_a, run_b):
 
 def clone_spec(run):
     """What `enqueue` takes to queue the same trial again, from a stored run: the launcher's prefill."""
-    cfg = run["config"]
-    arm = cfg["arm"]
-    return {"brief": cfg["brief"], "profile": cfg["profile"], "workflow": cfg["workflow"],
-            "models": dict(arm["models"]), "changes": json.loads(json.dumps(arm["changes"])),
-            "ticked": list(arm["tools"]), "notes": cfg.get("notes") or "", "tags": list(cfg.get("tags") or [])}
+    try:
+        cfg = run["config"]
+        arm = cfg["arm"]
+        return {"brief": cfg["brief"], "profile": cfg["profile"], "workflow": cfg["workflow"],
+                "models": dict(arm["models"]), "changes": json.loads(json.dumps(arm["changes"])),
+                "ticked": list(arm["tools"]), "notes": cfg.get("notes") or "", "tags": list(cfg.get("tags") or [])}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RunError(f"run {run.get('id')} cannot be cloned: its record has no {exc}") from None
 
 
 FIELDS = ("brief", "workflow", "profile", "notes", "tags", "tools", "model.<step>", "changes.<key>")
@@ -461,16 +453,18 @@ FIELDS = ("brief", "workflow", "profile", "notes", "tags", "tools", "model.<step
 
 def clone(store, run_id, field, value):
     """Queue a copy of trial `run_id` with one field changed: `brief`, `workflow`, `profile`, `notes`, `tags` (a
-    list), `tools` (a list), `model.<step>` or `changes.<key>` (None takes that change away). A profile change keeps
-    the steps' models as recorded. Everything is checked as `enqueue` checks it; the new run id."""
+    list), `tools` (a list), `model.<step>` or `changes.<key>` (None takes that change away). A workflow change keeps
+    the models of the steps the new workflow also has, a profile change the models as recorded. Everything is checked
+    as `enqueue` checks it; the new run id."""
     run = store.run(run_id)
     if run is None or run["kind"] != KIND:
         raise RunError(f"run {run_id} is not a trial")
     spec = clone_spec(run)
     if field in ("brief", "workflow", "profile", "notes", "tags"):
         spec[field] = value
-        if field == "workflow":
-            spec["models"] = {}  # another workflow has other steps: the profile's model for each
+        if field == "workflow":  # models of steps the new workflow still has stay; the others take the profile's
+            steps = {s["name"] for s in _loaded(workflows.load, "workflow", value)["steps"]}
+            spec["models"] = {step: model for step, model in spec["models"].items() if step in steps}
     elif field == "tools":
         spec["ticked"] = value
     elif field.startswith("model.") and len(field) > 6:

@@ -115,3 +115,95 @@ def test_the_settings_differ_from_a_fixture_live_config(store, tmp_path, monkeyp
     monkeypatch.setattr(trial_isolation, "LIVE_CONFIG", tmp_path / "missing.yml")
     assert trial_view.settings(store.run(run_id))["live_diff"] is None
     assert json.dumps(info)  # plain data
+
+
+# review fixes
+
+def _link(link, target):
+    """A directory link (a symlink, or a junction where symlinks need a privilege) from `link` to `target`."""
+    import os
+    import subprocess
+
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+
+
+def test_a_link_planted_under_screens_is_not_listed_or_served(store, tmp_path):
+    import shutil
+
+    run_id = make_trial(store)
+    folder = trial_view.folder(run_id)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.png").write_bytes(b"\x89PNGsecret")
+    shutil.rmtree(folder / "workspace" / "screens" / "history")
+    _link(folder / "workspace" / "screens" / "history", outside)
+    assert trial_view.screens(folder)["history"] == []
+    assert trial_view.screen_path(folder, "secret.png", history=True) is None
+    assert trial_view.screens(folder)["latest"] == "final.png"
+
+
+def test_screenshots_are_hashed_once_while_they_do_not_change(store, monkeypatch):
+    run_id = make_trial(store)
+    folder = trial_view.folder(run_id)
+    calls = []
+    real = trial_view._sha1
+    monkeypatch.setattr(trial_view, "_sha1", lambda path: calls.append(path) or real(path))
+    trial_view.screens(folder)
+    first = len(calls)
+    trial_view.screens(folder)
+    assert first == 3 and len(calls) == first
+    changed = folder / "workspace" / "screens" / "history" / "003-final.png"
+    changed.write_bytes(changed.read_bytes() + b"more")
+    trial_view.screens(folder)
+    assert len(calls) == first + 1
+
+
+def test_a_changed_request_log_does_not_evict_another_trials_cache(store, monkeypatch):
+    a, b = make_trial(store), make_trial(store)
+    fa, fb = trial_view.folder(a), trial_view.folder(b)
+    reads = []
+    real = trial_view.proxy.read_log
+    monkeypatch.setattr(trial_view.proxy, "read_log", lambda path: reads.append(path) or real(path))
+    trial_view.request_log(fa)
+    trial_view.request_log(fb)
+    with open(fa / "requests.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"utc": "2026-11-26T10:00:09.000Z", "status": 200}) + "\n")
+    trial_view.request_log(fa)
+    trial_view.request_log(fb)
+    assert len(reads) == 3  # a, b, then a again; b stayed cached
+
+
+def test_the_filter_returns_up_to_the_limit_of_trials_among_many_other_runs(store):
+    ids = [make_trial(store, folder=False) for _ in range(3)]
+    for _ in range(30):
+        store.new_run("suite", status="done")
+    assert sorted(r["id"] for r in trials.filter_trials(store, limit=3)) == ids
+
+
+def test_a_workflow_or_profile_clone_differs_in_that_one_field_only(served):
+    import shutil
+
+    from modelbench import config, workflows
+
+    store = served
+    store.add_profile("fake-9b-b", "fake-llama", "9b", ctx=4096)
+    workflows.names()
+    shutil.copytree(workflows.root() / "one-session", config.home() / "workflows" / "other")
+    first = trials.enqueue(store, "deep-game", "fake-9b", models={"session": "4b"})
+    a = store.run(first)
+    for field, value in (("workflow", "other"), ("profile", "fake-9b-b")):
+        b = store.run(trials.clone(store, first, field, value))
+        assert [r["field"] for r in trials.diff(a, b)] == [field]
+        assert b["config"]["arm"]["models"] == {"session": "4b"}  # the models stay
+
+
+def test_a_malformed_stored_trial_cannot_be_cloned(store):
+    run_id = make_trial(store, folder=False)
+    store.update_run(run_id, config={"brief": "deep-game"})
+    with pytest.raises(RunError, match="cannot be cloned"):
+        trials.clone_spec(store.run(run_id))
+    with pytest.raises(RunError):
+        trials.clone(store, run_id, "notes", "x")
