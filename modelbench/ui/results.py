@@ -2,7 +2,7 @@
 
 from nicegui import run, ui
 
-from .. import app, compare, views, worker
+from .. import app, bundle, compare, views, worker
 from ..quality import viewer
 from ..runs import RunError
 from .shared import (
@@ -236,6 +236,11 @@ def run_page(run_id: str):
                 compare.run_json, run_id, f"modelbench-run-{run_id}.json")).props("flat dense")
             ui.button("CSV", icon="download", on_click=lambda: _export_run(
                 compare.run_csv, run_id, f"modelbench-run-{run_id}.csv")).props("flat dense")
+            ui.button("Bundle", icon="folder_zip", on_click=lambda: _write_bundle(bundle.bundle_run, run_id)).props(
+                "flat dense").mark("bundle-run")
+            if r["experiment_id"]:
+                ui.button("Bundle experiment", icon="folder_zip", on_click=lambda: _write_bundle(
+                    bundle.bundle_experiment, r["experiment_id"])).props("flat dense").mark("bundle-experiment")
         ui.label(f"{row['model'] or '-'} {row['quant'] or ''} on {row['server'] or '-'}"
                  f"{' (' + row['backend'] + ')' if row['backend'] else ''}, "
                  f"{views.ctx_note(r) or 'ctx ' + str(row['ctx'] or '-')}").classes(
@@ -522,6 +527,17 @@ def _log_row(line):
 def _p(rung, metric, key="p50", digits=1):
     value = (rung.get(metric) or {}).get(key)
     return None if value is None else round(value, digits)
+
+
+def _write_bundle(make, ident):
+    """Write an analysis bundle (bundle.bundle_run or bundle_experiment) and say where it is."""
+    try:
+        with app.store() as s:
+            folder = make(s, ident)
+    except (OSError, FileNotFoundError) as exc:
+        ui.notify(f"no bundle written: {exc}", type="negative")
+        return
+    ui.notify(f"bundle written to {folder}")
 
 
 def _export_run(export, run_id, filename):
