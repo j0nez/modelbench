@@ -159,3 +159,92 @@ def test_the_cli_writes_run_and_experiment_bundles(two_arm_experiment, capsys):
     assert (config.home() / "bundles" / f"experiment-{exp_id}" / "README.md").is_file()
     assert (config.home() / "bundles" / f"run-{ids[0]}" / "predictions.csv").is_file()
 
+
+def test_inspect_logs_outside_the_inspect_folder_are_not_copied(lab, tmp_path):
+    store = lab
+    run_id = store.new_run("suite", suite="speed", started_at=time.time() - 5)
+    store.finish_run(run_id, "done")
+    (config.home() / "inspect").mkdir()
+    (config.home() / "inspect" / "ok.eval").write_text("inspect log", encoding="utf-8")
+    (config.home() / "secret.txt").write_text("outside inspect", encoding="utf-8")
+    absolute = tmp_path / "absolute.txt"
+    absolute.write_text("absolute", encoding="utf-8")
+    store.update_run(run_id, result={"logs": ["ok.eval", "../secret.txt", str(absolute)]})
+    folder = bundle.bundle_run(store, run_id)
+    assert [f for f in files(folder) if "/inspect/" in f] == [f"runs/{run_id}/inspect/ok.eval"]
+
+
+def test_a_trial_bundle_does_not_follow_links_out_of_the_trial_folder(lab, tmp_path):
+    store = lab
+    run_id = make_trial(store)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private.txt").write_text("outside the trial", encoding="utf-8")
+    try:
+        (config.trial_dir(run_id) / "workspace" / "link").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this account can't create symlinks")
+    folder = bundle.bundle_run(store, run_id)
+    assert not any("private.txt" in f for f in files(folder))
+    assert f"runs/{run_id}/trial/workspace/index.html" in files(folder)
+
+
+def test_a_failed_replace_leaves_the_old_bundle_whole(lab, monkeypatch):
+    store = lab
+    run_id = store.new_run("suite", suite="speed", started_at=time.time() - 5)
+    store.finish_run(run_id, "done")
+    folder = bundle.bundle_run(store, run_id)
+    (folder / "marker.txt").write_text("the old bundle", encoding="utf-8")
+    real = bundle.os.replace
+
+    def replace(src, dst):
+        if str(dst).endswith(f"run-{run_id}") and ".tmp" in str(src):
+            raise OSError("disk says no")
+        return real(src, dst)
+
+    monkeypatch.setattr(bundle.os, "replace", replace)
+    with pytest.raises(OSError, match="disk says no"):
+        bundle.bundle_run(store, run_id)
+    assert (folder / "marker.txt").read_text(encoding="utf-8") == "the old bundle"
+    assert sorted(p.name for p in folder.parent.iterdir()) == [f"run-{run_id}"]
+
+
+def test_temporary_folders_left_by_a_killed_run_of_the_same_bundle_are_swept(lab):
+    store = lab
+    run_id = store.new_run("suite", suite="speed", started_at=time.time() - 5)
+    store.finish_run(run_id, "done")
+    root = config.home() / "bundles"
+    stale, other = root / f".run-{run_id}.99999.tmp", root / f".run-{run_id}0.1.tmp"
+    for d in (stale, other):
+        d.mkdir(parents=True)
+    bundle.bundle_run(store, run_id)
+    assert not stale.exists() and other.exists()  # another bundle's temporary folder is not ours
+
+
+def test_the_hwinfo_slice_comes_from_the_log_attached_to_the_run(lab, tmp_path):
+    store = lab
+    t0 = time.time() // 60 * 60 + 10
+    run_id = store.new_run("suite", suite="speed", started_at=t0)
+    store.finish_run(run_id, "done")
+    store.update_run(run_id, ended_at=t0 + 20)
+    log = tmp_path / "attached.CSV"  # matches no hwinfo_pattern: only the attachment names it
+    rows = [HEADER, f"{stamp(t0 - 3600)},1.0,Yes\n", f"{stamp(t0 + 1)},2.0,Yes\n", f"{stamp(t0 + 15)},3.0,Yes\n",
+            f"{stamp(t0 + 3600)},4.0,Yes\n"]
+    log.write_bytes("".join(rows).encode("latin-1"))
+    store.set_hwinfo(run_id, log, [(t0 + 1, {"Fan": "Yes"})])
+    folder = bundle.bundle_run(store, run_id)
+    lines = (folder / "hwinfo.csv").read_bytes().decode("latin-1").splitlines(keepends=True)
+    assert lines[0] == HEADER and [line.split(",")[2] for line in lines[1:]] == ["2.0", "3.0"]
+
+
+def test_what_a_bundle_lacks_is_listed_in_the_readme(lab):
+    store = lab
+    done = store.new_run("suite", suite="speed", started_at=time.time() - 5)
+    store.finish_run(done, "done")
+    running = store.new_run("suite", suite="speed", started_at=time.time() - 5)
+    folder = bundle.bundle_runs(store, [done, running], "pair")
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    assert f"runs/{done}/idle_reading.json" not in files(folder)
+    assert f"Run {done} has no idle reading" in readme
+    assert f"Run {running} is still running: its HWiNFO rows are not in the slice" in readme
+

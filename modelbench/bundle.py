@@ -5,10 +5,12 @@ and the rows of the HWiNFO log that cover the runs. A trial's run adds its folde
 tools, omp settings) and workspace; its session log only when asked.
 
 `bundle_runs` is the one function the others call (the vault export, the trial export): any list of runs under a
-name. Built under a temporary name and renamed into place, so a bundle is whole or not there.
+name. Built under a temporary name and renamed into place; the old bundle of that name is moved aside first and
+put back if the rename fails, so a bundle is whole or not there.
 """
 
 import csv
+import glob
 import json
 import os
 import shutil
@@ -34,6 +36,19 @@ def _write_csv(path, columns, rows):
         writer.writerows(rows)
 
 
+def _write_json(path, data):
+    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+
+
+def _is_link(path):
+    """A symlink, or a Windows junction: both can lead out of the folder being copied."""
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path)
+
+
+def _skip_links(directory, names):
+    return [n for n in names if _is_link(os.path.join(directory, n))]
+
+
 def _server_log(store, run_id, target):
     with open(target, "w", encoding="utf-8", newline="\n") as f:
         for line in store.lines(run_id):
@@ -52,16 +67,53 @@ def _predictions(store, run, arm):
 
 
 def _copy_trial(run_id, target, sessions):
+    """The trial folder's copies and workspace; links are skipped, so nothing from outside the folder comes along."""
     folder = config.trial_dir(run_id)
     if not folder.is_dir():
         return
     target.mkdir(parents=True)
     for name in TRIAL_FILES:
-        if (folder / name).is_file():
+        if (folder / name).is_file() and not _is_link(folder / name):
             shutil.copy2(folder / name, target / name)
     for name in TRIAL_FOLDERS + (("sessions",) if sessions else ()):
-        if (folder / name).is_dir():
-            shutil.copytree(folder / name, target / name)
+        if (folder / name).is_dir() and not _is_link(folder / name):
+            shutil.copytree(folder / name, target / name, symlinks=True, ignore=_skip_links)
+
+
+def _copy_inspect_logs(run, target):
+    """The inspect logs the run's result names, only those inside `<home>/inspect` (a name is data: an absolute path
+    or `..` must not reach outside)."""
+    base = (config.home() / "inspect").resolve()
+    for log in (run["result"] or {}).get("logs") or []:
+        source = (base / log).resolve()
+        if source.is_relative_to(base) and source.is_file():
+            (target / "inspect").mkdir(exist_ok=True)
+            shutil.copy2(source, target / "inspect" / source.name)
+
+
+def _bundle_one_run(store, run, folder, arm_label, sessions):
+    """Write one run's files under `folder/runs/<id>/`: (its file names, its prediction rows, what it lacks)."""
+    run_id, target, missing = run["id"], folder / "runs" / str(run["id"]), []
+    target.mkdir(parents=True)
+    _write_json(target / "run.json", manifest.build(store, run_id))
+    _server_log(store, run_id, target / "server.log")
+    ticks = store.telemetry(run_id)
+    _write_csv(target / "telemetry.csv", list(ticks[0]) if ticks else ["run_id", "seq", "t"],
+               [list(t.values()) for t in ticks])
+    if not run["idle_reading"]:  # None, or the column's empty default
+        missing.append(f"Run {run_id} has no idle reading")
+    else:
+        _write_json(target / "idle_reading.json", run["idle_reading"])
+    samples = store.samples(run_id)
+    if samples:
+        _write_csv(target / "samples.csv", list(samples[0]), [list(s.values()) for s in samples])
+    if proxy.log_path(run_id).is_file():
+        shutil.copy2(proxy.log_path(run_id), target / proxy.FILE)
+    _copy_inspect_logs(run, target)
+    if run["kind"] == "trial":
+        _copy_trial(run_id, target / "trial", sessions)
+    names = sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file())
+    return names, _predictions(store, run, arm_label), missing
 
 
 def _hwinfo_source(store, run):
@@ -75,10 +127,12 @@ def _hwinfo_slices(store, runs, folder):
     by_source, missing = {}, []
     for run in runs:
         if run["ended_at"] is None and run["status"] in manifest.UNFINISHED:
+            missing.append(f"Run {run['id']} is still running: its HWiNFO rows are not in the slice")
             continue
         source = _hwinfo_source(store, run)
         if source is None:
-            missing.append(f"run {run['id']}: no HWiNFO log matches {store.setting('hwinfo_pattern', hwinfo.PATTERN)}")
+            missing.append(f"Run {run['id']}: no HWiNFO log matches "
+                           f"{store.setting('hwinfo_pattern', hwinfo.PATTERN)}")
         else:
             by_source.setdefault(source, []).append(run)
     written = {}
@@ -86,7 +140,7 @@ def _hwinfo_slices(store, runs, folder):
         try:
             header, lines = hwinfo.slice_rows(source, [hwinfo.window(r) for r in group])
         except OSError as exc:
-            missing.append(f"runs {', '.join(str(r['id']) for r in group)}: {source.name} can't be read: {exc}")
+            missing.append(f"Runs {', '.join(str(r['id']) for r in group)}: {source.name} can't be read: {exc}")
             continue
         name = "hwinfo.csv" if n == 1 else f"hwinfo-{n}.csv"
         (folder / name).write_bytes((header + "".join(lines)).encode("latin-1", errors="replace"))
@@ -94,7 +148,7 @@ def _hwinfo_slices(store, runs, folder):
     return written, missing
 
 
-def _sentence(store, run, arm, files):
+def _run_line(store, run, arm, files):
     bits = [f"Run {run['id']}: {run['suite'] + ' suite' if run['suite'] else run['kind']}"]
     model = store.model_by_id(run["model_id"])["name"] if run["model_id"] else None
     server = store.server_by_id(run["server_id"]) if run["server_id"] else None
@@ -115,9 +169,8 @@ def _readme(store, name, runs, arms, experiment, slices, missing, run_files):
         lines += [f"- Arm {a['label']}: profile {a['profile']}, changes {json.dumps(a['changes'])}."
                   for a in arms.values()]
         lines.append("")
-    lines += [f"This bundle holds {len(runs)} run(s). Times in the files are unix seconds.",
-              ""]
-    lines += [f"- {_sentence(store, r, arms.get(r['arm_id']), run_files[r['id']])}" for r in runs]
+    lines += [f"This bundle holds {len(runs)} run(s). Times in the files are unix seconds.", ""]
+    lines += [f"- {_run_line(store, r, arms.get(r['arm_id']), run_files[r['id']])}" for r in runs]
     lines += ["", "## Files", "",
               "- `predictions.csv`: one row per stored quality sample (columns: " + ", ".join(PREDICTION_COLUMNS) +
               "). The failure class column is empty: no failure classes are stored yet.",
@@ -133,6 +186,20 @@ def _readme(store, name, runs, arms, experiment, slices, missing, run_files):
     return "\n".join(lines) + "\n"
 
 
+def _put_in_place(temp, final, old):
+    """Rename `temp` to `final`; an existing `final` is moved to `old` first and put back if the rename fails."""
+    had_old = final.exists()
+    if had_old:
+        os.replace(final, old)
+    try:
+        os.replace(temp, final)
+    except BaseException:
+        if had_old:
+            os.replace(old, final)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+
+
 def bundle_runs(store, run_ids, name, experiment_id=None, sessions=False):
     """Write the bundle `name` of the runs `run_ids` (and, with `experiment_id`, that experiment's record) under
     `bundles/`: its folder. A trial's session log joins only with `sessions`. An older bundle of the same name is
@@ -143,46 +210,26 @@ def bundle_runs(store, run_ids, name, experiment_id=None, sessions=False):
     arms.update({r["arm_id"]: store.arm(r["arm_id"]) for r in runs if r["arm_id"] and r["arm_id"] not in arms})
     root = bundles_dir()
     root.mkdir(parents=True, exist_ok=True)
+    for stale in glob.glob(str(root / f".{glob.escape(name)}.*.tmp")):  # left by a run that was killed
+        shutil.rmtree(stale, ignore_errors=True)
     final, temp = root / name, root / f".{name}.{os.getpid()}.tmp"
-    shutil.rmtree(temp, ignore_errors=True)
+    old = root / f".{name}.{os.getpid()}.old"
     temp.mkdir()
     try:
-        prediction_rows, run_files = [], {}
+        prediction_rows, run_files, missing = [], {}, []
         for run in runs:
-            run_id, target = run["id"], temp / "runs" / str(run["id"])
-            target.mkdir(parents=True)
-            (target / "run.json").write_text(json.dumps(manifest.build(store, run_id), indent=2, ensure_ascii=False,
-                                                        default=str) + "\n", encoding="utf-8")
-            _server_log(store, run_id, target / "server.log")
-            ticks = store.telemetry(run_id)
-            _write_csv(target / "telemetry.csv", list(ticks[0]) if ticks else ["run_id", "seq", "t"],
-                       [list(t.values()) for t in ticks])
-            (target / "idle_reading.json").write_text(json.dumps(run["idle_reading"], indent=2) + "\n",
-                                                      encoding="utf-8")
-            samples = store.samples(run_id)
-            if samples:
-                _write_csv(target / "samples.csv", list(samples[0]), [list(s.values()) for s in samples])
-            if proxy.log_path(run_id).is_file():
-                shutil.copy2(proxy.log_path(run_id), target / proxy.FILE)
-            for log in (run["result"] or {}).get("logs") or []:
-                source = config.home() / "inspect" / log
-                if source.is_file():
-                    (target / "inspect").mkdir(exist_ok=True)
-                    shutil.copy2(source, target / "inspect" / source.name)
-            if run["kind"] == "trial":
-                _copy_trial(run_id, target / "trial", sessions)
-            prediction_rows += _predictions(store, run, (arms.get(run["arm_id"]) or {}).get("label", ""))
-            run_files[run_id] = sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file())
+            arm_label = (arms.get(run["arm_id"]) or {}).get("label", "")
+            run_files[run["id"]], rows, lacks = _bundle_one_run(store, run, temp, arm_label, sessions)
+            prediction_rows += rows
+            missing += lacks
         _write_csv(temp / "predictions.csv", PREDICTION_COLUMNS, prediction_rows)
         if experiment:
-            (temp / "experiment.json").write_text(
-                json.dumps({"experiment": experiment, "arms": list(arms.values())}, indent=2, ensure_ascii=False,
-                           default=str) + "\n", encoding="utf-8")
-        slices, missing = _hwinfo_slices(store, runs, temp)
-        (temp / "README.md").write_text(_readme(store, name, runs, arms, experiment, slices, missing, run_files),
-                                        encoding="utf-8")
-        shutil.rmtree(final, ignore_errors=True)
-        os.replace(temp, final)
+            _write_json(temp / "experiment.json", {"experiment": experiment, "arms": list(arms.values())})
+        slices, hwinfo_missing = _hwinfo_slices(store, runs, temp)
+        (temp / "README.md").write_text(
+            _readme(store, name, runs, arms, experiment, slices, missing + hwinfo_missing, run_files),
+            encoding="utf-8")
+        _put_in_place(temp, final, old)
     except BaseException:
         shutil.rmtree(temp, ignore_errors=True)
         raise

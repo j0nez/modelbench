@@ -529,12 +529,15 @@ def _p(rung, metric, key="p50", digits=1):
     return None if value is None else round(value, digits)
 
 
-def _write_bundle(make, ident):
-    """Write an analysis bundle (bundle.bundle_run or bundle_experiment) and say where it is."""
+async def _write_bundle(make, ident):
+    """Write an analysis bundle (bundle.bundle_run or bundle_experiment) off the UI thread, and say where it is."""
+    def write():
+        with app.store() as s:  # a connection belongs to its thread: open it where it is used
+            return make(s, ident)
+
     try:
-        with app.store() as s:
-            folder = make(s, ident)
-    except (OSError, FileNotFoundError) as exc:
+        folder = await run.io_bound(write)
+    except OSError as exc:
         ui.notify(f"no bundle written: {exc}", type="negative")
         return
     ui.notify(f"bundle written to {folder}")
