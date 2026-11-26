@@ -138,3 +138,29 @@ def test_a_suite_run_goes_through_the_proxy_with_its_rules_and_names_the_log(sto
     capsys.readouterr()
     main(["requests", str(run_id)])
     assert "parallel_tool_calls false (added)" in capsys.readouterr().out
+
+
+def test_the_deny_proxy_refuses_and_logs_everything_that_reaches_it(tmp_path):
+    import socket
+    log = tmp_path / proxy.NETWORK_FILE
+    deny = proxy.DenyProxy(log).start()
+    try:
+        with httpx.Client(proxy=deny.root, trust_env=False) as client:
+            outside = client.get("http://example.invalid/page")
+            brain = client.post("http://127.0.0.1:8080/v1/chat/completions", json={"messages": []})
+        host, port = deny.server.server_address[:2]
+        with socket.create_connection((host, port), timeout=5) as sock:  # an https client asks for a tunnel
+            sock.sendall(b"CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n")
+            tunnel = sock.recv(100)
+    finally:
+        deny.stop()
+    assert outside.status_code == brain.status_code == 403 and b" 403 " in tunnel
+    rows = proxy.read_log(log)
+    assert [(r["method"], r["target"]) for r in rows] == [
+        ("GET", "http://example.invalid/page"), ("POST", "http://127.0.0.1:8080/v1/chat/completions"),
+        ("CONNECT", "example.invalid:443")]
+    assert all(r["utc"].endswith("Z") for r in rows)
+
+
+def test_a_deny_proxy_that_never_started_can_be_stopped(tmp_path):
+    proxy.DenyProxy(tmp_path / proxy.NETWORK_FILE).stop()  # returns at once

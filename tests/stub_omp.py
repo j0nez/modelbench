@@ -4,15 +4,19 @@ folder `config path` reports instead (omp reading another folder than the trial'
 
 Goal mode (`--goal`, a trial's session, ticket 22): one chat request to the model models.yml names (the trial's proxy),
 `hello.txt` written in `--cwd`, its arguments and the reply kept as the session log in `--session-dir`, then it exits.
-STUB_OMP_HOLD, when set, waits that many seconds before it exits (a trial to cancel); STUB_OMP_EXIT is its exit code
-(default 0; another: a crashed omp)."""
+STUB_OMP_HOLD, when set, waits that many seconds before it exits (a trial to cancel);
+STUB_OMP_REACH, a comma list of URLs (PROXY: the request proxy), is fetched with urllib (the proxy variables apply)
+and the outcome of each kept as `reach.json` in the session folder; STUB_OMP_EXIT is its exit code (default 0;
+another: a crashed omp)."""
 
 import http.client
 import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 import yaml
@@ -50,6 +54,17 @@ elif "--goal" in args:
     sessions = Path(opt["--session-dir"])
     sessions.mkdir(parents=True, exist_ok=True)
     (sessions / "session.jsonl").write_text(json.dumps({"argv": args, "reply": reply}) + "\n", encoding="utf-8")
+    reached = {}
+    for target in filter(None, os.environ.get("STUB_OMP_REACH", "").split(",")):  # an agent trying other hosts
+        target = base + "/models" if target == "PROXY" else target  # PROXY: the trial's own request proxy
+        try:
+            with urllib.request.urlopen(target, timeout=10) as answer:  # honours HTTP(S)_PROXY and NO_PROXY
+                reached[target] = answer.status
+        except urllib.error.HTTPError as exc:
+            reached[target] = exc.code
+        except OSError as exc:
+            reached[target] = f"{type(exc).__name__}: {exc}"
+    (sessions / "reach.json").write_text(json.dumps(reached), encoding="utf-8")
     print("stub omp: goal done", flush=True)
     time.sleep(float(os.environ.get("STUB_OMP_HOLD") or 0))
     sys.exit(int(os.environ.get("STUB_OMP_EXIT") or 0))

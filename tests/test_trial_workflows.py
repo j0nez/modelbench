@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import tomli_w
@@ -19,6 +20,7 @@ from modelbench import (
     briefs,
     cli,
     config,
+    gates,
     manifest,
     proxy,
     telemetry,
@@ -376,6 +378,7 @@ def test_proof_omp_reads_the_system_prompt_file_a_brief_gives_it(store, free_por
                                 "system_head": system[:300]}) + "\n")
 
 
+
 # harness tools and the brain's tools (benchmarking ticket 36)
 
 @pytest.fixture
@@ -491,3 +494,201 @@ def test_a_brain_tool_trial_whose_source_is_missing_is_refused_and_the_brain_is_
     assert run["status"] == "failed" and "not there" in run["error"]
     defaults = trials.default_tools(briefs.load("threejs-voxel"), workflows.load("one-session"))
     assert not {"brain", "shot-ext"} & set(defaults)
+
+
+# ticket 34: the time limit and the network soft-off
+
+
+def set_workflow_limit(seconds):
+    workflows.load("one-session")  # seeds the library's copy into the home
+    path = workflows.folder("one-session") / workflows.FILE
+    path.write_text(path.read_text(encoding="utf-8").replace("time_limit_s = 7200", f"time_limit_s = {seconds}"),
+                    encoding="utf-8")
+
+
+def test_the_time_limit_stops_an_idle_agent_the_gate_judges_what_exists_and_the_reason_is_time(served, monkeypatch):
+    store = served
+    assert workflows.load("one-session")["time_limit_s"] == 7200  # the default: 2 h
+    set_workflow_limit(3)
+    monkeypatch.setenv("STUB_OMP_HOLD", "120")  # the stub, like omp in run 298, finishes its work and then just sits
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    assert store.run(run_id)["config"]["time_limit_s"] == 3
+    started = time.monotonic()
+    assert worker.drain(store, probe=FakeProbe())[0] == [run_id]
+    assert time.monotonic() - started < 60
+    run = store.run(run_id)
+    assert run["status"] == "done" and run["error"] is None  # counts as finished, whatever omp's exit code was
+    assert run["result"]["end"] == "time" and run["result"]["time_limit_s"] == 3
+    folder = config.trial_dir(run_id)
+    state = json.loads((folder / "trial.json").read_text(encoding="utf-8"))
+    assert state["status"] == "done" and state["end"] == "time"
+    assert manifest.load(store, run_id)["run"]["status"] == "done"
+    # the gate runs on what the agent left
+    resolved = {"checks": [{"id": "hello", "kind": "command_runs", "level": "fail", "values": {
+        "command": 'python -c "import pathlib, sys; sys.exit(0 if pathlib.Path(\'hello.txt\').exists() else 1)"'}}]}
+    assert gates.replay(resolved, folder)["ok"] is True
+
+
+
+def test_a_queued_trial_keeps_the_limit_it_was_queued_with(served, monkeypatch):
+    store = served
+    set_workflow_limit(3)
+    monkeypatch.setenv("STUB_OMP_HOLD", "120")
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    set_workflow_limit(0)  # the workflow is edited after queueing: the queued trial still has its 3 s
+    started = time.monotonic()
+    assert worker.drain(store, probe=FakeProbe())[0] == [run_id]
+    assert time.monotonic() - started < 60 and store.run(run_id)["result"]["end"] == "time"
+
+
+def test_a_trial_without_a_limit_is_not_cut(served, monkeypatch):
+    store = served
+    set_workflow_limit(0)
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    assert worker.drain(store, probe=FakeProbe())[0] == [run_id]
+    assert store.run(run_id)["result"]["end"] == "done"
+
+
+def test_a_workflows_time_limit_is_whole_seconds():
+    base = {"name": "w", "steps": [{"name": "s", "kind": "omp-session", "goal": "g"}]}
+    workflows.validate({**base, "time_limit_s": 0})
+    for bad in (-1, 1.5, "2h", True):
+        with pytest.raises(ValueError, match="time_limit_s"):
+            workflows.validate({**base, "time_limit_s": bad})
+
+
+@pytest.fixture
+def decoy():
+    """A server on a free port standing in for the brain's (:8080) and freellmapi: counts what reaches it. Never the
+    real servers."""
+    hits = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/", hits
+    server.shutdown()
+    server.server_close()
+
+
+def test_network_is_soft_off_an_outside_host_and_a_local_server_are_blocked_and_logged(served, decoy, monkeypatch):
+    store = served
+    url, hits = decoy
+    monkeypatch.setenv("STUB_OMP_REACH", f"PROXY,http://example.invalid/page,{url}brain")
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    assert store.run(run_id)["config"]["network"] is False
+    assert worker.drain(store, probe=FakeProbe())[0] == [run_id]
+    assert store.run(run_id)["status"] == "done"
+    folder = config.trial_dir(run_id)
+    reached = json.loads((folder / "sessions" / "reach.json").read_text(encoding="utf-8"))
+    request_proxy = next(iter(reached))
+    assert isinstance(reached[request_proxy], int) and reached[request_proxy] != 403  # the fake has no /models: 404
+    assert reached["http://example.invalid/page"] == 403 and reached[f"{url}brain"] == 403
+    assert hits == []  # nothing arrived at the local server
+    logged = [(r["method"], r["target"]) for r in proxy.read_log(folder / proxy.NETWORK_FILE)]
+    assert logged == [("GET", "http://example.invalid/page"), ("GET", f"{url}brain")]
+    state = json.loads((folder / "trial.json").read_text(encoding="utf-8"))
+    isolation = json.loads((folder / "isolation.json").read_text(encoding="utf-8"))
+    assert state["network"] is isolation["network"] is False
+    assert manifest.load(store, run_id)["trial"]["network_mark"] == "soft-off"
+
+
+def test_a_brief_with_network_on_gives_trials_marked_network_on_and_an_arm_can_flip_it(served, decoy, monkeypatch):
+    store = served
+    url, hits = decoy
+    briefs.load("threejs-voxel")  # seeds the library's copy
+    path = briefs.root() / "threejs-voxel" / "brief.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace("network = false", "network = true"), encoding="utf-8")
+    on = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    flipped = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[], changes={"network": False})
+    assert [store.run(i)["config"]["network"] for i in (on, flipped)] == [True, False]
+    assert store.run(on)["config"]["arm"]["changes"] == {} and store.run(flipped)["config"]["arm"]["changes"] == {
+        "network": False}
+    with pytest.raises(RunError, match="true or false"):
+        trials.enqueue(store, "threejs-voxel", "fake-9b", changes={"network": "yes"})
+
+    monkeypatch.setenv("STUB_OMP_REACH", f"{url}brain")
+    assert worker.drain(store, probe=FakeProbe())[0] == [on, flipped]
+    reached = [json.loads((config.trial_dir(i) / "sessions" / "reach.json").read_text(encoding="utf-8"))
+               for i in (on, flipped)]
+    assert reached[0] == {f"{url}brain": 200} and reached[1] == {f"{url}brain": 403}
+    assert hits == ["/brain"]  # only the network-on trial got through
+    assert not (config.trial_dir(on) / proxy.NETWORK_FILE).exists()
+    state = json.loads((config.trial_dir(on) / "trial.json").read_text(encoding="utf-8"))
+    assert state["network"] is True and manifest.load(store, on)["trial"]["network_mark"] == "on"
+
+    # the other way: a brief with network off, an arm that turns it on
+    path.write_text(path.read_text(encoding="utf-8").replace("network = true", "network = false"), encoding="utf-8")
+    arm_on = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[], changes={"network": True})
+    assert store.run(arm_on)["config"]["network"] is True
+
+
+# The proxy variables with the real omp (ticket 34): does omp (Bun) honour them, and what does NO_PROXY's port do for
+# omp's own requests and for the programs its bash tool starts (curl, node)? Gated on MODELBENCH_OMP like the proof
+# above; the fake server plays the model, a decoy on another 127.0.0.1 port stands in for the brain's :8080.
+# Found with omp 19 on Windows, Node 24, curl: omp (Bun) and Node honour a host:port NO_PROXY (the decoy on the same
+# address and another port is refused, the request proxy reached); curl ignores the port, so it sends even the request
+# proxy through the deny proxy (refused: stricter, still safe). Node's fetch needs NODE_USE_ENV_PROXY=1 to use the
+# variables at all (without it the decoy was reached).
+
+PROBE = "TRIAL34-NETWORK-PROBE"
+
+
+def node_fetch(url, out):
+    return ("node -e \"fetch('" + url + "').then(r => require('fs').writeFileSync('" + out + "', String(r.status)))"
+            ".catch(e => require('fs').writeFileSync('" + out + "', 'ERR ' + e.message))\"")
+
+
+@pytest.mark.skipif(not OMP, reason="runs the real omp: set MODELBENCH_OMP to omp.exe")
+def test_proof_omp_reaches_its_proxy_and_a_local_server_is_refused_from_its_bash_tool(store, free_port, tmp_path,
+                                                                                     no_other_servers, decoy):
+    url, hits = decoy
+    script = tmp_path / "script.json"
+    script.write_text("{}", encoding="utf-8")  # read per request: the commands are written once the proxy has a port
+    store.add_model("9b", "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf", ctx=8192)
+    store.add_server("fake-llama", "llamacpp", FAKE, port=free_port,
+                     flags=["--mode", "llamacpp", "--load-seconds", "0.1", "--script", str(script), "--ttft-ms", "5",
+                            "--itl-ms", "2"])
+    built = trials.prepare_folder(tmp_path / "trial", "deep-game", "one-session", [])
+    trial = Trial(store.path, "proof34-network", "fake-llama", "9b", built["workspace"], OMP,
+                  folder=tmp_path / "trial", probe=FakeProbe())  # network soft-off, the default
+    trial.start(timeout=30)
+    try:
+        own = trial.proxy.root + "/v1/models"
+        commands = [f'curl -s -o NUL -w "%{{http_code}}" {url}via-curl > curl.txt',
+                    node_fetch(url + "via-node", "node.txt"),
+                    f'curl -s -o NUL -w "%{{http_code}}" {own} > curl-proxy.txt', node_fetch(own, "node-proxy.txt")]
+        script.write_text(json.dumps({PROBE: [{"calls": [["bash", {"command": c}]]} for c in commands] +
+                                      [{"content": "done"}]}), encoding="utf-8")
+        argv = trial.goal_argv(f"{PROBE}: run the commands", system_prompt=built["system_prompt"])
+        term = trial_terminal.Terminal(argv, built["workspace"], tmp_path / "trial" / "term", env=trial.env)
+        ws = built["workspace"]
+        names = ("curl.txt", "node.txt", "curl-proxy.txt", "node-proxy.txt")
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not all((ws / n).exists() for n in names):
+            time.sleep(0.5)
+        term.stop()
+    finally:
+        trial.stop()
+    rows = proxy.read_log(tmp_path / "trial" / proxy.FILE)
+    assert rows, "omp's model request did not reach the request proxy"  # (a) not refused by the deny proxy
+    assert all(r["status"] == 200 for r in rows)
+    refused = [r["target"] for r in proxy.read_log(tmp_path / "trial" / proxy.NETWORK_FILE)]
+    found = {n: (ws / n).read_text(encoding="utf-8", errors="replace") for n in names if (ws / n).exists()}
+    print("PROOF34", json.dumps({"requests": len(rows), "refused": refused, "decoy_hits": hits, "bash": found}))
+    assert hits == []  # (b) the local server was not reached, by curl or by node
+    assert any("via-curl" in t for t in refused) and url.split("//")[1].rstrip("/") in refused  # node: a CONNECT
+    assert found["curl.txt"] == "403" and found["node.txt"].startswith("ERR")  # curl: refused; node: the tunnel is
+    assert found["node-proxy.txt"] == "404"  # node reaches the request proxy (the fake has no /models)
+    assert found["curl-proxy.txt"] == "403"  # curl ignores the port in NO_PROXY: it is refused there too, which is
+    # stricter and safe (the alternative reading, a host-only exception, would have opened all of 127.0.0.1)
+

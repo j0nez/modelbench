@@ -25,6 +25,7 @@ import threading
 import time
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -126,6 +127,14 @@ def brain_home_for(trial_folder, harness_tools):
     home = fake_brain(trial_folder)
     seed_brain(home, brain[0]["repo"])
     return home
+
+
+def brain_endpoints(brain_home):
+    """host:port of each server the fake brain's config.toml names (none without a fake brain)."""
+    if not brain_home:
+        return []
+    config = tomllib.loads((Path(brain_home) / "config.toml").read_text(encoding="utf-8"))
+    return list(dict.fromkeys(urlsplit(str(config[key])).netloc for key in ENDPOINT_KEYS if config.get(key)))
 
 
 def check_brain_home(value, trial_folder):
@@ -257,16 +266,19 @@ DROP_SUFFIXES = ("_API_KEY", "_OAUTH_TOKEN", "_ACCESS_TOKEN", "_SECRET_KEY", "_A
 SET_ENV = ("PI_CODING_AGENT_DIR", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
            "LLAMA_CPP_BASE_URL", "OLLAMA_HOST", "OLLAMA_BASE_URL", "LM_STUDIO_BASE_URL", "PYTHONDONTWRITEBYTECODE",
            "PYTHONPYCACHEPREFIX")
+PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 GITCONFIG = "[user]\n\tname = modelbench trial\n\temail = trial@modelbench.local\n"
 
 
-def omp_env(trial_folder, agent, proxy_root, base=None, brain_home=None):
+def omp_env(trial_folder, agent, proxy_root, base=None, deny_root=None, brain_home=None):
     """(env, dropped names): the environment omp starts with. The agent folder is the trial's, and so is the user
     folder (USERPROFILE and HOME: omp's `~/.omp` root, which PI_CONFIG_DIR can only rename, and `~/.agents`,
     `~/.claude`; APPDATA, LOCALAPPDATA and HOMEDRIVE/HOMEPATH, which Node and Bun read app data from); the owner's
     PI_*/OMP_* variables, other tools' config folders and API keys are dropped; omp's implicit local providers,
-    were one turned on, would find the proxy, not 127.0.0.1:8080. BRAIN_HOME is always dropped; only the trial's fake
-    brain (`brain_home`, for the brain's tools, ticket 36) is set."""
+    were one turned on, would find the proxy, not 127.0.0.1:8080. With `deny_root` (network soft-off, ticket 34) the
+    proxy variables lead to the deny proxy, and only the request proxy is excepted by NO_PROXY, localhost included.
+    BRAIN_HOME is always dropped; only the trial's fake brain (`brain_home`, for the brain's tools, ticket 36) is set,
+    and under soft-off the endpoints its config.toml names (never the owner's :8080/:8081) join NO_PROXY."""
     base = dict(os.environ if base is None else base)
     dropped = sorted(k for k in base if k.upper() in DROP_NAMES or k.upper().startswith(DROP_PREFIXES)
                      or k.upper().endswith(DROP_SUFFIXES))
@@ -286,6 +298,14 @@ def omp_env(trial_folder, agent, proxy_root, base=None, brain_home=None):
     # `python -m brain` runs in the brain's folder: nothing may be written there
     env.update(PYTHONDONTWRITEBYTECODE="1",
                PYTHONPYCACHEPREFIX=str(Path(trial_folder) / "pycache"))
+    if deny_root:
+        for name in PROXY_NAMES:
+            env.pop(name, None)
+            env.pop(name.lower(), None)
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            env[name] = env[name.lower()] = deny_root
+        env["NO_PROXY"] = env["no_proxy"] = ",".join([urlsplit(root).netloc, *brain_endpoints(brain_home)])
+        env["NODE_USE_ENV_PROXY"] = "1"  # Node's fetch and http ignore the variables without it (Node 24)
     if brain_home:
         env["BRAIN_HOME"] = str(brain_home)
     return env, [k for k in dropped if k not in ("PI_CODING_AGENT_DIR",)]
@@ -374,7 +394,7 @@ def _recorded(step, home):
         return f"failed ({type(exc).__name__}: {exc})"
 
 
-def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=None, base_env=None,
+def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=None, base_env=None, deny_root=None,
             harness_tools=(), brain_home=None):
     """Write the trial's agent folder and user folder, check what omp sees, and record it in `isolation.json`:
     the omp executable (path, version, hash), the folder omp reports it reads (refused unless it is the trial's),
@@ -383,7 +403,7 @@ def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=No
     folder = Path(trial_folder)
     found = check_workspace(workspace)
     agent = write_agent_folder(folder, proxy_root, model, ctx, changes, harness_tools)
-    env, dropped = omp_env(folder, agent, proxy_root, base=base_env, brain_home=brain_home)
+    env, dropped = omp_env(folder, agent, proxy_root, base=base_env, deny_root=deny_root, brain_home=brain_home)
     into_trial = _recorded(link_natives, folder / HOME)
     argv = argv_of(omp_exe)
     reported = _omp(argv, env, workspace, "config", "path").strip()
@@ -398,6 +418,7 @@ def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=No
               "brain_home": str(brain_home) if brain_home else None,
               "harness": [{"name": t["name"], "entry": str(tools.entry(t)), "hash": t.get("source_hash") or t["hash"]}
                           for t in harness_tools],
+              "network": not deny_root,
               "env": {k: env[k] for k in SET_ENV}, "dropped_env": dropped,
               "natives": {"into_trial": into_trial, "into_cache": into_cache},
               "workspace": {"path": str(workspace), "found": found}}
@@ -416,11 +437,12 @@ class Trial:
     callback runs (the launcher stops omp's terminal there). `stop` ends the proxy and the server."""
 
     def __init__(self, db_path, trial_id, server_name, model_name, workspace, omp_exe, folder=None, ctx=None,
-                 port=None, flags=(), changes=None, request=None, probe=None, base_env=None,
+                 port=None, flags=(), changes=None, request=None, probe=None, base_env=None, network=False,
                  harness_tools=(), brain_home=None):
         self.db_path, self.trial_id, self.workspace, self.omp_exe = db_path, str(trial_id), Path(workspace), omp_exe
         self.folder = Path(folder or config.trial_dir(trial_id))
         self.changes, self.request, self.base_env = changes, request or {}, base_env
+        self.network, self.deny = bool(network), None  # network on, or soft-off behind the deny proxy (ticket 34)
         proxy.check_rules(self.request)
         check_changes(changes)
         self.harness_tools, self.brain_home = list(harness_tools), brain_home
@@ -475,13 +497,17 @@ class Trial:
                 store.update_run(self.run_id, config={**(run["config"] or {}), "trial": self.trial_id})
             self.proxy = proxy.RequestProxy(self.session.adapter.root, self.request,
                                             self.folder / proxy.FILE).start()
+            if not self.network:
+                self.deny = proxy.DenyProxy(self.folder / proxy.NETWORK_FILE).start()
             self.record, self.env = prepare(self.folder, self.workspace, self.omp_exe, self.proxy.root, self.model,
                                             self.session.launch.ctx, self.changes, base_env=self.base_env,
+                                            deny_root=self.deny.root if self.deny else None,
                                             harness_tools=self.harness_tools, brain_home=self.brain_home)
         except BaseException as exc:
             self.stop("failed", str(exc) or type(exc).__name__)
             raise
-        self._state(status="running", server_run=self.run_id, request_log=proxy.FILE)
+        self._state(status="running", server_run=self.run_id, request_log=proxy.FILE,
+                    network=self.network)
         self._watch = threading.Thread(target=self._guard, daemon=True)
         self._watch.start()
         return self
@@ -520,6 +546,8 @@ class Trial:
             self._done.set()
         extra = {}
         try:
+            if self.deny:
+                self.deny.stop()
             if self.proxy:
                 self.proxy.stop()
             if self.session.tripped:

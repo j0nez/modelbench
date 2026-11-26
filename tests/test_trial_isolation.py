@@ -604,3 +604,15 @@ def test_the_brain_tools_get_the_fake_brain_home_and_no_bytecode_is_written(tmp_
     assert env["PYTHONDONTWRITEBYTECODE"] == "1" and Path(env["PYTHONPYCACHEPREFIX"]).parent == tmp_path / "t1"
     env, dropped = ti.omp_env(tmp_path / "t2", tmp_path / "a", PROXY, base=base)
     assert "BRAIN_HOME" not in env and "BRAIN_HOME" in dropped
+
+
+def test_under_network_soft_off_the_fake_brains_endpoints_are_excepted_and_the_owners_servers_are_not(tmp_path):
+    home = ti.fake_brain(tmp_path / "t1")
+    env, _ = ti.omp_env(tmp_path / "t1", tmp_path / "a", PROXY, base={}, deny_root="http://127.0.0.1:50999",
+                        brain_home=home)
+    excepted = env["NO_PROXY"].split(",")
+    assert excepted == ["127.0.0.1:50123", "127.0.0.1:9"] and env["no_proxy"] == env["NO_PROXY"]
+    assert not {"127.0.0.1:8080", "127.0.0.1:8081"} & set(excepted)
+    assert env["HTTP_PROXY"] == "http://127.0.0.1:50999" and env["BRAIN_HOME"] == str(home)
+    plain, _ = ti.omp_env(tmp_path / "t2", tmp_path / "a", PROXY, base={}, deny_root="http://127.0.0.1:50999")
+    assert plain["NO_PROXY"] == "127.0.0.1:50123"  # no brain, nothing more excepted
