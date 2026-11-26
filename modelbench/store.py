@@ -390,6 +390,31 @@ MIGRATIONS = [
     UPDATE runs SET progress = json_set(progress, '$.phase', 'idle')
         WHERE json_extract(progress, '$.phase') = 'baseline';
     """,
+    """
+    -- benchmarking ticket 03: a question answered by runs, its arms (a profile plus changes), suites and repeats; a
+    -- run belongs to at most one experiment and arm, and keeps its repeat and seed in config.repeat / config.seed
+    CREATE TABLE experiments (
+        id INTEGER PRIMARY KEY,
+        question TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'own',  -- own, or the backlog row it answers (B117)
+        created_at REAL NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        suites TEXT NOT NULL,        -- JSON list, in the order queued
+        repeats TEXT NOT NULL,       -- JSON: {suite: repeats per arm}
+        seed INTEGER NOT NULL        -- the base seed: repeat k of every arm and suite runs with seed + k - 1
+    );
+    CREATE TABLE arms (
+        id INTEGER PRIMARY KEY,
+        experiment_id INTEGER NOT NULL REFERENCES experiments(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,        -- its place in the experiment, from 1: the order its runs queue in
+        label TEXT NOT NULL,
+        profile TEXT NOT NULL,       -- the profile's name; its values are copied into each run when queued
+        changes TEXT NOT NULL DEFAULT '{}',  -- JSON: experiments.CHANGES
+        UNIQUE (experiment_id, label)
+    );
+    ALTER TABLE runs ADD COLUMN experiment_id INTEGER REFERENCES experiments(id);
+    ALTER TABLE runs ADD COLUMN arm_id INTEGER REFERENCES arms(id);
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"
@@ -397,7 +422,7 @@ QUEUE_ORDER = "COALESCE(queue_pos, id), id"
 JSON_COLUMNS = {"flags", "command", "provenance", "summary", "fields", "backend_evidence", "config", "idle_reading",
                 "result", "itl_ms", "server_timings", "values", "target", "prediction", "metrics", "progress",
                 "served_as", "raw", "start", "sampler", "base", "suites", "messages", "files_changed", "claimed",
-                "loop", "transcript", "verified", "regressions", "checks", "harness"}
+                "loop", "transcript", "verified", "regressions", "checks", "harness", "repeats", "changes"}
 
 _QUANT = re.compile(r"(?:^|[-_.])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=[-_.]|$)", re.IGNORECASE)
 
@@ -808,6 +833,44 @@ class Store:
         """The ids of a sweep's runs, in the order they were queued."""
         return [r[0] for r in self.db.execute(
             "SELECT id FROM runs WHERE json_extract(config, '$.sweep') = ? ORDER BY id", (sweep_id,))]
+
+    # experiments
+
+    def add_experiment(self, experiment):
+        """A new experiment with its arms, as `experiments.create` checked it (`experiments.load`'s shape, with its
+        seed): its id."""
+        with self.db:
+            self.db.execute("BEGIN")
+            experiment_id = self.db.execute(
+                "INSERT INTO experiments (question, origin, created_at, notes, suites, repeats, seed) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (experiment["question"], experiment["origin"], time.time(), experiment["notes"],
+                 json.dumps(experiment["suites"]), json.dumps(experiment["repeats"]), experiment["seed"])).lastrowid
+            self.db.executemany(
+                "INSERT INTO arms (experiment_id, seq, label, profile, changes) VALUES (?, ?, ?, ?, ?)",
+                [(experiment_id, i, a["label"], a["profile"], json.dumps(a["changes"]))
+                 for i, a in enumerate(experiment["arms"], start=1)])
+        return experiment_id
+
+    def experiment(self, experiment_id):
+        return _row(self.db.execute("SELECT * FROM experiments WHERE id = ?", (experiment_id,)).fetchone())
+
+    def experiments(self):
+        """Every experiment, newest first."""
+        return [_row(r) for r in self.db.execute("SELECT * FROM experiments ORDER BY id DESC")]
+
+    def arms(self, experiment_id):
+        """An experiment's arms in their order."""
+        return [_row(r) for r in self.db.execute("SELECT * FROM arms WHERE experiment_id = ? ORDER BY seq",
+                                                 (experiment_id,))]
+
+    def arm(self, arm_id):
+        return _row(self.db.execute("SELECT * FROM arms WHERE id = ?", (arm_id,)).fetchone())
+
+    def runs_of_experiment(self, experiment_id):
+        """The ids of an experiment's runs, in the order they were queued."""
+        return [r[0] for r in self.db.execute("SELECT id FROM runs WHERE experiment_id = ? ORDER BY id",
+                                              (experiment_id,))]
 
     # chats
 

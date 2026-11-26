@@ -91,7 +91,14 @@ def build(store, run_id, backfilled=False):
         unknown["profile.version"] = "profiles carry no version yet"
     if suite:
         unknown["suite.version"] = "suites carry no version yet"
-    out.update(experiment=None, arm=None, baseline_version=None)
+    exp = store.experiment(run["experiment_id"]) if run["experiment_id"] else None
+    arm = store.arm(run["arm_id"]) if run["arm_id"] else None
+    out["experiment"] = exp and {"id": exp["id"], "question": exp["question"], "origin": exp["origin"],
+                                 "show": f"modelbench experiment show {exp['id']}"}
+    out["arm"] = arm and {"id": arm["id"], "label": arm["label"], "profile": arm["profile"],
+                          "changes": arm["changes"], "repeat": run["config"].get("repeat"),
+                          "seed": run["config"].get("seed")}
+    out["baseline_version"] = None
     out["machine"] = need("machine", prov.get("machine"), "the run recorded no machine (before ticket 11)")
     ready = run["started_at"] + run["ready_s"] if run["ready_s"] is not None else None
     out["times"] = {"started": _time(run["started_at"]), "ready": need("times.ready", _time(ready),

@@ -50,6 +50,9 @@ def test_old_runs_get_the_config_they_ran_on(tmp_path):
         s.db.execute("DROP TABLE sweeps")  # ticket 16's
         s.db.execute("DROP TABLE chats")  # the UI redesign's
         s.db.execute("DROP TABLE sessions")  # agentic ticket 03's
+        s.db.executescript("ALTER TABLE runs DROP COLUMN arm_id; ALTER TABLE runs DROP COLUMN experiment_id; "
+                           "DROP TABLE arms; DROP TABLE experiments;")  # benchmarking ticket 03's
+        s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")  # the idle-reading migration's
         s.db.execute(f"PRAGMA user_version = {Store.MIGRATIONS.index(_machine_before_ticket_11)}")
     with Store(path) as s:
         prov = s.run(old)["provenance"]

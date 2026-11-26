@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import app, config, gguf, hwinfo, machine, manifest, profiles, runs, views, worker
+from . import app, config, experiments, gguf, hwinfo, machine, manifest, profiles, runs, views, worker
 from .procs import Busy
 from .quality import sessions
 from .quality import suite as quality
@@ -421,6 +421,44 @@ def cmd_queue(store, args):
               f"queued {_when(r['queued_at'])}" + ("  cancel requested" if r["cancel_requested"] else ""))
 
 
+def cmd_experiment_new(store, args):
+    try:
+        experiment = experiments.load(args.file)
+    except (ValueError, OSError) as exc:
+        raise runs.RunError(str(exc)) from None
+    experiment_id = experiments.create(store, experiment)
+    print(f"experiment {experiment_id}: {experiment['question']} "
+          f"(`modelbench experiment queue {experiment_id}` queues it)")
+
+
+def cmd_experiment_queue(store, args):
+    ids = experiments.queue(store, args.experiment)
+    print(f"experiment {args.experiment}: queued runs {ids[0]}-{ids[-1]} ({len(ids)}); `modelbench resume` runs "
+          "the queue")
+
+
+def cmd_experiment_show(store, args):
+    if args.toml:
+        sys.stdout.write(experiments.to_toml(experiments.stored(store, args.experiment)))
+        return
+    exp = experiments.show(store, args.experiment)
+    if args.json:
+        print(json.dumps(exp, indent=2, ensure_ascii=False))
+        return
+    print(f"experiment {exp['id']} ({exp['origin']}): {exp['question']}")
+    print(f"  created  {_when(exp['created_at'])}, base seed {exp['seed']}")
+    print("  suites   " + ", ".join(f"{s} x{exp['repeats'][s]}" for s in exp["suites"]))
+    if exp["notes"]:
+        print(f"  notes    {exp['notes']}")
+    for arm in exp["arms"]:
+        changes = json.dumps(arm["changes"], ensure_ascii=False) if arm["changes"] else "no changes"
+        print(f"  arm {arm['label']}: profile {arm['profile']}, {changes}")
+        for r in arm["runs"]:
+            print(f"    run {r['id']:>4} {r['status']:<10} {r['suite']:<12} repeat {r['repeat']} seed {r['seed']}")
+        if not arm["runs"]:
+            print("    not queued")
+
+
 def cmd_cancel(store, args):
     run = worker.cancel(store, args.run)
     print(f"run {run['id']}: " + ("cancelled" if run["status"] == "cancelled" else
@@ -615,6 +653,19 @@ def parser():
     c.add_argument("run", type=int)
     c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
     command("queue", cmd_queue, "the worker, the running run and what waits")
+    e = command("experiment", None, "a question answered by runs: its arms (a profile plus changes), suites and "
+                                    "repeats").add_subparsers(dest="action", required=True)
+    for name, func, help in (
+            ("new", cmd_experiment_new, "check and store an experiment from a TOML file (question, origin, seed, "
+                                        "suites, repeats, [[arms]] with label, profile and changes)"),
+            ("queue", cmd_experiment_queue, "add an experiment's runs to the queue: arm by arm, repeats together"),
+            ("show", cmd_experiment_show, "an experiment, its arms and their runs")):
+        c = e.add_parser(name, help=help, description=help)
+        c.set_defaults(func=func)
+        c.add_argument("file" if name == "new" else "experiment", type=str if name == "new" else int)
+        if name == "show":
+            c.add_argument("--toml", action="store_true", help="as the TOML file `experiment new` reads")
+            c.add_argument("--json", action="store_true")
     c = command("cancel", cmd_cancel, "cancel a queued run, or stop a running one")
     c.add_argument("run", type=int)
     c = command("result", cmd_result, "a suite run's percentiles, timing check, memory and spill")

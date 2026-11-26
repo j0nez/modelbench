@@ -17,6 +17,37 @@ section names its ticket.
 Every run is started by hand. The queue stops, without failing anything, when another model server is running or
 RAM is above the limit, and the morning summary says why (07).
 
+## Writing an experiment
+
+Until the Experiments page (32), an experiment is a TOML file: `modelbench experiment new exp.toml` checks it whole
+and stores it, `experiment queue <id>` adds its runs to the Queue (arm by arm, repeats together), `experiment show
+<id>` lists its arms and runs (`--toml` writes the file back).
+
+```toml
+question = "Does -ub 1024 decode faster on the 9B?"
+origin = "own"            # or the backlog row it answers, "B117"
+suites = ["speed", "tool-use"]
+repeats = { speed = 3 }   # or one number for every suite; a suite left out runs once
+# seed = 1234             # repeat k runs with seed + k - 1 on every arm; left out, a random one is stored
+
+[[arms]]
+label = "ub512"
+profile = "qwen3.5-9b"
+
+[[arms]]
+label = "ub1024"
+profile = "qwen3.5-9b"
+changes = { start = { ubatch = 1024 } }
+```
+
+An arm's `changes`: `start` (the profile's server settings), `flags` (added after the profile's), `sampler`, `ctx`,
+`system_prompt`, `thinking`, and `suite` (any setting of the suites' runner, such as `limit` or `output_tokens`).
+Refused before anything queues: a change the suite's runner or the profile rejects, a sampler change on a suite that
+pins its sampler, a sampler change on bmoe-server (it drops request samplers, F102: use `--temp` and friends as
+`flags`), and quality or sessions repeats on an arm that decodes greedily (speed repeats are fine). On bmoe-server
+the arm is greedy unless its flags set `--temp` above 0, and always with `--mtp` or `--ngram`; the repeat's seed
+replaces any `--seed` in its flags, since bmoe takes the seed only as a flag.
+
 ## How long things take on this PC
 
 Seconds per sample on a 9B, from finished runs: tool calls about 5 (AgentDojo agent tasks 8-27), following rules
