@@ -22,6 +22,7 @@ A gate judges **evidence**, a folder with `evidence.json` and the frames it name
 judged again without a model (replay). The program checks run their command in the workspace instead.
 """
 
+import contextvars
 import datetime
 import json
 import re
@@ -283,13 +284,27 @@ def _no_traceback(values, evidence, workspace):
     return (not found), ("a traceback: " + err.strip().splitlines()[-1][:200]) if found else "no traceback"
 
 
+# Called with the pid of every process a check starts, so a trial can put the agent's product in a Job Object
+# (ticket 35); the default does nothing.
+ADOPT = contextvars.ContextVar("gate_adopt", default=None)
+
+
+def _adopt(proc):
+    fn = ADOPT.get()
+    if fn is not None:
+        fn(proc.pid)
+
+
 def _run(command, workspace, timeout):
+    proc = subprocess.Popen(command, cwd=workspace, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace")
+    _adopt(proc)
     try:
-        p = subprocess.run(command, cwd=workspace, shell=True, capture_output=True, text=True, timeout=timeout,
-                           encoding="utf-8", errors="replace")
+        out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        procs.stop_tree(proc)
         return None, f"timed out after {timeout} s"
-    return p.returncode, (p.stdout + p.stderr).strip()[-400:]
+    return proc.returncode, out.strip()[-400:]
 
 
 def _command_runs(values, evidence, workspace):
@@ -360,6 +375,7 @@ def collect_web(resolved, workspace, out, wait_ms=4000, timeout=120):
                                 errors="replace")
     except OSError as e:
         raise RuntimeError(f"the web collector did not run: {e}") from e
+    _adopt(proc)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as e:

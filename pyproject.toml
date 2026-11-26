@@ -9,14 +9,16 @@ dependencies = [
     "httpx>=0.28",
     # psutil: the refusal to start while another model server runs (process names, listening ports), stopping a
     # server's whole process tree, the queue's worker lock (is its process alive), and telemetry: machine RAM, the
-    # server tree's working set, private bytes and page faults
+    # server tree's working set, private bytes and page faults, and the private-bytes sum of an agent's process tree
+    # (the process limits' memory cap, ticket 35)
     "psutil>=7.0",
     # nvidia-ml-py (NVIDIA's NVML bindings, not the deprecated pynvml package): the card's VRAM used/total,
     # utilisation, power, clocks, temperature, throttle reasons, and the driver version for provenance
     "nvidia-ml-py>=13.615.71",
     # pywin32: Windows PDH counters, read directly (Get-Counter costs ~1 s a sample): per-process GPU memory (the only
     # per-process VRAM source on WDDM GeForce; it is how spill shows), adapter memory, machine commit and its limit;
-    # and Windows' own open-file dialog for the Models and Servers pages
+    # Windows' own open-file dialog for the Models and Servers pages, and the Job Object (win32job) that holds
+    # everything an agent starts: memory cap, kill of the whole tree (ticket 35)
     "pywin32>=312 ; sys_platform == 'win32'",
     # nicegui: the UI, on FastAPI in the same process as the JSON API (it brings FastAPI and uvicorn): AG Grid for
     # the results and log tables, ECharts for the live telemetry, page updates over its websocket

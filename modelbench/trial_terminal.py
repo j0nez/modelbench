@@ -105,9 +105,14 @@ class Terminal:
         self._stream = pyte.Stream(self._screen)
         self._log = open(self.folder / "terminal.log", "ab")
         self._proc = PtyProcess.spawn([str(a) for a in argv], cwd=str(cwd), env=env, dimensions=(rows, cols))
-        if limits is not None:  # at once, so what omp starts later is inside the job (ticket 35)
-            limits.add(self._proc.pid)
         self._reader = threading.Thread(target=self._pump, daemon=True)
+        if limits is not None:  # at once, so what omp starts later is inside the job (ticket 35)
+            try:
+                limits.add(self._proc.pid)
+            except BaseException:  # an omp outside its job must not run on: end it, free the log, say why
+                self.stop()
+                self._log.close()
+                raise
         self._reader.start()
 
     def _pump(self):
@@ -188,7 +193,8 @@ class Terminal:
             self._proc.terminate(force=True)
         except Exception:
             pass
-        self._reader.join(timeout=3)
+        if self._reader.is_alive():
+            self._reader.join(timeout=3)
 
 
 def start(trial_id, argv, cwd, env=None, cols=120, rows=30, folder=None, limits=None):
