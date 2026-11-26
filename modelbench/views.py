@@ -270,6 +270,9 @@ def request_speed(line):
 
 def queued_what(config):
     """What a queued run does, in a few words: its tests, its project or its ladder."""
+    if config.get("brief"):  # a trial (ticket 22)
+        tools = ", ".join(config["arm"]["tools"]) or "no tools"
+        return f"trial of brief {config['brief']}, workflow {config['workflow']}, {tools}"
     if config.get("tests"):
         return f"{len(config['tests'])} tests, {config.get('limit')} samples each"
     if config.get("project"):

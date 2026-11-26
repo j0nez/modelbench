@@ -1,0 +1,8 @@
+name = "shot"
+kind = "script"
+description = "Load the page fresh in headless Edge: a screenshot and a text report (colour shares, console errors, 404s)"
+files = ["shot.mjs"]
+definition = """
+`node shot.mjs <label> [?query]` loads `index.html` fresh in a headless browser, prints a text report (colour shares, \
+console errors, missing files) and saves `screens/<label>.png`. Exit code 0: the page loaded cleanly. It is a tool: \
+run it, do not read it."""

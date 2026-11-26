@@ -120,8 +120,24 @@ def build(store, run_id, backfilled=False):
     if finished and run["kind"] == "suite" and out["logs"]["request_proxy"] is None:
         unknown["request_proxy"] = ("no request went through the request proxy (a run before ticket 04, or it "
                                     "ended first)")
+    if run["kind"] == "trial":
+        out["trial"] = _trial(run)
     out["unknown"] = unknown
     return out
+
+
+def _trial(run):
+    """A trial's part (ticket 22): its folder, what it was queued with, and the copies it ran with, each with its
+    hash (`copies.json` in the trial folder, once the trial has started)."""
+    cfg, folder = run["config"] or {}, config.trial_dir(run["id"])
+    copies, state = folder / "copies.json", folder / "trial.json"
+    return {"folder": folder.as_posix(), "brief": cfg.get("brief"), "workflow": cfg.get("workflow"),
+            "profile": cfg.get("profile"), "arm": cfg.get("arm"), "notes": cfg.get("notes"), "tags": cfg.get("tags"),
+            "copies": json.loads(copies.read_text(encoding="utf-8")) if copies.exists() else None,
+            "server_run": (run["result"] or {}).get("server_run"),
+            "state": json.loads(state.read_text(encoding="utf-8")).get("status") if state.exists() else None,
+            "where": {"workspace": "workspace", "sessions": "sessions", "terminal_log": "terminal.log",
+                      "requests": proxy.FILE, "isolation": "isolation.json", "intervened": "intervened.jsonl"}}
 
 
 def _proxy_log(run_id):

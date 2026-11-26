@@ -1,0 +1,10 @@
+name = "one-session"
+version = 1
+description = "One omp session in goal mode works on the brief until it stops"
+tools = []
+time_limit_s = 0  # 0: none yet (ticket 34)
+
+[[steps]]
+name = "session"
+kind = "omp-session"
+goal = "Do what PROMPT.md in this folder asks: read it first, then work here until it is done."

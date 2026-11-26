@@ -26,7 +26,7 @@ def fake_monitor(monkeypatch):
 
 
 async def test_the_first_briefs_ship_with_their_gates_references_and_assets(store):
-    assert briefs.names() == ["pygame-snake", "threejs-voxel"]
+    assert briefs.names() == ["deep-game", "pygame-snake", "threejs-voxel"]
     voxel = briefs.load("threejs-voxel")
     assert voxel["gate"] == "web-game" and voxel["network"] is False
     assert len(voxel["references"]) == 3 and "three.module.min.js" in voxel["assets"]
@@ -40,7 +40,8 @@ async def test_a_saved_brief_keeps_its_files_and_refuses_an_unknown_gate(store):
                          "links": ["https://example.org", ""]},
                         files={"references": {"spec.md": b"# spec"}, "assets": {"lib.js": b"x"}})
     assert saved == {"name": "tiny", "gate": "program-with-tests", "network": False, "links": ["https://example.org"],
-                     "prompt": "Write a calculator.\nWith tests.", "references": ["spec.md"], "assets": ["lib.js"]}
+                     "prompt": "Write a calculator.\nWith tests.", "references": ["spec.md"], "assets": ["lib.js"],
+                     "system_prompt": None, "tools": [], "asset_paths": {}, "workspace": []}
     assert ((briefs.root() / "tiny") / "references" / "spec.md").read_bytes() == b"# spec"
     with pytest.raises(KeyError):
         briefs.save({"name": "other", "gate": "no-such-gate", "prompt": "x"})

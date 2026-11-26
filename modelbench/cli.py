@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import app, config, experiments, gguf, hwinfo, machine, manifest, profiles, proxy, runs, views, worker
+from . import app, config, experiments, gguf, hwinfo, machine, manifest, profiles, proxy, runs, trials, views, worker
 from .procs import Busy
 from .quality import sessions
 from .quality import suite as quality
@@ -424,7 +424,8 @@ def cmd_queue(store, args):
     holder = worker.worker(store)
     print(f"worker: process {holder['pid']}" if holder else "worker: none (`modelbench resume` runs the queue)")
     for r in reversed(store.runs(limit=100, status=("running", "queued"))):
-        print(f"{r['id']:>4} {r['status']:<8} {r['suite']:<10} {r['server'] or '-':<12} {r['model'] or '-':<30} "
+        print(f"{r['id']:>4} {r['status']:<8} {r['suite'] or r['kind']:<10} {r['server'] or '-':<12} "
+              f"{r['model'] or '-':<30} "
               f"queued {_when(r['queued_at'])}" + ("  cancel requested" if r["cancel_requested"] else ""))
 
 
@@ -464,6 +465,35 @@ def cmd_experiment_show(store, args):
             print(f"    run {r['id']:>4} {r['status']:<10} {r['suite']:<12} repeat {r['repeat']} seed {r['seed']}")
         if not arm["runs"]:
             print("    not queued")
+
+
+def _step_models(pairs):
+    """`--model step=name` (or a bare name for the first step) as {step: name}; the bare form needs the step name."""
+    out = {}
+    for pair in pairs or []:
+        step, sep, name = pair.partition("=")
+        if not sep:
+            raise runs.RunError(f"--model {pair}: give it as <step>=<model>, e.g. session={pair}")
+        out[step.strip()] = name.strip()
+    return out
+
+
+def cmd_trial(store, args):
+    try:
+        changes = json.loads(args.changes) if args.changes else None
+    except ValueError as exc:
+        raise runs.RunError(f"--changes is not JSON: {exc}") from None
+    chosen = None if args.tools is None else [t for t in args.tools.split(",") if t.strip()]
+    run_id = trials.enqueue(store, args.brief, args.profile, workflow=args.workflow,
+                            models=_step_models(args.model), changes=changes, tools=chosen, notes=args.notes or "",
+                            tags=args.tag or [])
+    run = store.run(run_id)
+    print(f"queued trial run {run_id}: brief {args.brief}, workflow {args.workflow}, tools "
+          f"{', '.join(run['config']['arm']['tools']) or 'none'}")
+    if args.queue_only:
+        return
+    _drain(store)
+    print(f"trial run {run_id}: {store.run(run_id)['status']}; its folder {config.trial_dir(run_id)}")
 
 
 def cmd_cancel(store, args):
@@ -679,6 +709,19 @@ def parser():
         if name == "show":
             c.add_argument("--toml", action="store_true", help="as the TOML file `experiment new` reads")
             c.add_argument("--json", action="store_true")
+    c = command("trial", cmd_trial, "queue a trial: a brief carried out by a workflow with an arm (profile, model "
+                                    "per step, changes, ticked tools), then run the queue (loads a real model and "
+                                    "starts omp: owner's call)")
+    c.add_argument("brief", help="a brief's name (the Briefs page lists them)")
+    c.add_argument("--profile", required=True, help="the arm's profile: server, model, ctx, flags, sampler")
+    c.add_argument("--workflow", default="one-session")
+    c.add_argument("--model", action="append", metavar="STEP=MODEL", help="a step's model (default: the profile's)")
+    c.add_argument("--tools", help="the ticked tools, comma-separated; '' for none (default: what the brief and the "
+                                   "workflow name)")
+    c.add_argument("--changes", help="the arm's changes as JSON: start, flags, ctx, sampler, request, omp")
+    c.add_argument("--notes")
+    c.add_argument("--tag", action="append")
+    c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
     c = command("cancel", cmd_cancel, "cancel a queued run, or stop a running one")
     c.add_argument("run", type=int)
     c = command("result", cmd_result, "a suite run's percentiles, timing check, memory and spill")

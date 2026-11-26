@@ -114,7 +114,7 @@ def queue_page(profile: str = "", model: str = "", server: str = "", suite: str 
                     ui.link(f"run {r['id']}", f"/run/{r['id']}")
                     ui.label(f"running: {r['kind']} {r['suite'] or ''} {r['model'] or ''} on {r['server'] or ''}, "
                              f"{views.duration(views.took(r))} so far")
-                    if r["kind"] == "suite":
+                    if r["kind"] in worker.QUEUED_KINDS:
                         ui.button("Stop", icon="stop", on_click=lambda r=r: _cancel(r["id"])).props(
                             "flat dense color=negative")
                 p = views.progress(r)

@@ -149,7 +149,7 @@ class QueueWorker:
         self._stop.set()
         with store() as s:
             for run in s.runs(limit=10, status=("running",)):
-                if run["kind"] == "suite" and (holder := worker.worker(s)) and holder["pid"] == os.getpid():
+                if run["kind"] in worker.QUEUED_KINDS and (holder := worker.worker(s)) and holder["pid"] == os.getpid():
                     worker.cancel(s, run["id"])
         self._thread.join(STOP_WAIT)
 

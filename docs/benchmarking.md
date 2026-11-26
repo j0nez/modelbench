@@ -193,6 +193,33 @@ settings, MCP files, and, when it is not a repository root, the context files ab
 settings differ from your live `D:/omp/agent-config/config.yml` (read only); a trial or loop run without the record
 says "settings not separated" (the workflow loop's `run.json` says so in `omp_settings`).
 
+### Starting a trial (ticket 22)
+
+The Trials page (`/trials/new`) and `modelbench trial <brief> --profile <p>` queue the same record: a run of kind
+`trial` whose config names the brief, the workflow (`one-session`: one omp session in goal mode), the profile, the
+arm (`models` per step, `changes`: start, flags, ctx, sampler, request, omp; `tools`: the ticked ones), notes and
+tags. It waits in the Queue like a suite run; a queued trial can be cancelled, a running one stopped, and one an app
+restart cut off is marked interrupted (in `trial.json` too).
+
+```powershell
+uv run modelbench trial threejs-voxel --profile <profile> --tools shot --notes "first look" --tag smoke
+uv run modelbench trial deep-game --profile <profile> --changes '{"omp": {"compaction": {"enabled": true}}}'
+```
+
+- **Tools** come from `modelbench/library/tools/<name>/` (`tool.toml`: kind, one-line description, the definition
+  the model reads, its files). The `script` kind is a file the agent runs with bash: `shot` (`shot.mjs`, the one copy
+  the loop scripts in `experiments/` also read) and `browse` (`browse.mjs`, a persistent headless browser). Only
+  ticked tools reach the workspace; the brief's and the workflow's are ticked first.
+- **Briefs** may add a `system_prompt` file (given to omp as `--system-prompt`), `workspace/` files copied in as they
+  lie, `tools`, and `asset_paths` (an asset at the path the prompt imports it from). `deep-game` (from
+  `D:/omp-runs/deep-game`) uses all four; here it runs as one session (its plan-then-task loop is ticket 28's).
+- **The trial folder** `<MODELBENCH_HOME>/trials/<run id>/`: `workspace/` (a git repository: `PROMPT.md` with the
+  tools' definitions after the prompt, `references/`, the assets, the brief's files, the tools, in one first commit),
+  `sessions/` (omp's session log, outside the workspace), `terminal.log`, and the copies the trial ran with, each with
+  its hash in `copies.json` and in `run.json`'s `trial` part: `brief/`, `gate.json` (resolved), `workflow.toml`,
+  `tools/<name>/`, `agent/`. Editing a brief, gate, workflow or tool later changes none of them.
+- The trial's omp is the `omp_exe` setting, else `omp` on PATH.
+
 ## Where to look when analysing a run
 
 - `data/runs/<id>/run.json`: everything the run used, by id and by name: model and file hash, server and command,

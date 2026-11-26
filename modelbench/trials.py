@@ -1,0 +1,261 @@
+"""Trials and their launcher (benchmarking ticket 22): a brief carried out by a workflow, with its settings (the arm).
+
+A trial is a run of kind `trial` in the queue, queued by `enqueue` (the launcher page and `modelbench trial` both call
+it, so their records are the same): its config names the brief, the workflow, the profile, the arm (the model per
+step, the changes, the ticked tools), notes and tags. When the worker takes it, `execute` builds the trial folder
+`<home>/trials/<run id>/` (`prepare_folder`), starts the trial's server, proxy and omp settings (ticket 19's `Trial`),
+then omp in goal mode under the trial's terminal (ticket 20), and waits until omp exits, the run is cancelled, or the
+memory guard ends it (its `on_abort` stops the terminal).
+
+The trial folder keeps copies of what it ran with, each with its hash, listed in `copies.json` and in `run.json`:
+`brief/` (the brief's folder), `gate.json` (the gate resolved, with what it builds on), `workflow.toml`, `tools/<name>/`
+and `agent/` (the omp agent folder). A brief, gate, workflow or tool edited later changes none of them.
+
+The workspace (`workspace/`, a git repository) gets `PROMPT.md` (the brief's prompt, then the ticked tools'
+definitions), `references/`, the assets at their paths, the brief's workspace files and the tools' files, in a first
+commit. omp keeps its session log in `sessions/`, beside the workspace, never in it.
+"""
+
+import json
+import shutil
+import time
+from pathlib import Path
+
+from . import (
+    briefs,
+    config,
+    experiments,
+    manifest,
+    procs,
+    profiles,
+    proxy,
+    request,
+    runs,
+    tools,
+    trial_terminal,
+    workflows,
+)
+from .adapters import argv_of
+from .quality.gitrepo import Git
+from .runs import RunError
+from .trial_isolation import STATE, Refused, Trial, check_changes
+
+COPIES = "copies.json"
+KIND = "trial"  # runs.kind of a trial
+# what an arm may change for a trial: the server's start settings, extra flags, ctx, the sampler (start flags and
+# forced by the proxy, as for suite runs), the proxy's rules, and omp's settings (ticket 19's agent folder)
+CHANGES = ("start", "flags", "ctx", "sampler", "request", "omp")
+FIRST_COMMIT = "The trial's start: the brief's prompt, references, assets and files, and the tools"
+
+
+def default_tools(brief, workflow):
+    """The tools ticked before the owner changes anything: what the brief names, then the workflow's."""
+    return list(dict.fromkeys([*brief["tools"], *workflow["tools"]]))
+
+
+def _write_json(path, data):
+    Path(path).write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def prepare_folder(folder, brief_name, workflow_name, chosen):
+    """Build a trial folder: the copies (with hashes, `copies.json`) and the workspace with its first commit.
+    Returns {workspace, system_prompt (the copy's path, or None), goal, copies}."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    brief = briefs.load(brief_name)
+    workflow = workflows.load(workflow_name)
+    copies = {}
+    shutil.copytree(briefs.root() / brief_name, folder / "brief")
+    copies["brief"] = {"name": brief_name, "path": "brief", "hash": tools.tree_hash(folder / "brief")}
+    gate = briefs.gate(brief)
+    _write_json(folder / "gate.json", gate)
+    copies["gate"] = {"name": gate["name"], "version": gate["version"], "path": "gate.json",
+                      "hash": tools.file_hash(folder / "gate.json")}
+    shutil.copy2(workflows.folder(workflow_name) / workflows.FILE, folder / workflows.FILE)
+    copies["workflow"] = {"name": workflow_name, "version": workflow["version"], "path": workflows.FILE,
+                          "hash": tools.file_hash(folder / workflows.FILE)}
+    placed = []
+    copies["tools"] = {}
+    for name in chosen:
+        target = folder / "tools" / name
+        copies["tools"][name] = {"path": f"tools/{name}", "hash": tools.copy(name, target)}
+        placed.append({**tools.load(name), "folder": target})
+
+    workspace = folder / "workspace"
+    workspace.mkdir()
+    src = folder / "brief"
+    if (src / briefs.WORKSPACE).is_dir():
+        shutil.copytree(src / briefs.WORKSPACE, workspace, dirs_exist_ok=True)
+    if (src / "references").is_dir():
+        shutil.copytree(src / "references", workspace / "references", dirs_exist_ok=True)
+    for name in brief["assets"]:
+        target = workspace / briefs.asset_path(brief, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / "assets" / name, target)
+    for tool in placed:
+        tools.place(tool, workspace)
+    (workspace / "PROMPT.md").write_text(brief["prompt"] + tools.prompt_section(placed), encoding="utf-8",
+                                         newline="\n")
+    git = Git(folder / "git")
+    git.init(workspace)
+    git.commit_all(workspace, FIRST_COMMIT)
+    _write_json(folder / COPIES, copies)
+    system_prompt = src / brief["system_prompt"] if brief["system_prompt"] else None
+    return {"workspace": workspace, "system_prompt": system_prompt, "goal": workflow["steps"][0]["goal"],
+            "copies": copies}
+
+
+# the launcher
+
+def _loaded(load, what, name):
+    try:
+        return load(name)
+    except KeyError:
+        raise RunError(f"no {what} {name!r}") from None
+    except ValueError as exc:
+        raise RunError(f"{what} {name!r}: {exc}") from None
+
+
+def enqueue(store, brief, profile, workflow="one-session", models=None, changes=None, tools=None, notes="",
+            tags=()):
+    """Queue a trial: its run id. `models` gives a step's model ({step: model name}; the profile's for a step left
+    out), `changes` the arm's changes (CHANGES), `tools` the ticked tools (None: `default_tools`). Everything is
+    checked here, so a refused trial queues nothing. The launcher page and `modelbench trial` both call this."""
+    b = _loaded(briefs.load, "brief", brief)
+    w = _loaded(workflows.load, "workflow", workflow)
+    p = store.profile(profile)
+    if p is None:
+        raise RunError(f"no profile {profile!r}; `modelbench profiles` lists them")
+    changes = dict(changes or {})
+    if unknown := [k for k in changes if k not in CHANGES]:
+        raise RunError(f"{unknown[0]!r} is not a trial's arm change; the changes are {', '.join(CHANGES)}")
+    steps = [s["name"] for s in w["steps"]]
+    models = dict(models or {})
+    if unknown := [s for s in models if s not in steps]:
+        raise RunError(f"workflow {workflow!r} has no step {unknown[0]!r}; its steps: {', '.join(steps)}")
+    models = {s: models.get(s) or p["model"] for s in steps}
+    for name in models.values():
+        if store.model(name) is None:
+            raise RunError(f"no model {name!r}; `modelbench models` lists them")
+    chosen = default_tools(b, w) if tools is None else list(dict.fromkeys(tools))
+    for name in chosen:
+        _loaded(_tool, "tool", name)
+    try:
+        arm = experiments.with_changes(p, changes)
+        profiles.check(arm)
+        rules = dict(changes.get("request") or {})
+        proxy.check_rules(rules)
+        check_changes(changes.get("omp"))
+    except (ValueError, TypeError) as exc:  # Refused is a ValueError
+        raise RunError(f"the arm: {exc}") from None
+    kind = p["server_kind"]
+    flags = profiles.flags(arm)
+    if changes.get("sampler") or arm["sampler"]:
+        server_flags = store.server(p["server"])["flags"]
+        if drafting := [f for f in [*server_flags, *flags] if f in experiments.DRAFTING]:
+            raise RunError(f"a sampler on a server started with {drafting[0]} is refused: its drafting needs greedy "
+                           "decoding (Q14, F102)")
+        try:
+            flags = [*flags, *request.sampler_flags(kind, arm["sampler"])]
+            rules["force"] = {**rules.get("force", {}), **arm["sampler"]}
+            proxy.check_rules(rules)
+        except ValueError as exc:
+            raise RunError(f"the arm's sampler: {exc}") from None
+    model = store.model(models[steps[0]])
+    server = store.server(p["server"])
+    cfg = {"brief": brief, "workflow": workflow, "profile": profile,
+           "arm": {"models": models, "changes": changes, "tools": chosen},
+           "flags": flags, "request": rules, "notes": notes or "", "tags": [t for t in tags if t]}
+    run_id = store.new_run(KIND, status="queued", config=cfg, model_id=model["id"], server_id=server["id"],
+                           family=runs.FAMILIES[kind], ctx=arm["ctx"] or model["ctx"] or runs.DEFAULT_CTX,
+                           queued_at=time.time())
+    manifest.record(store, run_id)
+    return run_id
+
+
+def _tool(name):
+    return tools.load(name)  # `enqueue`'s `tools` argument hides the module there
+
+
+# the worker's side
+
+def omp_exe(store):
+    """The omp a trial runs: the `omp_exe` setting, else `omp` on PATH."""
+    exe = store.setting("omp_exe") or shutil.which("omp")
+    if not exe:
+        raise RunError("no omp: set the omp_exe setting or put omp on PATH")
+    return exe
+
+
+def mark(run_id, status, error):
+    """Write a trial's end into its trial.json, when the trial got that far (an interrupted or cancelled trial)."""
+    path = config.trial_dir(run_id) / STATE
+    if path.exists():
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if state.get("status") in ("starting", "running", None):
+            state.update(status=status, error=error, ended=time.time())
+            path.write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def _state(folder):
+    path = Path(folder) / STATE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def execute(store, run_id, probe=None, poll=0.5):
+    """Run a queued trial: its folder, its server, proxy and omp settings, then omp in goal mode under the trial's
+    terminal until omp exits, the run is cancelled or the memory guard ends it. The run ends done, cancelled,
+    aborted-memory, failed or interrupted, and so does its trial.json."""
+    run = store.run(run_id)
+    cfg = run["config"]
+    folder = config.trial_dir(run_id)
+    store.update_run(run_id, status="running", started_at=time.time())
+    manifest.record(store, run_id)
+    trial = term = None
+    status, error, result = "failed", None, {}
+    try:
+        built = prepare_folder(folder, cfg["brief"], cfg["workflow"], cfg["arm"]["tools"])
+        exe = omp_exe(store)
+        step = workflows.load(cfg["workflow"])["steps"][0]
+        trial = Trial(store.path, str(run_id), store.server_by_id(run["server_id"])["name"],
+                      cfg["arm"]["models"][step["name"]], built["workspace"], exe, folder=folder, ctx=run["ctx"],
+                      flags=cfg["flags"], changes=cfg["arm"]["changes"].get("omp"), request=cfg["request"],
+                      probe=probe)
+        stoppers = []
+        trial.on_abort(lambda reason: [t.stop() for t in stoppers])  # the memory guard stops omp's terminal
+        trial.start()
+        result["server_run"] = trial.run_id
+        copies = {**built["copies"], "agent": {"path": "agent", "hash": tools.tree_hash(folder / "agent")}}
+        _write_json(folder / COPIES, copies)
+        argv = trial.goal_argv(built["goal"], system_prompt=built["system_prompt"])
+        argv = [*argv_of(exe), *argv[1:]]  # a stub omp in the tests is a Python script
+        store.update_run(run_id, command=argv)
+        term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder)
+        stoppers.append(term)
+        status = "done"
+        while term.alive and not trial.wait(poll):
+            if store.run(run_id)["cancel_requested"]:
+                status, error = "cancelled", "cancelled while it ran"
+                break
+        if trial.wait(0) and _state(folder).get("status") == "aborted-memory":
+            status, error = "aborted-memory", _state(folder).get("error")
+    except KeyboardInterrupt:
+        status, error = "interrupted", "stopped by Ctrl+C"
+        raise
+    except (RunError, Refused, procs.Busy, runs.MemoryGuard, OSError, ValueError, KeyError) as exc:
+        status, error = (_state(folder).get("status") if _state(folder).get("status") == "aborted-memory"
+                         else "failed"), str(exc) or type(exc).__name__
+    finally:
+        if term is not None:
+            term.stop()
+            result["omp_exit_code"] = term.exit_code
+        if trial is not None and trial.run_id is not None:  # a refused start stored no server run to stop
+            try:
+                trial.stop(status if status in ("done", "cancelled", "interrupted") else "failed", error)
+            except Exception as exc:  # the trial says why; the run still ends
+                error = error or f"stopping the trial: {exc}"
+        result["end"] = status
+        result["intervened"] = len(trial_terminal.intervened(folder))
+        store.finish_run(run_id, status, error=error, result=result,
+                         exit_code=result.get("omp_exit_code"))
+        manifest.record(store, run_id)

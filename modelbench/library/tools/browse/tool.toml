@@ -1,0 +1,8 @@
+name = "browse"
+kind = "script"
+description = "A persistent headless browser on the page: open, shot, click, press, move, js, console"
+files = ["browse.mjs"]
+definition = """
+`node browse.mjs` keeps one headless browser open on this folder's page: `open [?query]`, `shot [label]`, \
+`click x y [left|right]`, `press key [ms]`, `move dx dy`, `js "expression"`, `console`, `close`. The page keeps \
+running between calls, so what you press stays done. It is a tool: run it, do not read it."""

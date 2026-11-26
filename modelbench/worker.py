@@ -1,4 +1,5 @@
-"""The run queue: suite runs wait as `queued` rows and one worker runs them one at a time (one GPU), oldest first.
+"""The run queue: suite runs and trials (`trials.py`) wait as `queued` rows and one worker runs them one at a
+time (one GPU), oldest first.
 
 The worker is whichever app process holds the `worker` setting (its pid and start time); a second process only
 queues, and the holder takes its run when it gets there. A holder that died left its lock and maybe a run `running`:
@@ -23,6 +24,7 @@ REQUIRED = {"speed": ("ladder", "output_tokens", "repetitions"), "quality": ("te
 # overrides a kind has no use for: refused rather than kept in a config they would only seem to change
 UNUSED = {"sessions": ("ladder", "repetitions", "output_tokens", "warmup", "limit", "tests", "per_cell")}
 CANCELLABLE = ("queued", "running")
+QUEUED_KINDS = ("suite", "trial")  # the runs the queue runs: suite runs and trials (ticket 22)
 NEEDS_CTX = {"speed": speed.needs_ctx, "quality": quality.needs_ctx,  # (tokens, longest prompt) or None
              "sessions": sessions.needs_ctx}
 CTX_STEP = 256  # a raised ctx is rounded up to this
@@ -64,11 +66,19 @@ def _release(store):
         store.db.execute("DELETE FROM settings WHERE key = 'worker'")
 
 
+def _interrupted(store, ids):
+    """The run.json of each interrupted run, and a trial's trial.json too (ticket 22)."""
+    from . import trials  # trials queues through profiles, which import this module
+    for run_id in ids:
+        if store.run(run_id)["kind"] == trials.KIND:
+            trials.mark(run_id, "interrupted", "the app stopped while this trial was running")
+        manifest.record(store, run_id)
+
+
 def recover(store):
     """Runs left `running` by a worker that is gone are `interrupted`; their ids. Nothing while a worker lives."""
     ids = [] if worker(store) else store.mark_interrupted()
-    for run_id in ids:
-        manifest.record(store, run_id)
+    _interrupted(store, ids)
     return ids
 
 
@@ -194,11 +204,15 @@ def drain(store, probe=None, stop=lambda: False):
         return None, holder
     ran = []
     try:
-        for run_id in store.mark_interrupted("suite"):  # the previous worker died with this run in its hands
-            manifest.record(store, run_id)
+        from . import trials
+        # the previous worker died with this run in its hands
+        _interrupted(store, [*store.mark_interrupted("suite"), *store.mark_interrupted(trials.KIND)])
         while not stop() and (run_id := store.next_queued()) is not None:
             run = store.run(run_id)
-            EXECUTORS[store.suite(run["suite"])["kind"]](store, run_id, probe=probe)
+            if run["kind"] == trials.KIND:
+                trials.execute(store, run_id, probe=probe)
+            else:
+                EXECUTORS[store.suite(run["suite"])["kind"]](store, run_id, probe=probe)
             ran.append(run_id)
     finally:
         _release(store)
@@ -208,9 +222,10 @@ def drain(store, probe=None, stop=lambda: False):
 def cancel(store, run_id):
     """Cancel a queued run now, or ask a running one to stop (its worker stops the server within a second)."""
     run = store.run(run_id)
-    if run is None or run["kind"] != "suite" or run["status"] not in CANCELLABLE:
+    if run is None or run["kind"] not in QUEUED_KINDS or run["status"] not in CANCELLABLE:
         status = run and f"a {run['kind']} run, {run['status']}"
-        raise RunError(f"run {run_id} is {status or 'not there'}; only a queued or running suite run can be cancelled")
+        raise RunError(f"run {run_id} is {status or 'not there'}; only a queued or running suite run or trial can be "
+                       "cancelled")
     started = store.db.execute("UPDATE runs SET status = 'cancelled', ended_at = ?, error = ? "
                                "WHERE id = ? AND status = 'queued'",
                                (time.time(), "cancelled before it started", run_id)).rowcount == 0

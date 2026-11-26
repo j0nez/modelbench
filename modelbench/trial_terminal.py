@@ -39,10 +39,13 @@ def typed_text(data):
     return _REPORTS.sub("", _PASTE.sub("", data))
 
 
-def omp_goal_argv(omp_exe, workspace, goal, session_dir, model=None, thinking=None, max_time=None):
-    """omp started in goal mode on a workspace, working at once: `omp --cwd W --session-dir D --goal "G"`."""
+def omp_goal_argv(omp_exe, workspace, goal, session_dir, model=None, thinking=None, max_time=None,
+                  system_prompt=None):
+    """omp started in goal mode on a workspace, working at once: `omp --cwd W --session-dir D --goal "G"`, with a
+    brief's system prompt file as `--system-prompt` (ticket 22)."""
     argv = [str(omp_exe), "--cwd", str(workspace), "--session-dir", str(session_dir), "--goal", goal]
-    for flag, value in (("--model", model), ("--thinking", thinking), ("--max-time", max_time)):
+    for flag, value in (("--model", model), ("--thinking", thinking), ("--max-time", max_time),
+                        ("--system-prompt", system_prompt)):
         if value:
             argv += [flag, str(value)]
     return argv

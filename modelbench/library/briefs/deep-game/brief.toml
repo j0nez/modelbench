@@ -1,0 +1,48 @@
+name = "deep-game"
+gate = "web-game"
+network = false
+links = []
+system_prompt = "SMALL.txt"
+tools = [
+    "shot",
+    "browse",
+]
+prompt = """
+Build the game described in `docs/IDEA.md`, as a browser game with three.js, split into small files in this folder, over many sessions.
+
+## Fixed decisions (the idea leaves these open; do not reopen them)
+- **View:** 2.5D side view. A perspective camera fixed to the side, the world built from voxel-style boxes with flat bright colours, in depth
+  layers (foreground, play plane, background) so background fish swim behind the player. Not first person.
+- **Controls:** WASD / arrow keys swim in 8 directions with water drag; Space dash; E interact / talk; Q or left mouse button use the net;
+  Esc pause. Dialogue choices: number keys 1-4, Up/Down + Enter, or mouse click.
+- **Files:** `index.html` under 40 lines (canvas, HUD, one `<script type=\"module\" src=\"main.js\">`), code in ES modules in this one folder,
+  each under about 250 lines. No build step, no network, no assets other than what code draws.
+- **Test hook:** `window.__game` exposes live state (not a copy): `player {x,y,depth,hp,oxygen}`, `scene` name, `dialogue` (open or not, current
+  line), `caught` list, `enemies` array, `flags`. `?depth=<m>&scene=<name>` in the URL starts there, so any area can be tested directly.
+- **Look:** the water gets darker with depth (fog and light colour as a function of depth), bright fish stay bright; ominous, a little
+  cartoonish. The protagonist is a red-haired woman in a diving suit made of boxes. The villain is the Octoman (give him a name): human
+  torso and head, tentacles below.
+
+## Order of work (the plan session writes it into `docs/TASKS.md`: about 25-40 tasks, one session each)
+1. Vertical slice: swim, camera, water look, depth meter, one fish to catch with the net, one dialogue with choices. Playable and tested.
+2. Dive loop: oxygen, going deeper in zones with darker light, seafloor, treasure chests, background fish, passive mobs.
+3. Story spine: sister kidnapped; the fish clues (each caught fish is a sassy talking character that gives a clue to who, where or how); the start
+   teaches the player to look for fish. A journal of clues.
+4. Enemies: at least four fish monsters with different behaviours; hurt, death, respawn.
+5. Sandbox: collect, sell or craft something that makes the dive easier (more oxygen, better net, lamp).
+6. Boss: the Octoman. Three attack mechanics: shock waves, water waves, and one more you choose. Ending.
+7. Polish only after 6 works: menu, save in localStorage.
+
+## Plan session (the first session only)
+Do not write game code. Read `docs/IDEA.md`; write `docs/DESIGN.md` (story beats, the clue chain, zones with depths, enemy list, the three boss
+attacks, file layout, the `window.__game` fields; under 120 lines) and `docs/TASKS.md` (format in that file). Commit. Stop.
+
+## Work sessions
+Follow `SMALL.txt`: one task, tested, boxed off, logged, committed. About 60 tool calls per session. If the task is bigger, it was cut wrong:
+do the first working part, leave the box open, and write in `docs/PROGRESS.md` how to cut the rest.
+"""
+
+[asset_paths]
+"three.module.js" = "node_modules/three/build/three.module.js"
+"three.core.js" = "node_modules/three/build/three.core.js"
+"three.LICENSE" = "node_modules/three/LICENSE"

@@ -2,9 +2,12 @@
 
 A brief is a folder `<home>/briefs/<name>/`: `brief.toml` (name, prompt, the gate it uses, network on or off, links),
 `references/` (files and reference screenshots) and `assets/` (libraries such as three.js, so no CDN is needed). The
-launcher (ticket 22) copies references and assets into the workspace. Two workflows on one brief are judged by the
-same gate because the gate belongs to the brief. The library (`modelbench/library/briefs`) seeds briefs the home does
-not have yet.
+launcher (ticket 22) copies references into the workspace's `references/` and each asset to `assets/<name>`, or to the
+path `asset_paths` gives it (the path the prompt imports it from). Optional (ticket 22): `system_prompt`, a file in the
+brief's folder given to omp as `--system-prompt`; `workspace/`, files copied into the workspace as they lie (starting
+`docs/` files and the like); `tools`, the library tools ticked for its trials. Two workflows on one brief are
+judged by the same gate because the gate belongs to the brief. The library (`modelbench/library/briefs`) seeds briefs
+the home does not have yet.
 """
 
 import shutil
@@ -17,6 +20,7 @@ from . import config, gates
 
 LIBRARY = gates.LIBRARY / "briefs"
 FOLDERS = ("references", "assets")
+WORKSPACE = "workspace"  # files copied into the workspace as they lie
 
 
 def root():
@@ -43,10 +47,20 @@ def load(name):
     brief = tomllib.loads(path.read_text(encoding="utf-8"))
     brief.setdefault("network", False)
     brief.setdefault("links", [])
+    brief.setdefault("system_prompt", None)
+    brief.setdefault("tools", [])
+    brief.setdefault("asset_paths", {})
     for folder in FOLDERS:
         d = root() / name / folder
         brief[folder] = sorted(p.name for p in d.iterdir() if p.is_file()) if d.exists() else []
+    d = root() / name / WORKSPACE
+    brief[WORKSPACE] = sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file()) if d.exists() else []
     return brief
+
+
+def asset_path(brief, name):
+    """Where asset `name` goes in the workspace, relative to it."""
+    return brief["asset_paths"].get(name, f"assets/{name}")
 
 
 def save(brief, files=None):
@@ -65,6 +79,9 @@ def save(brief, files=None):
             "links": [link for link in brief.get("links", []) if link], "prompt": brief["prompt"]}
     if brief.get("gate_version") is not None:
         data["gate_version"] = int(brief["gate_version"])
+    for key in ("system_prompt", "tools", "asset_paths"):
+        if brief.get(key):
+            data[key] = brief[key]
     (target / "brief.toml").write_text(tomli_w.dumps(data, multiline_strings=True), encoding="utf-8")
     for kind, named in (files or {}).items():
         if kind not in FOLDERS:
