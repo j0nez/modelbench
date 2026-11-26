@@ -5,7 +5,7 @@ import json
 import sys
 import time
 
-from . import app, config, experiments, gguf, hwinfo, machine, manifest, profiles, runs, views, worker
+from . import app, config, experiments, gguf, hwinfo, machine, manifest, profiles, proxy, runs, views, worker
 from .procs import Busy
 from .quality import sessions
 from .quality import suite as quality
@@ -334,6 +334,13 @@ def cmd_log(store, args):
         print(f"{line['t_rel']:9.3f} {line['stream']:<6} {line['text']}{parsed}")
 
 
+def cmd_requests(store, args):
+    rows = proxy.read_log(proxy.log_path(args.run))
+    if not rows:
+        raise SystemExit(f"run {args.run} has no request proxy log (only suite runs since ticket 04 have one)")
+    print(json.dumps(rows, indent=1, ensure_ascii=False) if args.json else proxy.as_text(rows, bodies=args.bodies))
+
+
 def cmd_reparse(store, args):
     _show_run(store, runs.reparse(store, args.run, args.family)["id"])
 
@@ -621,6 +628,11 @@ def parser():
     c.add_argument("--kind", help="only lines parsed as this kind (buffer, error, generation, ...)")
     c.add_argument("--tail", type=int)
     c.add_argument("--parsed", action="store_true", help="show the parsed fields beside each line")
+    c = command("requests", cmd_requests, "a suite run's request proxy log: per request its time, path, status, "
+                                          "tokens, tool-definition bytes and what the proxy changed")
+    c.add_argument("run", type=int)
+    c.add_argument("--bodies", action="store_true", help="also the body received and the body forwarded")
+    c.add_argument("--json", action="store_true", help="the log's rows as JSON")
     c = command("reparse", cmd_reparse, "parse a run's stored lines again with the current parsers")
     c.add_argument("run", type=int)
     c.add_argument("--family", choices=["llamacpp", "bmoe"])

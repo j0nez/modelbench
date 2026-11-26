@@ -81,8 +81,8 @@ def test_bmoe_samples_only_from_its_flags_and_takes_the_seed_as_one(lab):
     one = lambda changes: [{"label": "x", "profile": "bmoe", "changes": changes}]  # noqa: E731
     with pytest.raises(RunError, match="only from its --temp flag"):
         experiments.create(store, spec(suites=["tool-use"], arms=one({})))
-    with pytest.raises(RunError, match="drops request sampler fields"):
-        experiments.create(store, spec(suites=["speed"], arms=one({"sampler": {"temperature": 0.7}})))
+    with pytest.raises(RunError, match="bmoe-server takes no start flag for min_p"):
+        experiments.create(store, spec(suites=["speed"], arms=one({"sampler": {"temperature": 0.7, "min_p": 0.1}})))
     with pytest.raises(RunError, match="--mtp drafting needs greedy"):
         experiments.create(store, spec(suites=["tool-use"], arms=one({"flags": ["--temp", "0.6", "--mtp"]})))
     exp_id = experiments.create(store, spec(suites=["tool-use"], arms=one({"flags": ["--temp", "0.6",
@@ -98,7 +98,8 @@ def test_an_arm_change_the_suite_or_profile_rejects_is_refused_before_queueing(l
                                   ({"suite": {"project": "todo"}}, "speed", "'project' is not a setting of suite"),
                                   ({"start": {"ubatch": "big"}}, "speed", "ubatch"),
                                   ({"sampler": {"temperature": 9}}, "speed", "temperature"),
-                                  ({"request": {"parallel_tool_calls": False}}, "speed", "ticket 04"),
+                                  ({"request": {"parallel_tool_calls": False}}, "speed", "unknown rule 'parallel_"),
+                                  ({"tools": ["read"]}, "speed", "ticket 11"),
                                   ({"colour": "red"}, "speed", "not an arm change")):
         arms = [{"label": "bad", "profile": "greedy", "changes": changes}]
         with pytest.raises(RunError, match=match):
@@ -171,3 +172,47 @@ sampler = { top_k = 20 }
     bad.write_text('question = "x"\nsuites = ["tiny"]\n', encoding="utf-8")
     with pytest.raises(SystemExit, match="arms"):
         main(["experiment", "new", str(bad)])
+
+
+def test_b117_parallel_tool_calls_false_true_and_omitted_is_one_experiment(lab):
+    store = lab
+    arms = [{"label": "false", "profile": "greedy", "changes": {"request": {"force": {"parallel_tool_calls": False}}}},
+            {"label": "true", "profile": "greedy", "changes": {"request": {"force": {"parallel_tool_calls": True}}}},
+            {"label": "omitted", "profile": "greedy", "changes": {"request": {"drop": ["parallel_tool_calls"]}}}]
+    ids = experiments.queue(store, experiments.create(store, spec(suites=["tool-use"], repeats=1, arms=arms,
+                                                                  origin="B117")))
+    assert [store.run(i)["config"]["request"] for i in ids] == [
+        {"force": {"parallel_tool_calls": False}}, {"force": {"parallel_tool_calls": True}},
+        {"drop": ["parallel_tool_calls"]}]
+    with pytest.raises(RunError, match="both"):
+        experiments.create(store, spec(arms=[{"label": "x", "profile": "greedy", "changes": {"request": {
+            "force": {"seed": 1}, "drop": ["seed"]}}}]))
+    with pytest.raises(RunError, match="'temperature' is in both"):  # the sampler is forced as well
+        experiments.create(store, spec(arms=[{"label": "x", "profile": "greedy", "changes": {
+            "sampler": {"temperature": 0.5}, "request": {"drop": ["temperature"]}}}]))
+
+
+def test_a_sampler_arm_becomes_start_flags_and_forced_request_fields(lab):
+    store = lab
+    arms = [{"label": "hot", "profile": "greedy", "changes": {"sampler": {"temperature": 1.0, "top_k": 20},
+                                                              "request": {"force": {"parallel_tool_calls": True}}}},
+            {"label": "bmoe-hot", "profile": "bmoe", "changes": {"sampler": {"temperature": 0.7, "top_p": 0.9}}}]
+    ids = experiments.queue(store, experiments.create(store, spec(suites=["tool-use"], repeats=2, arms=arms)))
+    runs = [store.run(i) for i in ids]
+    assert runs[0]["config"]["flags"] == ["-ub", "512", "--temp", "1.0", "--top-k", "20", "--seed", "500"]
+    assert runs[0]["config"]["request"] == {"force": {"parallel_tool_calls": True, "temperature": 1.0, "top_k": 20,
+                                                      "seed": 500}}
+    assert runs[1]["config"]["request"]["force"]["seed"] == 501
+    assert runs[2]["config"]["flags"] == ["--temp", "0.7", "--top-p", "0.9", "--seed", "500"]  # bmoe: flags only
+    assert runs[2]["config"]["request"]["force"] == {"temperature": 0.7, "top_p": 0.9, "seed": 500}
+
+
+def test_a_sampler_arm_on_a_drafting_server_is_refused_before_it_starts(lab):
+    store = lab
+    store.add_profile("mtp", "fake", "9b", flags=["--mtp"])
+    with pytest.raises(RunError, match=r"arm 'hot'.*--mtp.*needs greedy decoding"):
+        experiments.create(store, spec(arms=[{"label": "hot", "profile": "mtp",
+                                              "changes": {"sampler": {"temperature": 0.8}}}]))
+    with pytest.raises(RunError, match="--ngram"):
+        experiments.create(store, spec(arms=[{"label": "hot", "profile": "greedy",
+                                              "changes": {"flags": ["--ngram"], "sampler": {"temperature": 0.8}}}]))

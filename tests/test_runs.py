@@ -203,7 +203,7 @@ def test_a_check_leaves_a_manifest_naming_what_served_it(fake_servers, no_other_
     logs = m["logs"]
     assert logs["server_log"]["lines"] == len(store.lines(run_id)) > 0 and logs["server_log"]["in"] == "database"
     assert (logs["inspect"], logs["request_proxy"]) == ([], None)
-    assert m["unknown"]["request_proxy"].startswith("ticket 04")
+    assert "request_proxy" not in m["unknown"]  # a check sends nothing through the proxy: nothing is missing
 
 
 def test_a_manifest_is_written_at_the_start_and_completed_at_the_end(fake_servers, no_other_servers):
@@ -212,7 +212,7 @@ def test_a_manifest_is_written_at_the_start_and_completed_at_the_end(fake_server
     session.start(timeout=20)
     m = manifest_of(session.run_id)
     assert (m["run"]["status"], m["run"]["end_reason"], m["times"]["ended"]) == ("running", None, None)
-    assert m["command"][0] and m["times"]["started"] and m["unknown"].keys() == {"request_proxy"}
+    assert m["command"][0] and m["times"]["started"] and m["unknown"] == {}
     session.stop()
     m = manifest_of(session.run_id)
     assert (m["run"]["status"], m["run"]["end_reason"]) == ("done", "done") and m["times"]["ended"]

@@ -15,13 +15,12 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import config, hwinfo
+from . import config, hwinfo, proxy
 
 SCHEMA = 1
 NAME = "run.json"
 UNFINISHED = ("queued", "running")
 START_FIELDS = ("ram_pct", "ram_used_mib", "commit_mib", "gpu_used_mib", "gpu_total_mib")
-NO_PROXY = "ticket 04 (the request proxy) is not built yet"
 
 log = logging.getLogger(__name__)
 
@@ -117,10 +116,20 @@ def build(store, run_id, backfilled=False):
     inspect = [(config.home() / "inspect" / name).as_posix() for name in result.get("logs") or []]
     out["logs"] = {"server_log": {"in": "database", "lines": store.line_count(run_id),
                                   "show": f"modelbench log {run_id}"},
-                   "inspect": inspect, "request_proxy": None}
-    unknown["request_proxy"] = NO_PROXY
+                   "inspect": inspect, "request_proxy": _proxy_log(run_id)}
+    if finished and run["kind"] == "suite" and out["logs"]["request_proxy"] is None:
+        unknown["request_proxy"] = ("no request went through the request proxy (a run before ticket 04, or it "
+                                    "ended first)")
     out["unknown"] = unknown
     return out
+
+
+def _proxy_log(run_id):
+    """Where the run's request proxy log is and how many requests it holds, or None when it has none."""
+    file = proxy.log_path(run_id)
+    if not file.exists():
+        return None
+    return {"file": file.as_posix(), "requests": len(proxy.read_log(file)), "show": f"modelbench requests {run_id}"}
 
 
 def write(store, run_id, backfilled=False):

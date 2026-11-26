@@ -193,7 +193,7 @@ def test_show_run_prints_the_manifest_with_names_and_manifest_backfills(home, ca
     out = capsys.readouterr().out
     assert "run 1 (check): done" in out and "model    9b (id 1)" in out and "server   fake (id 6), llamacpp" in out
     assert "machine  16 GB 2x8 @2133" in out and "command  " in out and "log      " in out
-    assert "unknown  request_proxy: ticket 04" in out
+    assert "request_proxy" not in out  # a check run sends nothing through the proxy
     main(["show", "run", "1", "--json"])
     shown = json.loads(capsys.readouterr().out)
     assert shown == json.loads((home / "runs" / "1" / "run.json").read_text(encoding="utf-8"))

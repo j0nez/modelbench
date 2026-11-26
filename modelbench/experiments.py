@@ -6,9 +6,14 @@ arm in order, per suite in order, its repeats together, each a run from the arm'
 (`profiles.enqueue_profile`, as a sweep's runs are). Every run belongs to its experiment and arm (`runs.experiment_id`,
 `runs.arm_id`) and records its repeat and seed in its config, so `run.json` names all three.
 
-Arm changes so far: server `start` settings and extra `flags`, `sampler`, `ctx`, `system_prompt`, `thinking`, and
-`suite` (any setting of a suite's runner, checked by its `check_config`). Later tickets add request fields (04), the
-tool list (11), engine (17), workflow (22), tool kind (36) and network (34).
+Arm changes so far: server `start` settings and extra `flags`, `sampler`, `ctx`, `system_prompt`, `thinking`,
+`suite` (any setting of a suite's runner, checked by its `check_config`) and `request` (the request proxy's rules:
+`set`, `force` and `drop` fields, `proxy.check_rules`). Later tickets add the tool list (11), engine (17), workflow
+(22), tool kind (36) and network (34).
+
+A sampler arm (ticket 04, Q14) reaches every client, not only modelbench's requests: the run's sampler becomes the
+server's start flags where it takes them (`request.sampler_flags`) and forced request fields in the proxy. It is
+refused on a server started with `--mtp` or `--ngram`, whose drafting needs greedy decoding.
 
 Seeds: repeat k of every arm and suite gets seed `base + k - 1`, so arms share seeds repeat by repeat and differ only
 by their changes; a fixed seed would make a failed session repeat to the token (F047). The seed is the request's
@@ -26,11 +31,11 @@ from pathlib import Path
 
 import tomli_w
 
-from . import manifest, profiles, suite_settings, worker
+from . import manifest, profiles, proxy, request, suite_settings, worker
 from .runs import RunError
 
-CHANGES = ("start", "flags", "sampler", "ctx", "system_prompt", "thinking", "suite")
-LATER = {"request": "04", "tools": "11", "tool_mode": "11", "catalog": "11", "engine": "17", "workflow": "22",
+CHANGES = ("start", "flags", "sampler", "ctx", "system_prompt", "thinking", "suite", "request")
+LATER = {"tools": "11", "tool_mode": "11", "catalog": "11", "engine": "17", "workflow": "22",
          "tool_kind": "36", "network": "34"}
 REPEATS_DIFFER = ("quality", "sessions")  # a greedy arm's repeats of these give the same answers
 SEED_LIMIT = 2 ** 31
@@ -194,15 +199,20 @@ def _plan(store, experiment):
         if not isinstance(changes.get("suite", {}), dict):
             raise RunError(f"{where}: suite is a table of suite settings")
         try:
+            proxy.check_rules(changes.get("request", {}))
+        except ValueError as exc:
+            raise RunError(f"{where}: {exc}") from None
+        try:
             arm_profile = with_changes(profile, changes)
             profiles.check(arm_profile)
         except (ValueError, TypeError) as exc:
             raise RunError(f"{where}: {exc}") from None
         kind = profile["server_kind"]
-        if "sampler" in changes and kind == "bmoe-server":
-            raise RunError(f"{where}: bmoe-server drops request sampler fields (F102), so a sampler change would run "
-                           "greedy all the same; set --temp, --top-k and --top-p as flags")
         server_flags = store.server(profile["server"])["flags"]
+        if "sampler" in changes and (drafting := [f for f in [*server_flags, *profiles.flags(arm_profile)]
+                                                  if f in DRAFTING]):
+            raise RunError(f"{where}: a sampler arm on a server started with {drafting[0]} is refused: its drafting "
+                           "needs greedy decoding (Q14, F102)")
         runs = []
         for suite in suites:
             name, pin = suite["name"], suite["config"].get("sampler")
@@ -217,8 +227,15 @@ def _plan(store, experiment):
             except ValueError as exc:
                 raise RunError(f"{where}: suite {name!r}: {exc}") from None
             sampler = worker.run_sampler(store, pin, arm_profile["sampler"])["sampler"]
+            try:
+                as_flags = request.sampler_flags(kind, sampler) if "sampler" in changes else []
+                if "sampler" in changes:  # the proxy forces the sampler too: no other rule may name its fields
+                    rules = changes.get("request") or {}
+                    proxy.check_rules({**rules, "force": {**rules.get("force", {}), **sampler, "seed": 0}})
+            except ValueError as exc:
+                raise RunError(f"{where}: {exc}") from None
             if experiment["repeats"][name] > 1 and suite["kind"] in REPEATS_DIFFER:
-                why = greedy_reason(kind, [*server_flags, *profiles.flags(arm_profile)], sampler)
+                why = greedy_reason(kind, [*server_flags, *profiles.flags(arm_profile), *as_flags], sampler)
                 if why:
                     n = experiment["repeats"][name]
                     raise RunError(f"{where} is greedy ({why}): its {n} repeats of {suite['kind']} "
@@ -292,10 +309,15 @@ def queue(store, experiment_id):
             for name, setting, sampler in suite_runs:
                 for repeat in range(1, exp["repeats"][name] + 1):
                     seed = seed_of(exp["seed"], repeat)
-                    seeded = {**arm_profile, "flags": _with_seed(kind, arm_profile["flags"], seed)}
+                    sampled = {**sampler, "seed": seed}
+                    flags, rules = arm_profile["flags"], dict(arm["changes"].get("request") or {})
+                    if "sampler" in arm["changes"]:  # every client gets it: start flags, and forced by the proxy
+                        flags = [*flags, *request.sampler_flags(kind, sampled)]
+                        rules["force"] = {**rules.get("force", {}), **sampled}
+                    seeded = {**arm_profile, "flags": _with_seed(kind, flags, seed)}
                     run_id = profiles.enqueue_profile(store, name, seeded, keep_ctx="ctx" in arm["changes"],
-                                                      sampler={**sampler, "seed": seed}, repeat=repeat, seed=seed,
-                                                      **setting)
+                                                      sampler=sampled, repeat=repeat, seed=seed,
+                                                      request=rules or None, **setting)
                     store.update_run(run_id, experiment_id=experiment_id, arm_id=arms[arm["label"]]["id"])
                     ids.append(run_id)
     except BaseException:

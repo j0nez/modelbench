@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from . import chat_template, config, hwinfo, machine, manifest, procs, telemetry
+from . import chat_template, config, hwinfo, machine, manifest, procs, proxy, telemetry
 from .adapters import (
     NO_WINDOW,
     BmoeServer,
@@ -477,7 +477,7 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
                                 ram_limit_pct=store.setting("ram_limit_pct", 85),
                                 commit_limit_pct=store.setting("commit_limit_pct", 90),
                                 on_trip=lambda status: adapter.kill())
-    status, error, info, interrupted, flags = "failed", None, None, False, set()
+    status, error, info, interrupted, flags, relay = "failed", None, None, False, set(), None
     try:
         store.set_progress(run_id, phase="idle")
         idle_reading = sampler.idle_reading(store)
@@ -486,6 +486,8 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
         store.set_progress(run_id, phase="loading")
         adapter.ensure_loaded()
         store.update_run(run_id, ready_s=adapter.wait_ready(store.setting("ready_timeout_s", 600)))
+        relay = proxy.RequestProxy(adapter.root, config.get("request") or {}, proxy.log_path(run_id)).start()
+        adapter.proxy_root = relay.root
         sampler.steady()
         store.set_progress(run_id, phase="measuring", measuring_at=time.time())
         info = adapter.info()
@@ -501,6 +503,8 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
     finally:
         store.set_progress(run_id, phase="stopping")
         sampler.stopping()
+        if relay:
+            relay.stop()
         code = adapter.stop()
         sampler.stop()
         capture.close()

@@ -41,12 +41,50 @@ changes = { start = { ubatch = 1024 } }
 ```
 
 An arm's `changes`: `start` (the profile's server settings), `flags` (added after the profile's), `sampler`, `ctx`,
-`system_prompt`, `thinking`, and `suite` (any setting of the suites' runner, such as `limit` or `output_tokens`).
-Refused before anything queues: a change the suite's runner or the profile rejects, a sampler change on a suite that
-pins its sampler, a sampler change on bmoe-server (it drops request samplers, F102: use `--temp` and friends as
-`flags`), and quality or sessions repeats on an arm that decodes greedily (speed repeats are fine). On bmoe-server
-the arm is greedy unless its flags set `--temp` above 0, and always with `--mtp` or `--ngram`; the repeat's seed
-replaces any `--seed` in its flags, since bmoe takes the seed only as a flag.
+`system_prompt`, `thinking`, `suite` (any setting of the suites' runner, such as `limit` or `output_tokens`), and
+`request` (the request proxy's rules, below). Refused before anything queues: a change the suite's runner or the
+profile rejects, a sampler change on a suite that pins its sampler, a sampler change on a server started with `--mtp`
+or `--ngram` (drafting needs greedy decoding), a sampler key bmoe-server has no flag for (it takes `temperature`,
+`top_k`, `top_p` and `seed`), and quality or sessions repeats on an arm that decodes greedily (speed repeats are
+fine). On bmoe-server the arm is greedy unless its flags set `--temp` above 0, and always with `--mtp` or `--ngram`;
+the repeat's seed replaces any `--seed` in its flags, since bmoe takes the seed only as a flag.
+
+An arm's `sampler` reaches every client of the run, not only modelbench's own requests: the run's whole sampler, with
+the repeat's seed, becomes the server's start flags (`--temp`, `--top-k`, `--top-p`, `--seed`, ...) where the server
+takes them, and is forced by the request proxy on every request.
+
+### The request proxy
+
+Every suite run's clients (modelbench's requests, omp in a sessions run, a trial's agent) reach the server through a
+pass-through on a free local port. An arm's `request` sets its rules: `set` adds a field the client left out, `force`
+replaces whatever the client sent, `drop` removes one. A field no rule names arrives as the client sent it; streamed
+answers pass back unchanged and in order. Each request is a line of `runs/<id>/requests.jsonl`, named in `run.json`
+(`logs.request_proxy`): the time (UTC), the body received and the body forwarded, the status, prompt and output tokens,
+and the bytes of the tool definitions. `modelbench requests <run>` shows it (`--bodies` adds both bodies, `--json` the
+rows).
+
+B117, `parallel_tool_calls` false, true and left out, as one experiment:
+
+```toml
+question = "Does parallel_tool_calls change the parallel tool-use tests?"
+origin = "B117"
+suites = ["tool-use"]
+
+[[arms]]
+label = "false"
+profile = "qwen3.5-9b"
+changes = { request = { force = { parallel_tool_calls = false } } }
+
+[[arms]]
+label = "true"
+profile = "qwen3.5-9b"
+changes = { request = { force = { parallel_tool_calls = true } } }
+
+[[arms]]
+label = "omitted"
+profile = "qwen3.5-9b"
+changes = { request = { drop = ["parallel_tool_calls"] } }
+```
 
 ## How long things take on this PC
 

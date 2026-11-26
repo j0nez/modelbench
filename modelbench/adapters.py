@@ -76,6 +76,7 @@ class ManagedServer:
         self.proc = None
         self.started = None
         self.client = httpx.Client(trust_env=False, timeout=httpx.Timeout(10.0, read=600.0))
+        self.proxy_root = None  # a suite run's request proxy (`proxy.RequestProxy`): clients go through it
 
     @property
     def pid(self):
@@ -87,8 +88,9 @@ class ManagedServer:
 
     @property
     def base_url(self):
-        """The OpenAI-compatible API root."""
-        return self.root + "/v1"
+        """The OpenAI-compatible API root every client uses: the run's request proxy when it has one, else the
+        server's own."""
+        return (self.proxy_root or self.root) + "/v1"
 
     def command(self):
         raise NotImplementedError
