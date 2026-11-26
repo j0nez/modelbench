@@ -11,6 +11,7 @@ when the owner chooses them, a model loaded by an API call or `lms load`, their 
 only a model the app loaded itself is unloaded; the server process is never touched.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -107,6 +108,8 @@ class ManagedServer:
     # constructor argument (`served`) and send it as every request's `model`. None for a one-model process.
     serves_many = False
     served = None
+    # A one-model server that reports a name for its model (PolyStrata): the model's `served_as` entry names it too.
+    names_model = False
     # What the server can do beyond the common surface, recorded in the run's provenance.
     features = ()
 
@@ -250,6 +253,163 @@ class LlamaServer(ManagedServer):
         response = self.client.post(self.root + "/tokenize", json={"content": text, "add_special": False}, timeout=60)
         response.raise_for_status()
         return len(response.json()["tokens"])
+
+
+class PolyStrataServer(LlamaServer):
+    """PolyStrata (`strata-poly` behind its own OpenAI server, `serve/server.py`) as the app's child process. The server
+    row's exe is PolyStrata's `terminal` folder: the server runs on that folder's venv Python, the engine is
+    `engine-poly/strata-poly.exe`, its version is `engine-poly/BUILD.json`'s. A start writes PolyStrata's run config
+    (`config-<port>.json` in `work_dir`, the app's `<MODELBENCH_HOME>/polystrata`) and tails the engine's own log
+    (`engine-<port>.log` there) into the run's log beside the server's output.
+
+    What belongs to one model is found from the model file: the tokenizer and chat template, extracted from the GGUF
+    the first time by PolyStrata's `tools/strata_tokenizer.py` into `work_dir/tokenizers/<stem>-<size>/` (a
+    `tokenizer/` folder beside the model wins), and the name the server reports, `name` (the model's `served_as` entry
+    for polystrata, else its own name). Readiness is llama.cpp's `/health`; it has no `/tokenize`, so prompts are sized
+    by calibration.
+
+    The run's flags go to strata-poly unchanged, except: `--reasoning-effort X` and `--reasoning-budget N` become the
+    config's `reasoning_effort` and `reasoning_budget_tokens`; the app's own `--poly-tokenizer DIR`,
+    `--poly-chat-template FILE` (replaces the template in the tokenizer folder), `--poly-name NAME`, `--poly-gpu N`
+    (default 0), `--poly-vision` (the picture reader: strata-vision on the CPU with the `mmproj*.gguf` beside the
+    model) and `--poly-mtp` (the `mtp*.gguf` beside the model as `--draft-model`)."""
+    kind = "polystrata"
+    source = "polystrata"
+    names_model = True
+    ENGINE_SOURCE = "strata-poly"
+    WITH_VALUE = {"--reasoning-effort", "--reasoning-budget", "--poly-tokenizer", "--poly-chat-template", "--poly-name",
+                  "--poly-gpu"}
+    ALONE = {"--poly-vision", "--poly-mtp"}
+    VISION = {"gpu": False, "max_tokens": 300, "threads": 8}
+
+    def __init__(self, exe, launch, capture, work_dir, name):
+        super().__init__(exe, launch, capture)
+        self.terminal, self.work_dir, self.name = Path(self.exe[0]), Path(work_dir), name
+        self.tail = None
+
+    @staticmethod
+    def version(terminal):
+        """`PolyStrata <version> (<source>)` from the engine's BUILD.json, or None."""
+        try:
+            build = json.loads((Path(terminal) / "engine-poly" / "BUILD.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return f"PolyStrata {build.get('version')} ({build.get('source')})"
+
+    @property
+    def python(self):
+        return self.terminal / ".venv" / "Scripts" / "python.exe"
+
+    @property
+    def config_path(self):
+        return self.work_dir / f"config-{self.launch.port}.json"
+
+    def command(self):
+        server = self.terminal / "serve" / "server.py"
+        if not server.is_file():
+            raise ValueError(f"no PolyStrata terminal at {self.terminal}: the server's exe is PolyStrata's terminal "
+                             "folder (it holds serve/server.py)")
+        return [str(self.python), str(server), "--engine", "strata", "--config", str(self.config_path),
+                "--host", self.launch.host, "--port", str(self.launch.port)]
+
+    def _split(self):
+        """(engine flags, the app's own flags {flag: value, or True for one that takes none})."""
+        engine, own, flags, i = [], {}, self.launch.flags, 0
+        while i < len(flags):
+            flag = flags[i]
+            if flag in self.WITH_VALUE:
+                if i + 1 >= len(flags):
+                    raise ValueError(f"{flag} needs a value")
+                own[flag], i = flags[i + 1], i + 2
+            elif flag in self.ALONE:
+                own[flag], i = True, i + 1
+            elif flag.startswith("--poly-"):
+                raise ValueError(f"{flag} is not one of the app's PolyStrata flags: "
+                                 f"{', '.join(sorted(self.WITH_VALUE | self.ALONE))}")
+            else:
+                engine.append(flag)
+                i += 1
+        return engine, own
+
+    def _beside(self, pattern, flag):
+        found = sorted(self.launch.model.parent.glob(pattern))
+        if not found:
+            raise ValueError(f"{flag}: no {pattern} beside {self.launch.model}")
+        return found[0]
+
+    def _tokenizer(self, given):
+        """The folder the server reads the tokenizer and chat template from: extracted once per model file."""
+        if given:
+            return Path(given)
+        model = self.launch.model
+        beside = model.parent / "tokenizer"
+        if (beside / "vocab.json").exists():
+            return beside
+        cache = self.work_dir / "tokenizers" / f"{model.stem}-{model.stat().st_size}"
+        if not (cache / "tokenizer" / "vocab.json").exists():  # written last: a part-made folder is made again
+            self.capture.event(f"extracting the tokenizer from {model.name} into {cache}")
+            done = subprocess.run([str(self.python), str(self.terminal / "tools" / "strata_tokenizer.py"),
+                                   "--gguf", str(model), "--out", str(cache)], capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+            if done.returncode != 0:
+                raise ValueError(f"PolyStrata's tokenizer tool failed on {model.name}: "
+                                 f"{(done.stderr or done.stdout).strip()[-500:]}")
+        return cache / "tokenizer"
+
+    def run_config(self):
+        """PolyStrata's run config for this start (`serve/server.py --config`); extracts the tokenizer if needed."""
+        engine, own = self._split()
+        model = self.launch.model
+        tokenizer = self._tokenizer(own.get("--poly-tokenizer"))
+        if "--poly-chat-template" in own:
+            (tokenizer / "chat_template.jinja").write_bytes(Path(own["--poly-chat-template"]).read_bytes())
+        if "--poly-mtp" in own:
+            engine += ["--draft-model", str(self._beside("mtp*.gguf", "--poly-mtp"))]
+        name = own.get("--poly-name") or self.name
+        cu = self.terminal / ".venv" / "Lib" / "site-packages" / "nvidia" / "cu13" / "bin" / "x86_64"
+        args = ["--model", str(model), "--max-context", str(self.launch.ctx), *engine]
+        cfg = {"exe": str(self.terminal / "engine-poly" / "strata-poly.exe"), "cwd": str(self.terminal),
+               "tokenizer": str(tokenizer), "model_name": name, "display_name": f"{name} (PolyStrata)",
+               "log": str(self.work_dir / f"engine-{self.launch.port}.log"),
+               "lib_dirs": [str(cu)] if cu.is_dir() else [], "port": self.launch.port,
+               "gpu": int(own.get("--poly-gpu", 0)), "gpus_asked": True, "parallel": 1,
+               "args": args, "args_written": args}
+        if "--poly-vision" in own:
+            cfg["vision"] = {"exe": str(self.terminal / "engine-poly" / "strata-vision.exe"),
+                             "mmproj": str(self._beside("mmproj*.gguf", "--poly-vision")), "model": str(model),
+                             **self.VISION}
+        if "--reasoning-effort" in own:
+            cfg["reasoning_effort"] = own["--reasoning-effort"]
+        if "--reasoning-budget" in own:
+            cfg["reasoning_budget_tokens"] = int(own["--reasoning-budget"])
+        return cfg
+
+    def ensure_loaded(self):
+        self.refuse_if_busy()
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        cfg = self.run_config()
+        self.config_path.write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+        self.capture.event("config: " + json.dumps(cfg))
+        log = Path(cfg["log"])
+        log.touch()
+        self.tail = LogTail(log, self.capture, self.ENGINE_SOURCE)
+        super().ensure_loaded()
+
+    def info(self):
+        props = self.client.get(self.root + "/props", timeout=5)
+        if props.status_code == 200:
+            return props.json()
+        return {"models": self.client.get(self.root + "/v1/models", timeout=5).json()}
+
+    def tokenize(self, text):
+        return None  # no /tokenize: the prompt is sized by calibration
+
+    def stop(self):
+        code = super().stop()
+        if self.tail:
+            self.tail.stop()
+            self.tail = None
+        return code
 
 
 class BmoeServer(ManagedServer):

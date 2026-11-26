@@ -576,9 +576,10 @@ def parser():
     c.add_argument("path")
     c.add_argument("--ctx", type=int)
     c = command("served-as", cmd_served_as, "what a server that serves many models (ollama, lmstudio, lemonade) "
-                                            "calls a model: its Ollama tag, LM Studio key or Lemonade name")
+                                            "calls a model: its Ollama tag, LM Studio key or Lemonade name; on "
+                                            "polystrata, the name the server reports for it (omp asks for it)")
     c.add_argument("model")
-    c.add_argument("kind", choices=[k for k, cls in runs.ADAPTERS.items() if cls.serves_many])
+    c.add_argument("kind", choices=[k for k, cls in runs.ADAPTERS.items() if cls.serves_many or cls.names_model])
     c.add_argument("name", nargs="?", default="", help="leave out to use the model's own name")
     c = command("hash", cmd_hash, "SHA-256 a model's file (a 15 GB file takes a minute)")
     c.add_argument("model")

@@ -39,8 +39,8 @@ Match the test run to the change:
 3. **Real machine** (real models on llama.cpp or bmoe): only when the owner says so. A ticket lists these checks as
    owner steps with the exact commands.
 
-Tests never load a real model and never touch the brain's servers: `tests/fake_server.py` plays llama-server and
-bmoe-server, and `tests/fixtures/` holds recorded logs.
+Tests never load a real model and never touch the brain's servers: `tests/fake_server.py` plays llama-server,
+bmoe-server and the other servers (PolyStrata's server too, `docs/polystrata.md`), and `tests/fixtures/` holds recorded logs.
 
 **Experiment mode:** when the owner calls a change an experiment ("try", "test", "spike"), run tier 1 at most and don't
 touch tickets, docs or commits until the owner says it works.

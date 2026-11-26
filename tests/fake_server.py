@@ -33,6 +33,9 @@ in --load-seconds:
   the OpenAI chat, with `logprobs` when asked.
 - lms: the `lms` CLI against a fake lmstudio on --port: `load KEY ...`, `unload KEY`, `log stream`, `version`.
 - llama-bench: prints llama-bench's `-o json` records for -p/-n/-ngl/-fa/-ub to stdout and exits.
+- polystrata: PolyStrata's `serve/server.py --engine strata --config FILE`: the model and engine flags come from the
+  config, recorded as {"config": ...} with --record; serves as llamacpp does but has no /tokenize, and appends one
+  engine line per chat request to the config's `log`.
 """
 
 import argparse
@@ -44,7 +47,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-MODES = ["llamacpp", "bmoe", "ollama", "lmstudio", "lemonade", "lms", "llama-bench"]
+MODES = ["llamacpp", "bmoe", "ollama", "lmstudio", "lemonade", "lms", "llama-bench", "polystrata"]
 
 
 def log(text):
@@ -175,7 +178,15 @@ def main():
         if args.record:
             with open(args.record, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
+    strata = None  # polystrata mode: its run config, whose engine args (--model, --record, ...) the fake also reads
+    if args.mode == "polystrata":
+        with open(rest[rest.index("--config") + 1], encoding="utf-8") as f:
+            strata = json.load(f)
+        args, rest = parser.parse_known_args([*sys.argv[1:], *strata["args"]])
+        args.mode = "llamacpp"
     record({"argv": sys.argv[1:]})
+    if strata is not None:
+        record({"config": strata})
     known = args.models.split(",")
     resident = {args.preloaded} if args.preloaded else set()  # models loaded, on the servers that serve many
     last = {}  # lemonade's /v1/stats: the last request's numbers
@@ -236,7 +247,7 @@ def main():
             requests.append(body)
             record({"path": self.path, "body": body})
             mode = args.mode
-            if self.path == "/tokenize" and mode == "llamacpp":
+            if self.path == "/tokenize" and mode == "llamacpp" and strata is None:
                 self.reply(200, {"tokens": list(range(len(body["content"].split())))})
             elif self.path == "/api/generate" and mode == "ollama":
                 if body.get("keep_alive") == 0:
@@ -268,6 +279,10 @@ def main():
                 self.stream(body)
             else:
                 self.whole(body)
+            if strata is not None and self.path == "/v1/chat/completions":
+                with open(strata["log"], "a", encoding="utf-8") as f:
+                    f.write("prompt 5 tokens = 0 reused + 5 read in 10 ms (500.0 tok/s), "
+                            "2 generated in 20 ms (100.0 tok/s)\n")
 
         def whole(self, body):
             log("prompt eval time =      10.00 ms /     5 tokens (    2.00 ms per token,   500.00 tokens per second)")

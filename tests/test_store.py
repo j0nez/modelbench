@@ -181,7 +181,7 @@ def test_the_idle_reading_column_keeps_its_values_and_telemetry_phase_becomes_id
                      (run_id,))
         s.db.execute("INSERT INTO telemetry (run_id, seq, t, t_rel, phase) VALUES (?, 1, 2.0, 1.0, 'loading')",
                      (run_id,))
-        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 2}")
+        s.db.execute("PRAGMA user_version = 17")  # before the idle-reading migration (18)
     with Store(tmp_path / "m.db") as s:
         run = s.run(run_id)
         assert run["idle_reading"] == idle and "baseline" not in run
@@ -324,7 +324,7 @@ def test_runs_from_before_ui_ticket_10_say_where_their_sampler_came_from(tmp_pat
         cli = s.new_run("cli", config={})
         s.db.executescript(UNDO_EXPERIMENTS)  # the experiments migration, undone
         s.db.execute("ALTER TABLE runs RENAME COLUMN idle_reading TO baseline")  # the idle-reading migration, undone
-        s.db.execute(f"PRAGMA user_version = {len(s.MIGRATIONS) - 3}")  # before the sampler migration
+        s.db.execute("PRAGMA user_version = 16")  # before the sampler migration (17)
     with Store(tmp_path / "m.db") as s:
         for source, run_id in old.items():
             config = s.run(run_id)["config"]

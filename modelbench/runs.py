@@ -24,6 +24,7 @@ from .adapters import (
     LmStudioServer,
     NotReady,
     OllamaServer,
+    PolyStrataServer,
     ServerExited,
     argv_of,
     bmoe_cli_command,
@@ -36,9 +37,10 @@ from .procs import Busy
 from .store import Store
 
 ADAPTERS = {"llamacpp": LlamaServer, "bmoe-server": BmoeServer, "ollama": OllamaServer, "lmstudio": LmStudioServer,
-            "lemonade": LemonadeServer}
+            "lemonade": LemonadeServer, "polystrata": PolyStrataServer}
 FAMILIES = {"llamacpp": "llamacpp", "bmoe-server": "bmoe", "bmoe-cli": "bmoe", "ollama": "llamacpp",
-            "lmstudio": "llamacpp", "lemonade": "llamacpp", "llama-bench": "llamacpp"}
+            "lmstudio": "llamacpp", "lemonade": "llamacpp", "llama-bench": "llamacpp",
+            "polystrata": "llamacpp"}  # PolyStrata's server stands in for llama-server's API and log
 VERSION_ARGS = {"lmstudio": ["version"]}  # `lms version`; the others take --version
 CHECK_PROMPT = "Name three primary colours, one word each."
 DEFAULT_CTX = 4096
@@ -50,7 +52,9 @@ class RunError(RuntimeError):
 
 
 def server_version(argv, kind=None):
-    """The first line `<exe> --version` prints (both streams), or None."""
+    """The first line `<exe> --version` prints (both streams), or None; PolyStrata's from its engine's BUILD.json."""
+    if kind == "polystrata":
+        return PolyStrataServer.version(argv[0])
     try:
         done = subprocess.run([*argv, *VERSION_ARGS.get(kind, ["--version"])], capture_output=True, text=True,
                               timeout=30, creationflags=NO_WINDOW, encoding="utf-8", errors="replace")
@@ -96,6 +100,8 @@ def make_adapter(server, model, argv, launch, capture):
     kind, cls = server["kind"], ADAPTERS[server["kind"]]
     if kind == "bmoe-server":
         return cls(argv, launch, capture, config.home() / "bmoe-data")
+    if kind == "polystrata":  # its configs, engine logs and tokenizers in the app's folder; the model's served name
+        return cls(argv, launch, capture, config.home() / "polystrata", served_name(model, kind))
     if cls.serves_many:
         return cls(argv, launch, capture, served_name(model, kind))
     return cls(argv, launch, capture)
