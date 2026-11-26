@@ -32,6 +32,7 @@ from . import (
     experiments,
     gates,
     manifest,
+    process_limits,
     procs,
     profiles,
     proxy,
@@ -205,6 +206,13 @@ def omp_exe(store):
     return exe
 
 
+def _process_cap(store):
+    """The bytes an agent's processes may hold together: the `process_cap_mib` setting, else what keeps the PC under
+    85 % RAM (process_limits.default_cap)."""
+    mib = store.setting("process_cap_mib")
+    return int(float(mib) * (1 << 20)) if mib else process_limits.default_cap()
+
+
 def _state(folder):
     path = Path(folder) / STATE
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -237,7 +245,7 @@ def execute(store, run_id, probe=None, poll=0.5):
     folder = config.trial_dir(run_id)
     store.update_run(run_id, status="running", started_at=time.time())
     manifest.record(store, run_id)
-    trial = term = None
+    trial = term = limits = None
     status, error, result = "failed", None, {}
     try:
         built = prepare_folder(folder, cfg["brief"], cfg["workflow"], cfg["arm"]["tools"])
@@ -257,7 +265,11 @@ def execute(store, run_id, probe=None, poll=0.5):
         argv = trial.goal_argv(built["goal"], system_prompt=built["system_prompt"])
         argv = [*argv_of(exe), *argv[1:]]  # a stub omp in the tests is a Python script
         store.update_run(run_id, command=argv)
-        term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder)
+        limits = process_limits.ProcessLimits(_process_cap(store), poll=0.5)  # server loaded: the cap leaves room
+        result["process_limits"] = limits.record()
+        term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder,
+                                    limits=limits)
+        limits.watch()
         stoppers.append(term)
         status = None
         limit = cfg.get("time_limit_s")  # the one stored at queueing (0 for none), so a later edit of the workflow
@@ -288,10 +300,10 @@ def execute(store, run_id, probe=None, poll=0.5):
         error = str(exc) if isinstance(exc, (RunError, Refused, procs.Busy, runs.MemoryGuard)) and str(exc) else \
             f"{type(exc).__name__}: {exc}"
     finally:
-        _end(store, run_id, folder, trial, term, status, error, result)
+        _end(store, run_id, folder, trial, term, status, error, result, limits)
 
 
-def _end(store, run_id, folder, trial, term, status, error, result):
+def _end(store, run_id, folder, trial, term, status, error, result, limits=None):
     """Stop what still runs and store the end on the run, in trial.json and in run.json; nothing here raises."""
     if term is not None:
         try:
@@ -299,6 +311,13 @@ def _end(store, run_id, folder, trial, term, status, error, result):
         except Exception as exc:
             error = error or f"stopping omp: {type(exc).__name__}: {exc}"
         result["omp_exit_code"] = term.exit_code if result.get("omp_exit_code") is None else result["omp_exit_code"]
+    if limits is not None:  # whatever omp started and still runs ends with the trial; the cap and kills are kept
+        limits.close()
+        result["process_limits"] = limits.record()
+        capped = [k for k in limits.kills if k["reason"] == "memory cap"]
+        if capped and status in ("done", "failed"):
+            status = "failed"
+            error = f"killed over the process memory cap of {limits.cap_bytes // (1 << 20)} MiB"
     if trial is not None and trial.run_id is not None:  # a refused start stored no server run to stop
         try:
             trial.stop(status if status in ("done", "cancelled", "interrupted") else "failed", error)

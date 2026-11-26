@@ -22,6 +22,7 @@ from modelbench import (
     config,
     gates,
     manifest,
+    process_limits,
     proxy,
     telemetry,
     tools,
@@ -849,3 +850,22 @@ def test_the_gate_runs_after_omp_and_the_trials_server_have_stopped(served, monk
     worker.drain(store, probe=FakeProbe())
     assert store.run(run_id)["result"]["gate"]["ok"] is True
     assert seen == {"trial": "done", "server": "done", "terminal_alive": False}
+
+
+def test_a_trial_records_its_process_cap_and_an_omp_over_it_is_killed_and_recorded(served, monkeypatch):
+    store = served
+    ok = trials.enqueue(store, "threejs-voxel", "fake-9b")
+    worker.drain(store, probe=FakeProbe())
+    limits = store.run(ok)["result"]["process_limits"]
+    assert limits["cap_bytes"] >= process_limits.MIN_CAP and limits["kills"] == []
+
+    store.set_setting("process_cap_mib", "1")  # the stub's Python is far over 1 MiB
+    monkeypatch.setenv("STUB_OMP_HOLD", "30")
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b")
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    limits = run["result"]["process_limits"]
+    assert limits["cap_bytes"] == 1 << 20
+    assert limits["kills"] and {k["reason"] for k in limits["kills"]} <= {"memory cap", "trial ended"}
+    assert any(k["reason"] == "memory cap" and k["memory_bytes"] > 1 << 20 for k in limits["kills"])
+    assert run["status"] == "failed" and "memory cap" in run["error"]

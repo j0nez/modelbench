@@ -96,7 +96,7 @@ def _render_line(line, columns):
 
 
 class Terminal:
-    def __init__(self, argv, cwd, folder, env=None, cols=120, rows=30):
+    def __init__(self, argv, cwd, folder, env=None, cols=120, rows=30, limits=None):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -105,6 +105,8 @@ class Terminal:
         self._stream = pyte.Stream(self._screen)
         self._log = open(self.folder / "terminal.log", "ab")
         self._proc = PtyProcess.spawn([str(a) for a in argv], cwd=str(cwd), env=env, dimensions=(rows, cols))
+        if limits is not None:  # at once, so what omp starts later is inside the job (ticket 35)
+            limits.add(self._proc.pid)
         self._reader = threading.Thread(target=self._pump, daemon=True)
         self._reader.start()
 
@@ -189,12 +191,12 @@ class Terminal:
         self._reader.join(timeout=3)
 
 
-def start(trial_id, argv, cwd, env=None, cols=120, rows=30, folder=None):
+def start(trial_id, argv, cwd, env=None, cols=120, rows=30, folder=None, limits=None):
     """Start a trial's terminal and keep it in the registry; a second live one for the same trial is refused."""
     existing = _terminals.get(str(trial_id))
     if existing and existing.alive:
         raise RuntimeError(f"trial {trial_id} already has a running terminal")
-    term = Terminal(argv, cwd, folder or config.trial_dir(trial_id), env=env, cols=cols, rows=rows)
+    term = Terminal(argv, cwd, folder or config.trial_dir(trial_id), env=env, cols=cols, rows=rows, limits=limits)
     _terminals[str(trial_id)] = term
     return term
 
