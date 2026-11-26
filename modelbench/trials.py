@@ -388,3 +388,98 @@ def add_intervened(store, run_id):
         raise RunError(f"run {run_id} is not intervened (or already added)")
     store.update_run(run_id, result={**run["result"], "intervened_added": time.time()})
     manifest.record(store, run_id)
+
+
+# the list: filter, diff and clone (ticket 24)
+
+def filter_trials(store, brief=None, workflow=None, model=None, tag=None, intervened=None, network=None, limit=1000):
+    """The trial runs (newest first) matching every given filter: the brief, the workflow, a model (of any step), a
+    tag, whether the owner typed into it (`intervened`, whether or not it was added since) and
+    its network (True: on)."""
+    out = []
+    for run in store.runs(limit=limit * 5):
+        cfg = run.get("config") or {}
+        if run["kind"] != KIND:
+            continue
+        if brief and cfg.get("brief") != brief or workflow and cfg.get("workflow") != workflow:
+            continue
+        if model and model not in (cfg.get("arm", {}).get("models") or {}).values():
+            continue
+        if tag and tag not in (cfg.get("tags") or []):
+            continue
+        if intervened is not None and bool((run.get("result") or {}).get("intervened")) != intervened:
+            continue
+        if network is not None and bool(cfg.get("network")) != network:
+            continue
+        out.append(run)
+    return out[:limit]
+
+
+def _flat(data, prefix=""):
+    out = {}
+    for key, value in (data or {}).items():
+        if isinstance(value, dict) and value:
+            out.update(_flat(value, f"{prefix}{key}."))
+        else:
+            out[prefix + key] = value
+    return out
+
+
+def settings_of(run):
+    """A trial run's settings as {field: value}, the fields `diff` compares: brief, workflow, profile, `model.<step>`,
+    tools, network, time_limit_s, ctx, flags, `changes.<key>...` and `request.<rule>...`. Notes and tags are labels,
+    not settings."""
+    cfg = run.get("config") or {}
+    arm = cfg.get("arm") or {}
+    out = {"brief": cfg.get("brief"), "workflow": cfg.get("workflow"), "profile": cfg.get("profile"),
+           "tools": sorted(arm.get("tools") or []), "network": bool(cfg.get("network")),
+           "time_limit_s": cfg.get("time_limit_s"), "ctx": run.get("ctx"), "flags": cfg.get("flags") or []}
+    out.update({f"model.{step}": name for step, name in (arm.get("models") or {}).items()})
+    out.update(_flat({k: v for k, v in (arm.get("changes") or {}).items() if k != "network"}, "changes."))
+    out.update(_flat(cfg.get("request"), "request."))
+    return out
+
+
+def diff(run_a, run_b):
+    """[{field, a, b}] for exactly the settings (`settings_of`) that differ between two trial runs, sorted by field;
+    None is a setting the trial did not have."""
+    a, b = settings_of(run_a), settings_of(run_b)
+    return [{"field": k, "a": a.get(k), "b": b.get(k)} for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+
+
+def clone_spec(run):
+    """What `enqueue` takes to queue the same trial again, from a stored run: the launcher's prefill."""
+    cfg = run["config"]
+    arm = cfg["arm"]
+    return {"brief": cfg["brief"], "profile": cfg["profile"], "workflow": cfg["workflow"],
+            "models": dict(arm["models"]), "changes": json.loads(json.dumps(arm["changes"])),
+            "ticked": list(arm["tools"]), "notes": cfg.get("notes") or "", "tags": list(cfg.get("tags") or [])}
+
+
+FIELDS = ("brief", "workflow", "profile", "notes", "tags", "tools", "model.<step>", "changes.<key>")
+
+
+def clone(store, run_id, field, value):
+    """Queue a copy of trial `run_id` with one field changed: `brief`, `workflow`, `profile`, `notes`, `tags` (a
+    list), `tools` (a list), `model.<step>` or `changes.<key>` (None takes that change away). A profile change keeps
+    the steps' models as recorded. Everything is checked as `enqueue` checks it; the new run id."""
+    run = store.run(run_id)
+    if run is None or run["kind"] != KIND:
+        raise RunError(f"run {run_id} is not a trial")
+    spec = clone_spec(run)
+    if field in ("brief", "workflow", "profile", "notes", "tags"):
+        spec[field] = value
+        if field == "workflow":
+            spec["models"] = {}  # another workflow has other steps: the profile's model for each
+    elif field == "tools":
+        spec["ticked"] = value
+    elif field.startswith("model.") and len(field) > 6:
+        spec["models"][field[6:]] = value
+    elif field.startswith("changes.") and field[8:] in CHANGES:
+        if value is None:
+            spec["changes"].pop(field[8:], None)
+        else:
+            spec["changes"][field[8:]] = value
+    else:
+        raise RunError(f"no field {field!r} to change; the fields are {', '.join(FIELDS)}")
+    return enqueue(store, **spec)
