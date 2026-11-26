@@ -255,3 +255,113 @@ def test_a_collector_that_writes_no_evidence_is_an_error(tmp_path, monkeypatch):
         pytest.skip("needs node")
     with pytest.raises(RuntimeError, match="exited 3 without evidence: boom"):
         gates.collect_web(gates.resolve("web-game"), tmp_path, tmp_path / "gate")
+
+
+# ---- calibration and levels (ticket 23) ----
+
+def attempt(tmp_path, name, frame):
+    """A stored trial of one B91 attempt: its last frame as the gate evidence a replay reads."""
+    folder = tmp_path / name
+    img = Image.open(FRAMES / frame).convert("RGB") if isinstance(frame, str) else frame
+    moved = img.copy()
+    moved.paste((255, 255, 255), (100, 200, 400, 500))  # the view changed after the keys
+    evidence(folder / "gate", {"start": img, "after_input": moved}, loaded=True, console_errors=[], draw_calls=4)
+    return folder
+
+
+def flat_brown():
+    """B91 attempt 2 (F075): the camera against a brown block face, 74 % of the scene, a strip of sky, a few others."""
+    img = Image.new("RGB", (1024, 768), (0x55, 0x55, 0x33))
+    scene_top, scene_height = int(768 * 0.07), int(768 * 0.80)
+    for share, colour in ((0.15, (0x87, 0xCE, 0xEB)), (0.11, (0x20, 0xA0, 0x20))):
+        height = int(scene_height * share)
+        img.paste(colour, (0, scene_top, 1024, scene_top + height))
+        scene_top += height
+    return img
+
+
+def b91_cases(tmp_path):
+    return [{"name": "attempt 2", "folder": attempt(tmp_path, "a2", flat_brown()),
+             "expect": {"scene_not_flat": "fail"}},
+            {"name": "attempt 3", "folder": attempt(tmp_path, "a3", "sky-only.png"),
+             "expect": {"scene_not_sky": "fail", "draw_calls": "pass"}},
+            {"name": "attempt 4", "folder": attempt(tmp_path, "a4", "ornith-sky.png"),
+             "expect": {"scene_not_sky": "fail"}},
+            {"name": "healthy", "folder": attempt(tmp_path, "ok", "healthy.png"),
+             "expect": {"scene_not_sky": "pass", "scene_not_flat": "pass"}}]
+
+
+def test_replay_of_the_stored_b91_frames_gives_the_expected_verdicts(tmp_path):
+    """B96: attempts 3 and 4 fail the scene check, attempt 2 is flagged (a warn that does not change the verdict)."""
+    resolved = gates.resolve("web-game")
+    cases = {c["name"]: gates.replay(resolved, c["folder"]) for c in b91_cases(tmp_path)}
+    assert [cases[n]["ok"] for n in ("attempt 2", "attempt 3", "attempt 4", "healthy")] == [True, False, False, True]
+    flagged = [c for c in cases["attempt 2"]["checks"] if not c["ok"]]
+    assert [(c["id"], c["level"]) for c in flagged] == [("web-game.scene_not_flat", "warn")]
+
+
+def test_calibration_reports_per_check_whether_the_replays_agree_with_the_known_verdicts(tmp_path):
+    resolved = gates.resolve("web-game")
+    report = gates.calibrate(resolved, b91_cases(tmp_path))
+    assert report["gate"] == "web-game" and report["agrees"] is True
+    sky = report["checks"]["web-game.scene_not_sky"]
+    assert sky["agrees"] and [(c["case"], c["expected"], c["got"]) for c in sky["cases"]] == [
+        ("attempt 3", "fail", "fail"), ("attempt 4", "fail", "fail"), ("healthy", "pass", "pass")]
+    # a known verdict the check gets wrong shows up: attempt 2 is not a sky frame
+    wrong = gates.calibrate(resolved, [{"name": "attempt 2", "folder": tmp_path / "a2",
+                                        "expect": {"scene_not_sky": "fail"}}])
+    assert wrong["agrees"] is False and wrong["checks"]["web-game.scene_not_sky"]["cases"][0]["got"] == "pass"
+    with pytest.raises(ValueError, match="no_such"):
+        gates.calibrate(resolved, [{"name": "x", "folder": tmp_path, "expect": {"no_such": "fail"}}])
+
+
+def sky_gate():
+    return {"name": "sky", "checks": [{"id": "not_sky", "kind": "scene_not_sky"}]}  # no level: a new check
+
+
+def test_a_new_check_starts_at_warn_and_a_warn_check_does_not_change_the_verdict(tmp_path):
+    gates.save(sky_gate())
+    resolved = gates.resolve("sky")
+    assert resolved["checks"][0]["level"] == "warn"
+    result = gates.replay(resolved, attempt(tmp_path, "t", "sky-only.png"))
+    assert result["ok"] is True and result["checks"][0]["ok"] is False
+
+
+def test_after_promotion_the_check_decides_and_the_gate_records_when(tmp_path):
+    gates.save(sky_gate())
+    folder = attempt(tmp_path, "t", "sky-only.png")
+    cases = [{"name": "sky", "folder": folder, "expect": {"not_sky": "fail"}},
+             {"name": "healthy", "folder": attempt(tmp_path, "ok", "healthy.png"), "expect": {"not_sky": "pass"}}]
+    report = gates.calibrate(gates.resolve("sky"), cases)
+    assert gates.promote("sky", "not_sky", report, now="2026-11-26T20:00:00Z") == 2
+    promoted = gates.resolve("sky")
+    check = promoted["checks"][0]
+    assert check["level"] == "fail" and check["promoted"] == {"at": "2026-11-26T20:00:00Z", "cases": 2}
+    assert gates.replay(promoted, folder)["ok"] is False
+    assert gates.load("sky", 1)["checks"][0].get("level") is None  # version 1 is as it was: warn
+    # a trial that kept the old resolved copy still judges as it did
+    assert gates.replay({**promoted, "checks": [{**check, "level": "warn"}]}, folder)["ok"] is True
+
+
+def test_a_check_is_promoted_only_after_a_calibration_that_agrees_with_known_trials(tmp_path):
+    gates.save(sky_gate())
+    folder = attempt(tmp_path, "t", "healthy.png")
+    wrong = gates.calibrate(gates.resolve("sky"), [{"name": "h", "folder": folder, "expect": {"not_sky": "fail"}}])
+    with pytest.raises(ValueError, match="disagrees"):
+        gates.promote("sky", "not_sky", wrong)
+    with pytest.raises(ValueError, match="no calibration"):
+        gates.promote("sky", "not_sky", gates.calibrate(gates.resolve("sky"), []))
+    other = gates.calibrate(gates.resolve("web-game"), b91_cases(tmp_path))
+    with pytest.raises(ValueError, match="another gate"):
+        gates.promote("sky", "not_sky", other)
+    assert gates.versions("sky") == [1]  # nothing was written
+
+
+def test_promoting_a_check_a_gate_builds_on_changes_its_level_in_the_building_gate(tmp_path):
+    gates.save({"name": "game", "builds_on": [{"gate": "web-game"}], "checks": []})
+    report = gates.calibrate(gates.resolve("game"), b91_cases(tmp_path))
+    gates.promote("game", "scene_not_flat", report, now="2026-11-26T20:00:00Z")
+    levels = {c["id"]: c["level"] for c in gates.resolve("game")["checks"]}
+    assert levels["web-game.scene_not_flat"] == "fail" and levels["web-game.scene_not_sky"] == "fail"
+    assert gates.versions("web-game") == [1]  # the gate built on is untouched
+    assert {c["id"]: c["level"] for c in gates.resolve("web-game")["checks"]}["web-game.scene_not_flat"] == "warn"

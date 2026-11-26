@@ -4,8 +4,25 @@ import argparse
 import json
 import sys
 import time
+from pathlib import Path
 
-from . import app, config, experiments, gguf, hwinfo, machine, manifest, profiles, proxy, runs, trials, views, worker
+from . import (
+    app,
+    config,
+    experiments,
+    gates,
+    gguf,
+    hwinfo,
+    machine,
+    manifest,
+    profiles,
+    proxy,
+    runs,
+    trial_stats,
+    trials,
+    views,
+    worker,
+)
 from .procs import Busy
 from .quality import sessions
 from .quality import suite as quality
@@ -496,6 +513,41 @@ def cmd_trial(store, args):
     print(f"trial run {run_id}: {store.run(run_id)['status']}; its folder {config.trial_dir(run_id)}")
 
 
+def cmd_trial_stats(store, args):
+    if store.run(args.run) is None:
+        raise runs.RunError(f"no run {args.run}")
+    stats = trial_stats.collect(store, args.run)
+    print(json.dumps(stats, indent=1) if args.json else "\n".join(trial_stats.render(stats)))
+
+
+def cmd_trial_add(store, args):
+    trials.add_intervened(store, args.run)
+    print(f"trial run {args.run} joins comparisons (it still records that it was typed into)")
+
+
+def _calibration(args):
+    cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
+    for case in cases:  # a stored trial's folder: a bare number is a run id of this home
+        if str(case["folder"]).isdigit():
+            case["folder"] = config.trial_dir(int(case["folder"]))
+    return gates.calibrate(gates.resolve(args.gate), cases)
+
+
+def cmd_gate_calibrate(store, args):
+    report = _calibration(args)
+    for cid, entry in report["checks"].items():
+        print(f"{cid}: {'agrees' if entry['agrees'] else 'DISAGREES'} on {len(entry['cases'])} trials")
+        for c in entry["cases"]:
+            print(f"  {c['case']}: expected {c['expected']}, got {c['got']}" + ("" if c["agrees"] else "  <-- wrong"))
+    if not report["agrees"]:
+        raise runs.RunError("the replays disagree with the known verdicts; a check that does so is not promoted")
+
+
+def cmd_gate_promote(store, args):
+    version = gates.promote(args.gate, args.check, _calibration(args))
+    print(f"{args.gate} v{version}: {args.check} now decides the verdict (fail)")
+
+
 def cmd_cancel(store, args):
     run = worker.cancel(store, args.run)
     print(f"run {run['id']}: " + ("cancelled" if run["status"] == "cancelled" else
@@ -722,6 +774,22 @@ def parser():
     c.add_argument("--notes")
     c.add_argument("--tag", action="append")
     c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
+    c = command("trial-stats", cmd_trial_stats, "a trial's numbers: turns, tool errors, aborts, loop-guard hits, "
+                                                "screenshots, draft tokens, RAM at start, HWiNFO rows, gate verdict")
+    c.add_argument("run", type=int)
+    c.add_argument("--json", action="store_true")
+    c = command("trial-add", cmd_trial_add, "let a trial the owner typed into join comparisons")
+    c.add_argument("run", type=int)
+    c = command("gate-calibrate", cmd_gate_calibrate, "replay a gate's checks on stored trials with a known verdict "
+                                                      "(cases: a JSON list of {name, folder, expect: {check: "
+                                                      "fail|pass}}; folder may be a run id)")
+    c.add_argument("gate")
+    c.add_argument("cases", help="the JSON file")
+    c = command("gate-promote", cmd_gate_promote, "promote a check from warn to fail, after a calibration that "
+                                                  "agrees; the gate records when (a new gate version)")
+    c.add_argument("gate")
+    c.add_argument("check")
+    c.add_argument("cases", help="the calibration cases, as for gate-calibrate")
     c = command("cancel", cmd_cancel, "cancel a queued run, or stop a running one")
     c.add_argument("run", type=int)
     c = command("result", cmd_result, "a suite run's percentiles, timing check, memory and spill")

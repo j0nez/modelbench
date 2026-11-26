@@ -35,6 +35,23 @@ def no_hwinfo_log(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(hwinfo, "PATTERN", str(tmp_path_factory.mktemp("nohwinfo") / "hwinfo*.CSV"))
 
 
+@pytest.fixture(autouse=True)
+def no_browser(monkeypatch):
+    """A trial's gate collects web evidence with node and a browser: tests get a page that did not load instead, so no
+    test starts a browser unless it calls `gates.collect_web` itself."""
+    import json
+
+    from modelbench import trials
+
+    def collect(resolved, workspace, out):
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / "evidence.json").write_text(json.dumps({"loaded": False, "load_error": "no browser in tests"}),
+                                                 encoding="utf-8")
+        return Path(out)
+
+    monkeypatch.setattr(trials, "collect_evidence", collect)
+
+
 @pytest.fixture
 def no_other_servers(monkeypatch):
     """Pretend no model server runs: the owner's own servers may be up while tests run, and tests never touch them."""

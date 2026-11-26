@@ -12,11 +12,17 @@ taken yet is written as the gate's next version, marked `library = <its version>
 the same way an edit does. When the owner has edited the gate since (its newest version is not from the library), the
 owner's edit stays the newest and the library version is not written.
 
+A check starts at `warn` and decides nothing until the owner promotes it to `fail` after a **calibration**: replaying
+the check on stored trials whose verdict is known (`calibrate`, B96) and finding it right on all of them. `promote`
+writes the gate's next version with the level and when (`promoted`); stored versions and the copies trials kept do not
+change.
+
 A gate judges **evidence**, a folder with `evidence.json` and the frames it names: what a collector saw of the product
 (`gate_web.mjs` for a web page) or what a stored trial kept. `judge` reads that folder only, so a stored trial can be
 judged again without a model (replay). The program checks run their command in the workspace instead.
 """
 
+import datetime
 import json
 import re
 import subprocess
@@ -158,6 +164,9 @@ def _resolve(name, version, path):
         checks[cid] = {"id": cid, "gate": gate["name"], "check": check["id"], "kind": check["kind"],
                        "values": check.get("values", {}), "level": check.get("level", "warn"),
                        "source": f"{gate['name']}@{gate['version']}"}
+    for cid, mark in gate.get("promoted", {}).items():  # when the owner promoted the check to fail (`promote`)
+        if cid in checks:
+            checks[cid] = {**checks[cid], "promoted": mark}
     return {"name": gate["name"], "version": gate["version"], "checks": list(checks.values()), "builds_on": used}
 
 
@@ -313,6 +322,11 @@ KINDS = {
 }
 
 
+# the kinds that judge what `collect_web` saw of a page; the others read the process or run in the workspace
+WEB_KINDS = frozenset({"page_loads", "no_console_errors", "draw_calls", "scene_not_sky", "scene_not_flat",
+                       "frames_differ"})
+
+
 def judge(resolved, evidence=None, workspace=None):
     """Run every check of a resolved gate. `evidence`: a folder (see `Evidence`); `workspace`: where commands run.
     Returns {"ok": no fail-level check failed, "checks": [{id, kind, level, ok, detail}]}."""
@@ -355,3 +369,60 @@ def replay(resolved, trial_folder):
     folder = Path(trial_folder)
     ws = folder / "workspace"
     return judge(resolved, folder / "gate", ws if ws.exists() else None)
+
+
+# ---- calibration and promotion (ticket 23) ----
+
+def calibrate(resolved, cases):
+    """Replay the checks of a resolved gate on stored trials whose verdict is known. `cases`: [{name, folder (a stored
+    trial folder: `gate/` evidence, `workspace/`), expect: {check: "fail" | "pass"}}], a check named by its full id or
+    a short one only one check has (ValueError otherwise). "fail" is a check that does not pass on that trial, a "flag"
+    of a warn check included. Returns {gate, version, agrees, checks: {id: {agrees, cases: [{case, expected, got,
+    agrees, detail}]}}}; `agrees` is true when every replay matched."""
+    by_check = {}
+    for case in cases:
+        wanted = _pick(resolved, case.get("expect", {}), resolved["name"])
+        if not wanted:
+            continue
+        replayed = {c["id"]: c for c in replay(resolved, case["folder"])["checks"]}
+        for want, cid in wanted.items():
+            expected = case["expect"][want]
+            if expected not in ("fail", "pass"):
+                raise ValueError(f"case {case.get('name')!r}: expect {want!r} is fail or pass, not {expected!r}")
+            got = "pass" if replayed[cid]["ok"] else "fail"
+            by_check.setdefault(cid, []).append({"case": case.get("name"), "expected": expected, "got": got,
+                                                 "agrees": got == expected, "detail": replayed[cid]["detail"]})
+    checks = {cid: {"agrees": all(c["agrees"] for c in rows), "cases": rows} for cid, rows in by_check.items()}
+    return {"gate": resolved["name"], "version": resolved["version"],
+            "agrees": all(c["agrees"] for c in checks.values()), "checks": checks}
+
+
+def promote(name, check, report, now=None):
+    """Promote `check` of the gate `name` to `fail`, as the gate's next version: the level and `promoted` (when, and on
+    how many calibration cases). The check is the gate's own or one of a gate it builds on (then the level is set in
+    the `builds_on` entry, and the gate built on stays as it is). Refused (ValueError) unless `report` is a `calibrate`
+    of this gate in which the check was replayed on at least one trial and every replay matched. Returns the version."""
+    resolved = resolve(name)
+    cid = next(iter(_pick(resolved, [check], name).values()))
+    if report.get("gate") != name:
+        raise ValueError(f"the calibration is of another gate ({report.get('gate')}), not {name}")
+    entry = report.get("checks", {}).get(cid)
+    if not entry or not entry["cases"]:
+        raise ValueError(f"no calibration of {cid}: replay it on stored trials with a known verdict first")
+    if not entry["agrees"]:
+        wrong = [str(c["case"]) for c in entry["cases"] if not c["agrees"]]
+        raise ValueError(f"the calibration of {cid} disagrees with the known verdict of {', '.join(wrong)}")
+    gate = load(name)
+    own = cid[len(name) + 1:] if cid.startswith(f"{name}.") else None
+    if own is not None and any(c["id"] == own for c in gate.get("checks", [])):
+        for c in gate["checks"]:
+            if c["id"] == own:
+                c["level"] = "fail"
+    else:
+        for base in gate.get("builds_on", []):
+            if cid in {c["id"] for c in _resolve(base["gate"], base.get("version"), (name,))["checks"]}:
+                base["levels"] = {**base.get("levels", {}), cid: "fail"}
+                break
+    when = now or datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    gate["promoted"] = {**gate.get("promoted", {}), cid: {"at": when, "cases": len(entry["cases"])}}
+    return save(gate)

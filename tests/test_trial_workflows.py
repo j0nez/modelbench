@@ -149,6 +149,7 @@ def test_a_trial_the_owner_cancels_or_an_app_restart_cuts_off_is_marked(served, 
     assert store.run(queued)["status"] == "cancelled"
     state = json.loads((config.trial_dir(queued) / "trial.json").read_text(encoding="utf-8"))
     assert state["status"] == "cancelled"
+    assert "gate" not in store.run(queued)["result"]  # the owner stopped it: nothing to judge
 
     # an app that stopped with a trial running: the next start marks it interrupted, a queued one waits
     cut = trials.enqueue(store, "threejs-voxel", "fake-9b")
@@ -194,6 +195,7 @@ def test_an_omp_that_crashes_ends_the_trial_failed_with_its_exit_code(served, mo
     run = store.run(run_id)
     assert run["status"] == "failed" and run["error"] == "omp exited with code 3"
     assert run["exit_code"] == 3 and run["result"]["omp_exit_code"] == 3
+    assert "gate" not in run["result"]  # a failed trial is not judged
     state = json.loads((config.trial_dir(run_id) / "trial.json").read_text(encoding="utf-8"))
     assert state["status"] == "failed" and state["error"] == "omp exited with code 3"
 
@@ -692,3 +694,119 @@ def test_proof_omp_reaches_its_proxy_and_a_local_server_is_refused_from_its_bash
     assert found["curl-proxy.txt"] == "403"  # curl ignores the port in NO_PROXY: it is refused there too, which is
     # stricter and safe (the alternative reading, a host-only exception, would have opened all of 127.0.0.1)
 
+
+
+# ---- the gate at the end of a trial, stats, intervened trials (ticket 23) ----
+
+def evidence_collector(frame, **data):
+    """A stand-in for the web collector: evidence of a page whose last frame is the fixture `frame`."""
+    from PIL import Image
+
+    def collect(resolved, workspace, out):
+        out.mkdir(parents=True, exist_ok=True)
+        start = Image.open(TESTS / "fixtures" / "gates" / frame).convert("RGB")
+        moved = start.copy()
+        moved.paste((255, 255, 255), (100, 200, 400, 500))
+        start.save(out / "start.png")
+        moved.save(out / "after_input.png")
+        evidence = {"loaded": True, "console_errors": [], "draw_calls": 9, **data,
+                    "frames": {"start": "start.png", "after_input": "after_input.png"}}
+        (out / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+        return out
+    return collect
+
+
+def test_a_finished_trial_runs_its_gate_on_what_exists_and_stores_verdict_and_levels(served, monkeypatch):
+    store = served
+    monkeypatch.setattr(trials, "collect_evidence", evidence_collector("healthy.png"))
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    assert worker.drain(store, probe=FakeProbe())[0] == [run_id]
+    run = store.run(run_id)
+    assert run["status"] == "done"
+    gate = run["result"]["gate"]
+    assert gate["ok"] is True and "error" not in gate
+    by_id = {c["id"]: c for c in gate["checks"]}
+    assert by_id["web-game.draw_calls"]["level"] == "fail" and by_id["web-game.scene_not_flat"]["level"] == "warn"
+    assert all(c["ok"] for c in by_id.values())
+    folder = config.trial_dir(run_id)
+    assert json.loads((folder / "verdict.json").read_text(encoding="utf-8")) == gate  # kept with the trial
+    assert (folder / "gate" / "evidence.json").exists()  # the evidence a replay reads later
+    assert gates.replay(json.loads((folder / "gate.json").read_text(encoding="utf-8")), folder)["ok"] is True
+    stats = run["result"]["stats"]  # the stub omp writes no session of omp's kind: no turns, not an error
+    assert "turns" not in stats and stats["proxy"]["requests"] == 1 and stats["gate"]["ok"] is True
+    assert stats["gate"]["checks"]["web-game.draw_calls"]["level"] == "fail"
+    assert json.loads((folder / "stats.json").read_text(encoding="utf-8")) == stats
+    assert manifest.load(store, run_id)["run"]["status"] == "done"
+
+
+def test_a_trial_ended_by_its_time_limit_is_judged_and_a_failing_gate_is_a_verdict_not_a_failed_trial(served,
+                                                                                                      monkeypatch):
+    store = served
+    set_workflow_limit(3)
+    monkeypatch.setenv("STUB_OMP_HOLD", "120")
+    monkeypatch.setattr(trials, "collect_evidence", evidence_collector("sky-only.png", draw_calls=0))
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    assert worker.drain(store, probe=FakeProbe())[0] == [run_id]
+    run = store.run(run_id)
+    assert run["status"] == "done" and run["result"]["end"] == "time"
+    gate = run["result"]["gate"]
+    assert gate["ok"] is False
+    assert {c["id"] for c in gate["checks"] if not c["ok"] and c["level"] == "fail"} >= {
+        "web-game.draw_calls", "web-game.scene_not_sky"}
+
+
+def test_a_collector_that_cannot_run_leaves_the_verdict_open_and_the_trial_done(served, monkeypatch):
+    store = served
+
+    def broken(resolved, workspace, out):
+        raise RuntimeError("the web collector did not run: node is missing")
+    monkeypatch.setattr(trials, "collect_evidence", broken)
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    assert run["status"] == "done" and run["error"] is None
+    assert run["result"]["gate"] == {"ok": None, "error": "the web collector did not run: node is missing",
+                                     "checks": []}
+
+
+def test_a_program_gate_judges_the_workspace_without_the_web_collector(tmp_path, monkeypatch):
+    def never(*args):
+        raise AssertionError("a program gate needs no browser")
+    monkeypatch.setattr(trials, "collect_evidence", never)
+    (tmp_path / "workspace").mkdir()
+    (tmp_path / "workspace" / "hello.txt").write_text("hi", encoding="utf-8")
+    command = 'python -c "import pathlib, sys; sys.exit(0 if pathlib.Path(\'hello.txt\').exists() else 1)"'
+    gate = {"name": "g", "version": 1, "builds_on": [], "checks": [
+        {"id": "g.hello", "gate": "g", "check": "hello", "kind": "command_runs", "level": "fail", "values": {
+            "command": command}, "source": "g@1"}]}
+    (tmp_path / "gate.json").write_text(json.dumps(gate), encoding="utf-8")
+    result = trials.run_gate(tmp_path)
+    assert result["ok"] is True and [c["id"] for c in result["checks"]] == ["g.hello"]
+
+
+def intervened_trial(store, count, **result):
+    run_id = store.new_run("trial", status="done", started_at=time.time())
+    store.update_run(run_id, result={"intervened": count, **result})
+    return run_id
+
+
+def test_an_intervened_trial_stays_out_of_a_comparison_until_the_owner_adds_it(store):
+    clean, typed, other = intervened_trial(store, 0), intervened_trial(store, 2), intervened_trial(store, 0)
+    assert trials.comparable(store, [clean, typed, other]) == [clean, other]
+    assert trials.is_intervened(store.run(typed)) and not trials.is_intervened(store.run(clean))
+    trials.add_intervened(store, typed)
+    assert trials.comparable(store, [clean, typed, other]) == [clean, typed, other]
+    assert not trials.is_intervened(store.run(typed))
+    assert store.run(typed)["result"]["intervened"] == 2  # the record still says it was typed into
+    assert store.run(typed)["result"]["intervened_added"]  # and when the owner added it
+    with pytest.raises(RunError, match="not intervened"):
+        trials.add_intervened(store, clean)
+
+
+def test_a_trial_the_owner_typed_into_is_marked_at_its_end_and_left_out(served, monkeypatch):
+    store = served
+    monkeypatch.setattr(trial_terminal, "intervened", lambda folder: [{"time": "t", "text": "hello"}])
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    worker.drain(store, probe=FakeProbe())
+    assert store.run(run_id)["result"]["intervened"] == 1
+    assert trials.comparable(store, [run_id]) == []

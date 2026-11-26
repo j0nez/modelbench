@@ -14,6 +14,11 @@ and `agent/` (the omp agent folder). A brief, gate, workflow or tool edited late
 The workspace (`workspace/`, a git repository) gets `PROMPT.md` (the brief's prompt, then the ticked tools'
 definitions), `references/`, the assets at their paths, the brief's workspace files and the tools' files, in a first
 commit. omp keeps its session log in `sessions/`, beside the workspace, never in it.
+
+When a trial ends `done` (omp finished, or the time limit cut it off) the gate it kept judges the workspace: `run_gate`
+collects a web gate's evidence into `gate/`, writes `verdict.json` and the verdict and levels go on the run's result
+(`gate`). Whatever the end, `trial_stats.collect` then stores the run's numbers (`stats.json`, result `stats`). A trial
+the owner typed into is left out of comparisons until the owner adds it (`comparable`, `add_intervened`).
 """
 
 import json
@@ -25,6 +30,7 @@ from . import (
     briefs,
     config,
     experiments,
+    gates,
     manifest,
     procs,
     profiles,
@@ -32,6 +38,7 @@ from . import (
     request,
     runs,
     tools,
+    trial_stats,
     trial_terminal,
     workflows,
 )
@@ -42,6 +49,8 @@ from .runs import RunError
 from .trial_isolation import STATE, Refused, Trial, check_changes
 
 COPIES = "copies.json"
+VERDICT = "verdict.json"  # the gate's result on the workspace, in the trial folder
+STATS = "stats.json"  # trial_stats.collect at the end
 KIND = "trial"  # runs.kind of a trial
 # what an arm may change for a trial: the server's start settings, extra flags, ctx, the sampler (start flags and
 # forced by the proxy, as for suite runs), the proxy's rules, omp's settings (ticket 19's agent folder), and
@@ -304,5 +313,68 @@ def _end(store, run_id, folder, trial, term, status, error, result):
         _write_json(folder / STATE, {**_state(folder), "end": result["end"],
                                      "time_limit_s": result.get("time_limit_s")})
     result["intervened"] = len(trial_terminal.intervened(folder))
+    if status == "done" and (folder / "workspace").is_dir() and (folder / "gate.json").exists():
+        try:  # the gate judges what exists, whether omp finished or the time limit cut it off (ticket 34)
+            result["gate"] = run_gate(folder)
+        except Exception as exc:  # a verdict that could not be reached is recorded, never a failed trial
+            result["gate"] = {"ok": None, "error": f"{type(exc).__name__}: {exc}", "checks": []}
     store.finish_run(run_id, status, error=error, result=result, exit_code=result.get("omp_exit_code"))
+    if folder.is_dir():
+        try:  # the run's numbers, once the run has its end (the HWiNFO rows are those of its minutes)
+            stats = trial_stats.collect(store, run_id)
+            _write_json(folder / STATS, stats)
+            store.update_run(run_id, result={**result, "stats": stats})
+        except Exception as exc:
+            result["stats_error"] = f"{type(exc).__name__}: {exc}"
+            store.update_run(run_id, result=result)
+    manifest.record(store, run_id)
+
+
+# the gate, and what the owner has typed into
+
+
+def collect_evidence(resolved, workspace, out):
+    """The evidence of the product the gate's web checks judge: the one place a trial starts node and a browser."""
+    return gates.collect_web(resolved, workspace, out)
+
+
+def run_gate(folder):
+    """Judge the workspace in a trial folder with the gate copy the trial kept (`gate.json`): a web gate collects its
+    evidence into `gate/` first (a replay reads it later), the program checks run in the workspace. Writes
+    `verdict.json` and returns {ok, checks: [{id, kind, level, ok, detail}]}; when the collector could not run, {ok:
+    None, error, checks: []}: no verdict, which is not a pass."""
+    folder = Path(folder)
+    resolved = json.loads((folder / "gate.json").read_text(encoding="utf-8"))
+    workspace = folder / "workspace"
+    evidence = None
+    if any(c["kind"] in gates.WEB_KINDS for c in resolved["checks"]):
+        try:
+            evidence = collect_evidence(resolved, workspace, folder / "gate")
+        except RuntimeError as exc:
+            verdict = {"ok": None, "error": str(exc), "checks": []}
+            _write_json(folder / VERDICT, verdict)
+            return verdict
+    verdict = gates.judge(resolved, evidence, workspace)
+    _write_json(folder / VERDICT, verdict)
+    return verdict
+
+
+def is_intervened(run):
+    """Whether a trial's run is left out of comparisons: the owner typed into its terminal and has not added it."""
+    result = run.get("result") or {}
+    return bool(result.get("intervened")) and not result.get("intervened_added")
+
+
+def comparable(store, run_ids):
+    """The trials among `run_ids` that a comparison, the scorecard and "better arm found" may use, in order: those the
+    owner did not type into, and those the owner added since (Q37). Ticket 33 builds on this."""
+    return [rid for rid in run_ids if (run := store.run(rid)) and not is_intervened(run)]
+
+
+def add_intervened(store, run_id):
+    """The owner lets an intervened trial join comparisons; the trial still records it was typed into."""
+    run = store.run(run_id)
+    if run is None or not is_intervened(run):
+        raise RunError(f"run {run_id} is not intervened (or already added)")
+    store.update_run(run_id, result={**run["result"], "intervened_added": time.time()})
     manifest.record(store, run_id)
