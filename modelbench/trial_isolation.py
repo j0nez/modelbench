@@ -1,0 +1,431 @@
+"""Trial isolation (benchmarking ticket 19): every trial runs omp with its own agent folder, so none of the owner's
+omp settings apply (Q24, Q24b, Q24c).
+
+omp takes its whole agent folder from `PI_CODING_AGENT_DIR`. Per trial, `write_agent_folder` writes one into the
+trial folder: `config.yml` is the repo's template (`library/omp/config.yml`) with the arm's omp setting changes
+deep-merged on top and `modelRoles.default` set to the trial's model; `models.yml` has one provider, pointing at the
+trial's request proxy (ticket 04). No `auth.json`: no remote model can be used.
+
+The other places omp reads are set or checked: `omp_env` gives omp the trial's own user folder (its `~/.omp` root,
+`~/.agents`, `~/.claude`) and drops the owner's PI_*/OMP_* variables and API keys; `check_workspace` reports a
+workspace's own `.omp/`, Claude settings and the context files above it. `prepare` does all of it and records it
+(`isolation.json`, `omp-settings.json`); `Trial` adds the server (the serve session: busy refusal, memory guard) and
+the proxy. `separation` gives older trials and loop runs their "settings not separated" note; `live_diff` compares a
+trial's settings with the owner's live config in `D:/omp/agent-config/` (read only; brain-data is never read).
+"""
+
+import copy
+import hashlib
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import yaml
+
+from . import config, procs, proxy, runs, trial_terminal
+from .adapters import NO_WINDOW, argv_of
+from .store import Store
+
+TEMPLATE = Path(__file__).parent / "library" / "omp" / "config.yml"
+PROVIDER = "modelbench-trial"
+AGENT = "agent"  # the agent folder's name in the trial folder
+
+
+def template():
+    """The template's settings, as a fresh dict."""
+    return yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+
+
+def merge(base, changes):
+    """`changes` deep-merged over `base` as omp merges its layers: mappings merge, everything else replaces."""
+    out = copy.deepcopy(base)
+    for key, value in (changes or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+class Refused(ValueError):
+    """An arm's omp changes would let something from outside the trial apply."""
+
+
+USER_SKILLS = ("enableAgentsUser", "enablePiUser", "enableClaudeUser", "enableCodexUser")
+
+
+def check_changes(changes):
+    """Refuse omp setting changes that would bring in extensions, skills or settings from outside the trial: the
+    brain's tools reach a trial only through ticket 36, into the trial's own folder."""
+    changes = changes or {}
+    if changes.get("extensions"):
+        raise Refused("an arm cannot add omp extensions: harness tools (the brain's among them) come into the trial's "
+                      "own folder through ticket 36")
+    skills = changes.get("skills") or {}
+    if skills.get("customDirectories") or any(skills.get(k) for k in USER_SKILLS):
+        raise Refused("an arm cannot add skill folders or user-level skills: they would load from outside the trial "
+                      "(ticket 36 brings tools into the trial's folder)")
+    if changes.get("enabledProviders"):
+        raise Refused("enabledProviders opts a foreign user-level source (Claude, Codex, ...) in: settings from "
+                      "outside the trial would apply")
+    if "disabledProviders" in changes:
+        dropped = set(template()["disabledProviders"]) - set(changes["disabledProviders"] or [])
+        if dropped:
+            raise Refused(f"disabledProviders would turn back on {', '.join(sorted(dropped))}: a provider or source "
+                          "outside the trial (llama.cpp's is the brain's server on :8080)")
+
+
+def agent_config(model, changes=None):
+    """The trial's whole config.yml: the template, the arm's changes, the trial's model as the default role."""
+    check_changes(changes)
+    settings = merge(template(), changes)
+    settings["modelRoles"] = {**(settings.get("modelRoles") or {}), "default": f"{PROVIDER}/{model}"}
+    return settings
+
+
+def models_config(proxy_root, model, ctx):
+    """models.yml: the one provider of a trial, the request proxy, keyless, with the trial's model and context."""
+    return {"providers": {PROVIDER: {
+        "baseUrl": proxy_root.rstrip("/") + "/v1", "api": "openai-completions", "auth": "none",
+        "models": [{"id": model, "name": model, "reasoning": False, "input": ["text"], "contextWindow": ctx,
+                    "maxTokens": min(ctx, 16384), "cost": {"input": 0, "output": 0, "cacheRead": 0,
+                                                            "cacheWrite": 0}}]}}}
+
+
+OFF_LIMITS = (Path("D:/brain-data"), Path("D:/brain"))  # never a trial's workspace, never looked into
+CONTEXT_NAMES = ("AGENTS.md", "CLAUDE.md", ".agents/AGENTS.md", ".agent/AGENTS.md")
+
+
+def _key(path):
+    return os.path.normcase(os.path.abspath(path)).rstrip("\\/")
+
+
+def _under(path, roots):
+    """Whether `path` is one of `roots` or inside one, by its name first (so a path under the owner's brain-data is
+    never touched, not even to resolve it), then by where its links lead."""
+    def inside(p):
+        return any(p == _key(r) or p.startswith(_key(r) + os.sep) for r in roots)
+    if inside(_key(path)):
+        return True
+    return inside(_key(Path(path).resolve()))
+
+
+def _non_empty(folder):
+    return folder.is_dir() and any(folder.iterdir())
+
+
+def check_workspace(workspace):
+    """What in or above the workspace omp would read on top of the trial's own settings, as [{path, what}]: its own
+    non-empty `.omp/` (project settings, context, skills, which the template cannot turn off without turning off its
+    own folder), Claude settings (the template disables the `claude` source; reported anyway), and, when the
+    workspace is not a repository root, the context files omp's walk up from it would find."""
+    ws = Path(workspace)
+    if _under(ws, OFF_LIMITS):
+        raise Refused(f"{ws} is under the owner's brain: a trial's workspace never is")
+    found = []
+    if _non_empty(ws / ".omp"):
+        found.append({"path": str(ws / ".omp"), "what": "the workspace's own omp folder (project settings, context, "
+                                                        "skills)"})
+    for name in ("settings.json", "settings.local.json"):
+        if (ws / ".claude" / name).is_file():
+            found.append({"path": str(ws / ".claude" / name), "what": "Claude settings in the workspace"})
+    if (ws / ".mcp.json").is_file() or (ws / "mcp.json").is_file():
+        found.append({"path": str(ws / ".mcp.json"), "what": "MCP servers in the workspace"})
+    if not (ws / ".git").exists():
+        for folder in Path(ws).resolve().parents:
+            if _under(folder, OFF_LIMITS):
+                break
+            for name in CONTEXT_NAMES:
+                if (folder / name).is_file():
+                    found.append({"path": str(folder / name),
+                                  "what": "a context file above the workspace (it is not a repository root)"})
+            if _non_empty(folder / ".omp"):
+                found.append({"path": str(folder / ".omp"),
+                              "what": "an omp folder above the workspace (it is not a repository root)"})
+    return found
+
+
+HOME = "home"  # the trial's own user folder: omp's ~/.omp root, ~/.agents, ~/.claude
+# The owner's variables that would point omp somewhere else, or let it use a remote model
+DROP_NAMES = {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "BRAIN_HOME",
+              "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+DROP_PREFIXES = ("PI_", "OMP_")
+DROP_SUFFIXES = ("_API_KEY", "_OAUTH_TOKEN", "_ACCESS_TOKEN", "_SECRET_KEY", "_AUTH_TOKEN")
+SET_ENV = ("PI_CODING_AGENT_DIR", "USERPROFILE", "HOME", "LLAMA_CPP_BASE_URL", "OLLAMA_HOST", "OLLAMA_BASE_URL",
+           "LM_STUDIO_BASE_URL")
+GITCONFIG = "[user]\n\tname = modelbench trial\n\temail = trial@modelbench.local\n"
+
+
+def omp_env(trial_folder, agent, proxy_root, base=None):
+    """(env, dropped names): the environment omp starts with. The agent folder is the trial's, and so is the user
+    folder (USERPROFILE and HOME: omp's `~/.omp` root, which PI_CONFIG_DIR can only rename, and `~/.agents`,
+    `~/.claude`); the owner's PI_*/OMP_* variables, other tools' config folders and API keys are dropped; omp's implicit
+    local providers, were one turned on, would find the proxy, not 127.0.0.1:8080."""
+    base = dict(os.environ if base is None else base)
+    dropped = sorted(k for k in base if k.upper() in DROP_NAMES or k.upper().startswith(DROP_PREFIXES)
+                     or k.upper().endswith(DROP_SUFFIXES))
+    env = {k: v for k, v in base.items() if k not in dropped}
+    home = Path(trial_folder) / HOME
+    home.mkdir(parents=True, exist_ok=True)
+    if not (home / ".gitconfig").exists():
+        (home / ".gitconfig").write_text(GITCONFIG, encoding="utf-8")
+    root = proxy_root.rstrip("/")
+    env.update(PI_CODING_AGENT_DIR=str(agent), USERPROFILE=str(home), HOME=str(home), LLAMA_CPP_BASE_URL=root,
+               OLLAMA_HOST=root, OLLAMA_BASE_URL=root, LM_STUDIO_BASE_URL=root + "/v1")
+    return env, [k for k in dropped if k not in ("PI_CODING_AGENT_DIR",)]
+
+
+def _dump(data):
+    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+
+
+def write_agent_folder(trial_folder, proxy_root, model, ctx, changes=None):
+    """Write the trial's agent folder (config.yml, models.yml, nothing else) and return its path."""
+    settings = agent_config(model, changes)  # refused before anything is written
+    agent = Path(trial_folder) / AGENT
+    agent.mkdir(parents=True, exist_ok=True)
+    (agent / "config.yml").write_text(_dump(settings), encoding="utf-8")
+    (agent / "models.yml").write_text(_dump(models_config(proxy_root, model, ctx)), encoding="utf-8")
+    return agent
+
+
+RECORD = "isolation.json"  # in the trial folder: what the trial set and found
+SETTINGS = "omp-settings.json"  # omp's effective settings for the trial (`omp config list --json`)
+NATIVES = "omp-natives"  # in the app's home: omp's native addon (~140 MB a version), shared by hard links
+
+
+def _omp(argv, env, cwd, *args):
+    done = subprocess.run([*argv, *args], env=env, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=120, creationflags=NO_WINDOW)
+    if done.returncode:
+        said = (done.stderr or done.stdout).strip()[:300]
+        raise Refused(f"`omp {' '.join(args)}` failed ({done.returncode}): {said}")
+    return done.stdout
+
+
+def omp_identity(exe, env, cwd):
+    """{path, version, sha256} of the omp executable: `omp update` replaced only omp.exe (19.0.1) while
+    node_modules kept 18.21.0, so the path and the hash say which one ran."""
+    path = Path(exe).resolve()
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    version = _omp(argv_of(path), env, cwd, "--version").strip().splitlines()
+    return {"path": str(path), "version": version[0] if version else None, "sha256": digest.hexdigest()}
+
+
+def link_natives(home):
+    """Hard-link omp's cached native addons into the trial's `~/.omp/natives`, so a trial doesn't extract them."""
+    cache = config.home() / NATIVES
+    if not cache.is_dir():
+        return
+    for src in cache.rglob("*"):
+        dst = Path(home) / ".omp" / "natives" / src.relative_to(cache)
+        if src.is_file() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(src, dst)
+            except OSError:
+                return  # another volume: omp extracts its own copy
+
+
+def keep_natives(home):
+    """Move native addons omp extracted into a trial's home to the shared cache (and link them back)."""
+    natives = Path(home) / ".omp" / "natives"
+    if not natives.is_dir():
+        return
+    cache = config.home() / NATIVES
+    for src in natives.rglob("*"):
+        dst = cache / src.relative_to(natives)
+        if src.is_file() and not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(src, dst)
+            except OSError:
+                return
+
+
+def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=None, base_env=None):
+    """Write the trial's agent folder and user folder, check what omp sees, and record it in `isolation.json`:
+    the omp executable (path, version, hash), the folder omp reports it reads (refused unless it is the trial's),
+    its effective settings (`omp-settings.json`, read in the workspace so a project layer would show), the arm's
+    changes, the environment variables set and dropped, and what the workspace holds. Returns (record, env)."""
+    folder = Path(trial_folder)
+    found = check_workspace(workspace)
+    agent = write_agent_folder(folder, proxy_root, model, ctx, changes)
+    env, dropped = omp_env(folder, agent, proxy_root, base=base_env)
+    link_natives(folder / HOME)
+    argv = argv_of(omp_exe)
+    reported = _omp(argv, env, workspace, "config", "path").strip()
+    if Path(reported).resolve() != agent.resolve():
+        raise Refused(f"omp reads {reported}, not the trial's agent folder {agent}")
+    settings = json.loads(_omp(argv, env, workspace, "config", "list", "--json"))
+    (folder / SETTINGS).write_text(json.dumps(settings, indent=1, ensure_ascii=False), encoding="utf-8")
+    keep_natives(folder / HOME)
+    record = {"separated": True, "agent_dir": str(agent), "omp_config_path": reported, "home": str(folder / HOME),
+              "omp": omp_identity(omp_exe, env, workspace), "model": f"{PROVIDER}/{model}", "proxy": proxy_root,
+              "changes": changes or {}, "settings_file": SETTINGS,
+              "env": {k: env[k] for k in SET_ENV}, "dropped_env": dropped,
+              "workspace": {"path": str(workspace), "found": found}}
+    (folder / RECORD).write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")
+    return record, env
+
+
+STATE = "trial.json"  # the trial's status, its server run, and why it ended
+
+
+class Trial:
+    """A trial's server, request proxy and omp settings (trials/04's rules, moved here). `start` starts the server
+    through the serve session (its command logged as a `serve` run linked to the trial), so another model server or a
+    taken port refuses the trial and the memory guard watches it; then the proxy, then the agent folder (`prepare`).
+    When the memory guard stops the server, the trial ends `aborted-memory` with the reason and every `on_abort`
+    callback runs (the launcher stops omp's terminal there). `stop` ends the proxy and the server."""
+
+    def __init__(self, db_path, trial_id, server_name, model_name, workspace, omp_exe, folder=None, ctx=None,
+                 port=None, flags=(), changes=None, request=None, probe=None, base_env=None):
+        self.db_path, self.trial_id, self.workspace, self.omp_exe = db_path, str(trial_id), Path(workspace), omp_exe
+        self.folder = Path(folder or config.trial_dir(trial_id))
+        self.changes, self.request, self.base_env = changes, request or {}, base_env
+        proxy.check_rules(self.request)
+        check_changes(changes)
+        self.session = runs.Session(db_path, server_name, model_name, ctx=ctx, port=port, flags=flags, kind="serve",
+                                    watch=True, probe=probe)
+        self.proxy = self.record = self.env = None
+        self._abort, self._watch, self._done, self._ended = [], None, threading.Event(), threading.Event()
+        self._stop_lock = threading.Lock()
+
+    @property
+    def run_id(self):
+        return self.session.run_id
+
+    @property
+    def running(self):
+        return self.session.running
+
+    @property
+    def model(self):
+        return runs.served_name(self.session.model, self.session.server["kind"])
+
+    def on_abort(self, fn):
+        self._abort.append(fn)
+
+    def _state(self, **values):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / STATE
+        state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"id": self.trial_id}
+        state.update(values)
+        path.write_text(json.dumps(state, indent=1, ensure_ascii=False), encoding="utf-8")
+        return state
+
+    def start(self, timeout=None):
+        self._state(status="starting", started=time.time())
+        try:
+            self.session.start(timeout)
+        except procs.Busy as exc:
+            self._state(status="refused", error=str(exc), ended=time.time())
+            raise
+        except runs.MemoryGuard as exc:
+            self._state(status="aborted-memory", error=str(exc), server_run=self.run_id, ended=time.time())
+            raise
+        except BaseException as exc:
+            self._state(status="failed", error=str(exc) or type(exc).__name__, server_run=self.run_id,
+                        ended=time.time())
+            raise
+        try:
+            with Store(self.db_path) as store:
+                run = store.run(self.run_id)
+                store.update_run(self.run_id, config={**(run["config"] or {}), "trial": self.trial_id})
+            self.proxy = proxy.RequestProxy(self.session.adapter.root, self.request,
+                                            self.folder / proxy.FILE).start()
+            self.record, self.env = prepare(self.folder, self.workspace, self.omp_exe, self.proxy.root, self.model,
+                                            self.session.launch.ctx, self.changes, base_env=self.base_env)
+        except BaseException as exc:
+            self.stop("failed", str(exc) or type(exc).__name__)
+            raise
+        self._state(status="running", server_run=self.run_id, request_log=proxy.FILE)
+        self._watch = threading.Thread(target=self._guard, daemon=True)
+        self._watch.start()
+        return self
+
+    def _guard(self):
+        while not self._done.wait(0.2):
+            tripped = self.session.tripped
+            if tripped:
+                for fn in self._abort:
+                    try:
+                        fn(tripped[1])
+                    except Exception:  # a failing callback must not keep the server's run open
+                        pass
+                self.stop(*tripped)
+                return
+
+    def wait(self, timeout=None):
+        """Whether the trial ended (stopped, or ended by the memory guard) within `timeout` seconds."""
+        return self._ended.wait(timeout)
+
+    def goal_argv(self, goal, **options):
+        """omp in goal mode on the workspace with the trial's model, no title calls (B122), no `--config` overlay."""
+        argv = trial_terminal.omp_goal_argv(self.omp_exe, self.workspace, goal, self.folder / "sessions",
+                                            model=options.pop("model", self.record["model"]), **options)
+        return [*argv, "--no-title"]
+
+    def stop(self, status="done", error=None):
+        """End the trial: the proxy, then the server (the memory guard's verdict when it stopped it). Only the first
+        call does anything."""
+        with self._stop_lock:
+            if self._done.is_set():
+                return
+            self._done.set()
+        if self.proxy:
+            self.proxy.stop()
+        if self.session.tripped:
+            status, error = self.session.tripped
+        self.session.stop(status, error)
+        keep_natives(self.folder / HOME)
+        self._state(status=status, error=error, ended=time.time())
+        self._ended.set()
+
+
+NOT_SEPARATED = ("settings not separated: omp ran on the owner's agent folder (a --config overlay at most), so the "
+                 "owner's config.yml and models.yml applied (ticket 19)")
+
+
+def separation(folder):
+    """Whether a trial's (or a loop run's) omp settings were its own: {separated, note, record}. A folder without
+    the isolation record (older trials, the loop scripts' runs) gets the note."""
+    path = Path(folder) / RECORD
+    if not path.is_file():
+        return {"separated": False, "note": NOT_SEPARATED}
+    return {"separated": True, "note": None, "record": json.loads(path.read_text(encoding="utf-8"))}
+
+
+# The owner's live omp config, moved out of brain-data (Q24d, 2026-11-20): read only, for the trial page's comparison
+LIVE_CONFIG = Path("D:/omp/agent-config/config.yml")
+BRAIN_DATA = (Path("D:/brain-data"),)
+
+
+def _flat(data, prefix=""):
+    out = {}
+    for key, value in (data or {}).items():
+        if isinstance(value, dict) and value:
+            out.update(_flat(value, f"{prefix}{key}."))
+        else:
+            out[prefix + key] = value
+    return out
+
+
+def live_diff(agent):
+    """How a trial's config.yml differs from the owner's live one, as [{key, trial, live}] (None: not set there, so
+    omp's default applies), sorted by key; None when the live config isn't there. Never reads under brain-data."""
+    if _under(LIVE_CONFIG, BRAIN_DATA):
+        raise Refused(f"the live config is read from {LIVE_CONFIG.parent}, never from under brain-data")
+    if not LIVE_CONFIG.is_file():
+        return None
+    live = _flat(yaml.safe_load(LIVE_CONFIG.read_text(encoding="utf-8")))
+    trial = _flat(yaml.safe_load((Path(agent) / "config.yml").read_text(encoding="utf-8")))
+    return [{"key": k, "trial": trial.get(k), "live": live.get(k)} for k in sorted(set(trial) | set(live))
+            if trial.get(k) != live.get(k)]

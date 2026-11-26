@@ -8,9 +8,9 @@ import time
 import httpx
 import psutil
 import pytest
-from conftest import FAKE, FakeProbe, fake_argv
+from conftest import FAKE, TESTS, FakeProbe, fake_argv
 
-from modelbench import chat, procs, runs, speed, worker
+from modelbench import chat, procs, runs, speed, trial_isolation, worker
 from modelbench.adapters import Launch, LemonadeServer, LmStudioServer, LoadFailed, NotReady, OllamaServer
 from modelbench.capture import LogCapture
 
@@ -315,3 +315,38 @@ def test_a_bench_row_without_its_offload_fields_still_shows(capsys):
     _show_bench([{"quant": None, "ngl": None, "fa": None, "ub": 512, "n_prompt": 0, "n_gen": 0, "avg_ts": None,
                   "stddev_ts": None}])
     assert "ngl None" in capsys.readouterr().out
+
+
+# Trials (benchmarking ticket 19): a trial starts its own server through the serve session and refuses a busy machine
+
+
+@pytest.fixture
+def trial_setup(store, free_port, tmp_path):
+    store.add_model("9b", "D:/models/x/Qwen3.5-9B-Q4_K_M.gguf", ctx=8192)
+    store.add_server("fake-llama", "llamacpp", FAKE, port=free_port, flags=["--mode", "llamacpp"])
+    workspace = tmp_path / "workspace"
+    (workspace / ".git").mkdir(parents=True)
+    return store, workspace
+
+
+def test_a_running_foreign_server_refuses_the_trial(trial_setup, monkeypatch, tmp_path):
+    store, workspace = trial_setup
+    monkeypatch.setattr(procs, "running_model_servers", lambda: [("llama-server.exe", 4242)])
+    trial = trial_isolation.Trial(store.path, "t1", "fake-llama", "9b", workspace, TESTS / "stub_omp.py",
+                                  folder=tmp_path / "t1", probe=FakeProbe())
+    with pytest.raises(procs.Busy, match=r"llama-server.exe \(pid 4242\)"):
+        trial.start(timeout=20)
+    assert store.runs() == [] and not trial.running
+    assert not (tmp_path / "t1" / "agent").exists()
+    record = json.loads((tmp_path / "t1" / "trial.json").read_text(encoding="utf-8"))
+    assert record["status"] == "refused" and "pid 4242" in record["error"]
+
+
+def test_a_taken_port_refuses_the_trial(trial_setup, no_other_servers, owner_server, tmp_path):
+    store, workspace = trial_setup
+    owner_server("llamacpp", "--load-seconds", "0")  # the owner's server on the trial server's port
+    trial = trial_isolation.Trial(store.path, "t2", "fake-llama", "9b", workspace, TESTS / "stub_omp.py",
+                                  folder=tmp_path / "t2", probe=FakeProbe())
+    with pytest.raises(procs.Busy, match="already listens"):
+        trial.start(timeout=20)
+    assert store.runs() == []

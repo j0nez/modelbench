@@ -165,6 +165,33 @@ started from the repo's template, never your own settings, and runs with the net
 it on. Gates are built from a gate library and can build on each other (a gameplay gate on the web game gate). A new
 gate check warns until it has been calibrated on stored trials with a known verdict. Tickets 19-29 and 34-36, 39.
 
+### A trial's own omp settings (ticket 19)
+
+`trial_isolation.Trial` starts the trial's server through the serve session (a `serve` run whose config names the
+trial; another model server or a taken port refuses the trial, the memory guard ends it `aborted-memory`), the
+request proxy in front of it (`<trial>/requests.jsonl`), then writes the agent folder. omp starts with:
+
+- `PI_CODING_AGENT_DIR=<trial>/agent`: `config.yml` is `modelbench/library/omp/config.yml` with the arm's omp changes
+  deep-merged on top and `modelRoles.default: modelbench-trial/<model>`; `models.yml` has the one provider
+  `modelbench-trial`, the proxy, keyless. No `auth.json`.
+- `USERPROFILE` and `HOME` at `<trial>/home`: omp's `~/.omp` root (which `PI_CONFIG_DIR` can only rename),
+  `~/.agents` and `~/.claude` are the trial's, empty. omp's native addon (~140 MB) is hard-linked from
+  `<MODELBENCH_HOME>/omp-natives`.
+- None of your `PI_*`/`OMP_*` variables, other tools' config folders or API keys; the implicit llama.cpp, Ollama and
+  LM Studio providers are off, and their URLs point at the proxy, never at the brain's `:8080`.
+- `--no-title`, and `composer.predictions: false` in the template: in the interactive TUI omp 19 sends a prediction
+  request over the whole conversation after every completed turn, and titles are side calls (B122, the Answer of
+  ticket 19).
+
+An arm cannot add extensions, skill folders, user-level skills or foreign sources (`Refused`): harness tools, the
+brain's among them, come in only through ticket 36. The workspace is checked: its own non-empty `.omp/`, Claude
+settings, MCP files, and, when it is not a repository root, the context files above it are reported.
+`<trial>/isolation.json` records the omp executable (path, `--version`, sha256), the folder omp reports it reads
+(refused unless it is the trial's), the variables set and dropped, and what the workspace holds;
+`<trial>/omp-settings.json` is `omp config list --json` in the workspace. The trial page shows how the trial's
+settings differ from your live `D:/omp/agent-config/config.yml` (read only); a trial or loop run without the record
+says "settings not separated" (the workflow loop's `run.json` says so in `omp_settings`).
+
 ## Where to look when analysing a run
 
 - `data/runs/<id>/run.json`: everything the run used, by id and by name: model and file hash, server and command,

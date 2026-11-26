@@ -21,7 +21,8 @@ first user message holds `marker` is the reply at the index of the assistant mes
 the server counts the conversations it has seen start for the marker (a request with no assistant message yet), and
 the k-th plays the k-th list; past the last list every conversation answers "done" at once. A reply
 {"when": text, "then": reply, "else": reply} is `then` when the last message holds `text` (an agent that obeys the
-harness's warning).
+harness's warning). A streamed request a script covers gets the scripted reply streamed (content word by word, tool
+calls one delta each) with its finish reason and usage, as omp reads it. Message content may be a list of parts.
 
 The servers that serve many models know --models (comma-separated; --preloaded is loaded from the start) and load one
 in --load-seconds:
@@ -55,6 +56,13 @@ def log(text):
     sys.stderr.flush()
 
 
+def text_of(content):
+    """A message's text, whether its content is a string or a list of parts (as omp sends it)."""
+    if isinstance(content, list):
+        return " ".join(part.get("text") or "" for part in content if isinstance(part, dict))
+    return content or ""
+
+
 def scripted_reply(script_file, messages, started=None):
     """(message, finish_reason) of the --script reply for this conversation, or None when no script covers it.
     `started` counts, per marker, the conversations seen start (a scripted agent over several sessions)."""
@@ -62,7 +70,7 @@ def scripted_reply(script_file, messages, started=None):
         return None
     with open(script_file, encoding="utf-8") as f:
         script = json.load(f)
-    first = next((m.get("content") or "" for m in messages if m["role"] == "user"), "")
+    first = next((text_of(m.get("content")) for m in messages if m["role"] == "user"), "")
     marker, replies = next(((k, v) for k, v in script.items() if k in first), (None, None))
     if replies is None:
         return None
@@ -75,7 +83,7 @@ def scripted_reply(script_file, messages, started=None):
         replies = replies["sessions"][k] if k < len(replies["sessions"]) else []
     reply = replies[turn] if turn < len(replies) else {"content": "done"}
     if "when" in reply:  # {"when": text, "then": reply, "else": reply}: on what the last message says
-        reply = reply["then"] if reply["when"] in (messages[-1].get("content") or "") else reply["else"]
+        reply = reply["then"] if reply["when"] in text_of(messages[-1].get("content")) else reply["else"]
     finish = reply.get("finish_reason")
     if "calls" not in reply:
         return {"role": "assistant", "content": reply["content"]}, finish or "stop"
@@ -85,7 +93,7 @@ def scripted_reply(script_file, messages, started=None):
 
 
 def words_of(messages):
-    return sum(len((m.get("content") or "").split()) for m in messages)
+    return sum(len(text_of(m.get("content")).split()) for m in messages)
 
 
 def lms(args, rest):
@@ -331,7 +339,31 @@ def main():
                     time.sleep(0.0005)
                 yield i
 
+        def stream_scripted(self, body, message, finish):
+            """A --script reply streamed as an agent's client reads it: content word by word, or each tool call's
+            name and arguments in one delta, then the finish reason and the usage."""
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.send({"choices": [{"index": 0, "delta": {"role": "assistant"}}]})
+            words = (message.get("content") or "").split(" ")
+            for i in self.pace(len(words) if message.get("content") else 0):
+                self.send({"choices": [{"index": 0, "delta": {"content": words[i] + (" " if i < len(words) - 1
+                                                                                     else "")}}]})
+            for i, call in enumerate(message.get("tool_calls") or []):
+                self.send({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": i, **call}]}}]})
+            prompt = words_of(body["messages"])
+            self.send({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                       "usage": {"prompt_tokens": prompt, "completion_tokens": max(len(words), 1),
+                                 "total_tokens": prompt + max(len(words), 1)}})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            self.close_connection = True
+
         def stream(self, body):
+            scripted = scripted_reply(args.script, body["messages"], started)
+            if scripted is not None:
+                return self.stream_scripted(body, *scripted)
             prompt = words_of(body["messages"])
             n = body.get("max_tokens") or 16
             self.send_response(200)

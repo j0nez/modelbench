@@ -2,13 +2,14 @@
 the page leaves the process running; opening it again redraws the current screen and goes on live. Also a stopgap start
 form until the trial launcher (ticket 22) starts trials from briefs."""
 
+import json
 import shutil
 from datetime import datetime
 from pathlib import Path
 
 from nicegui import core, ui
 
-from .. import config, trial_terminal
+from .. import config, trial_isolation, trial_terminal
 
 
 def trial_start_page():
@@ -42,10 +43,37 @@ def trial_start_page():
     ui.button("Start", on_click=start).mark("trial-start")
 
 
+def _value(value):
+    return "(omp's default)" if value is None else json.dumps(value, ensure_ascii=False)
+
+
+def trial_settings(folder):
+    """Whether the trial ran on its own omp settings (ticket 19) and how they differ from the owner's live config."""
+    state = trial_isolation.separation(folder)
+    if not state["separated"]:
+        ui.label(state["note"]).classes("text-sm text-warning").mark("trial-settings")
+        return
+    agent = state["record"]["agent_dir"]
+    ui.label(f"Ran on its own omp settings: {agent}").classes("text-sm").mark("trial-settings")
+    try:
+        rows = trial_isolation.live_diff(agent)
+    except (trial_isolation.Refused, OSError, ValueError) as exc:
+        ui.label(f"No comparison with the live config: {exc}").classes("text-sm")
+        return
+    if rows is None:
+        ui.label(f"No live omp config at {trial_isolation.LIVE_CONFIG} to compare with.").classes("text-sm")
+        return
+    with ui.expansion(f"{len(rows)} setting(s) differ from your live config ({trial_isolation.LIVE_CONFIG})",
+                      value=True).classes("w-full"):
+        for r in rows:
+            ui.label(f"{r['key']}: trial {_value(r['trial'])}, live {_value(r['live'])}").classes("text-sm font-mono")
+
+
 def trial_terminal_page(trial_id: str):
     term = trial_terminal.get(trial_id)
     folder = config.trial_dir(trial_id)
     ui.label(f"Trial {trial_id}").classes("text-h5")
+    trial_settings(folder)
     if term is None:
         ui.label("No terminal for this trial in this app session (it ends with the app).").classes("text-sm")
         if (folder / "terminal.log").exists():

@@ -1,0 +1,93 @@
+# omp's settings for a modelbench trial (benchmarking ticket 19): written into the trial's own agent folder
+# (PI_CODING_AGENT_DIR) as its whole config.yml, with the arm's omp setting changes on top and modelRoles.default
+# set to the trial's model. Started from experiments/workflow-loop/omp.yml (2026-11-19), which was an overlay over
+# the owner's agent folder; here nothing of the owner's applies. omp ignores unknown keys quietly: check a change with
+# `omp config list --json` against a copy of a trial's agent folder (the trial records that list itself).
+
+# Side calls on the one slot of a local server (F049, F098, B122)
+composer:
+  predictions: false        # since omp 19.0.0 every completed interactive turn sends one more request (F098)
+title:
+  generator: tiny           # the trial also starts omp with --no-title: no title call at all (B122)
+recap:
+  enabled: false
+compaction:
+  enabled: false            # each session ends at the context ceiling; the harness, not omp, decides what follows
+  supersedeReads: false
+  dropUseless: false
+retry:
+  fallbackChains:
+    default: []             # never fall back to another provider
+    tiny: []
+task:
+  maxConcurrency: 1         # one model slot: never run subagents side by side
+  completionProbe: false
+todo:
+  reminders: false          # the harness owns "are you done"; a reminder is an extra user turn
+autolearn:
+  enabled: false
+memory:
+  backend: "off"
+
+# Nothing of the owner's and nothing from outside the trial: no extensions (the brain's tools come only through
+# ticket 36, into this folder), no user-level skills, commands or context from other tools, and the implicit local
+# providers off (llama.cpp's is 127.0.0.1:8080, the brain's server; Ollama's :11434). The trial's one provider is in
+# models.yml.
+extensions: []
+enabledProviders: []
+disabledProviders:
+  - ollama
+  - llama.cpp
+  - llama-cpp
+  - lm-studio
+  - FLA
+  - modelbench-llama
+  - modelbench-llama-moe
+  - modelbench-bmoe
+  - claude                  # discovery source: also a workspace's .claude/settings.json, CLAUDE.md, commands
+  - claude-plugins
+  - codex
+  - gemini
+  - cursor
+  - opencode
+  - windsurf
+  - cline
+  - github
+  - vscode
+skills:
+  enableAgentsUser: false
+  enablePiUser: false
+  enableClaudeUser: false
+  enableCodexUser: false
+  customDirectories: []
+commands:
+  enableClaudeUser: false
+  enableOpencodeUser: false
+
+# Nothing that reaches outside the machine on its own
+web_search:
+  enabled: false
+exa:
+  enabled: false
+providers:
+  webKeyless: false
+dev:
+  autoqa: false
+update:
+  auto: false
+startup:
+  checkUpdate: false
+  setupWizard: false        # the first-run wizard would wait for a key in the trial's terminal
+marketplace:
+  autoUpdate: "off"
+telemetry:
+  otlpExportEnabled: false
+setupVersion: 99
+
+tools:
+  approvalMode: yolo
+  restrictedFolders:        # every read, write or command there needs an approval nobody gives
+    - D:/brain-data
+    - D:/brain
+    - D:/research
+    - D:/omp

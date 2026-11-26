@@ -58,6 +58,9 @@ dependencies = [
     # pyte: a server-side terminal screen model, so a page that reattaches to a running trial gets the current screen
     # redrawn at its own size, instead of raw scrollback that garbles at a new width and replays terminal queries
     "pyte>=0.8",
+    # pyyaml (already installed through other dependencies): omp's settings are YAML; a trial writes its own agent
+    # folder's config.yml and models.yml (ticket 19) and reads the owner's live config.yml to show the difference
+    "pyyaml>=6.0",
     # markdown2 (already installed through nicegui): renders research notes server-side with raw HTML escaped
     # (`safe_mode="escape"`), where ui.markdown would pass it through to the browser (ticket 12)
     "markdown2>=2.5",
