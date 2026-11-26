@@ -312,22 +312,32 @@ def _end(store, run_id, folder, trial, term, status, error, result):
     if result["end"] != status and folder.is_dir():
         _write_json(folder / STATE, {**_state(folder), "end": result["end"],
                                      "time_limit_s": result.get("time_limit_s")})
-    result["intervened"] = len(trial_terminal.intervened(folder))
+    try:
+        result["intervened"] = len(trial_terminal.intervened(folder))
+    except Exception as exc:
+        result["intervened_error"] = f"{type(exc).__name__}: {exc}"
     if status == "done" and (folder / "workspace").is_dir() and (folder / "gate.json").exists():
         try:  # the gate judges what exists, whether omp finished or the time limit cut it off (ticket 34)
             result["gate"] = run_gate(folder)
         except Exception as exc:  # a verdict that could not be reached is recorded, never a failed trial
             result["gate"] = {"ok": None, "error": f"{type(exc).__name__}: {exc}", "checks": []}
     store.finish_run(run_id, status, error=error, result=result, exit_code=result.get("omp_exit_code"))
-    if folder.is_dir():
-        try:  # the run's numbers, once the run has its end (the HWiNFO rows are those of its minutes)
+    # from here the run has its end: whatever goes wrong (stats, the manifest) is kept on the run if it can be, and
+    # never stops the queue
+    try:  # the run's numbers (the HWiNFO rows are those of its minutes)
+        if folder.is_dir():
             stats = trial_stats.collect(store, run_id)
             _write_json(folder / STATS, stats)
             store.update_run(run_id, result={**result, "stats": stats})
-        except Exception as exc:
-            result["stats_error"] = f"{type(exc).__name__}: {exc}"
-            store.update_run(run_id, result=result)
-    manifest.record(store, run_id)
+    except Exception as exc:
+        try:
+            store.update_run(run_id, result={**result, "stats_error": f"{type(exc).__name__}: {exc}"})
+        except Exception:
+            pass
+    try:
+        manifest.record(store, run_id)
+    except Exception:
+        pass
 
 
 # the gate, and what the owner has typed into

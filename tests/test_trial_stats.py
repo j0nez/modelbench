@@ -143,12 +143,49 @@ def test_session_times_are_utc_and_line_up_with_unix_seconds(tmp_path):
     assert trial_stats.unix("2026-11-26T19:57:50+02:00") == T0 and trial_stats.unix("garbage") is None
 
 
-def test_draft_tokens_are_summed_from_the_lines_that_print_them():
-    lines = ["srv  update_slots: all slots are idle",
-             "draft acceptance rate = 0.34524 (   29 accepted /    84 generated)",
-             "statistics ngram_simple: #calls = 3, #gen drafts = 5, #acc tokens = 7, 1114 accepted / 1728 drafted"]
-    assert trial_stats.draft_tokens(lines) == (1143, 1812)
-    assert trial_stats.draft_tokens(["nothing here"]) is None
+SESSIONS = Path(__file__).parent / "fixtures" / "sessions"
+
+
+def real_log(name, tmp_path):
+    """A recorded session log (trimmed: only what the counts read) as the sessions folder of a trial."""
+    folder = tmp_path / name
+    (folder / "sessions").mkdir(parents=True)
+    (folder / "sessions" / "s.jsonl").write_bytes((SESSIONS / f"{name}.jsonl").read_bytes())
+    return folder
+
+
+@pytest.mark.parametrize("name, expected", [
+    # F077: run 0158 (47 turns, 1 abort, 33,853 output tokens, errors goal 2 / edit 4 / read 6, a 30,198-character
+    # reasoning turn); `run-stats.py` of the research prints shot_with_warning 4 for it, and so do these stats
+    ("ornith-0158", dict(turns=47, aborts=1, loop_guard=0, output_tokens=33853, longest_reasoning=30198,
+                         tool_errors={"goal": 2, "edit": 4, "read": 6}, shot_runs=5, screenshot_reads=2,
+                         shot_warnings=4, warning_then_edit=2)),
+    # F099: run 1802 (78 turns, 1 abort, 22 shot runs, 22 screenshot reads); run-stats.py: 13 shot runs with a warning
+    ("mtp-1802", dict(turns=78, aborts=1, loop_guard=0, output_tokens=14293, longest_reasoning=0, shot_runs=22,
+                      screenshot_reads=22, shot_warnings=13, warning_then_edit=0)),
+    # F105: run 0136 ran shot.mjs through the background wait tool: 9 warnings
+    ("wait-0136", dict(turns=40, aborts=1, loop_guard=0, output_tokens=9893, shot_runs=9, shot_warnings=9,
+                       screenshot_reads=4, warning_then_edit=4)),
+    # a trial the app ran itself (run 298, omp 19): the stats of its own session log
+    ("trial-298", dict(turns=22, aborts=0, loop_guard=0, output_tokens=15753, longest_reasoning=3673,
+                       tool_errors={"read": 2, "bash": 1}, shot_runs=6, screenshot_reads=1, shot_warnings=0)),
+])
+def test_the_stats_of_recorded_session_logs_match_the_numbers_of_the_research(tmp_path, name, expected):
+    """Real logs, trimmed to what the counts read (thinking kept at its length). The expected numbers are those of the
+    findings and of `run-stats.py` run on the untrimmed logs."""
+    stats = trial_stats.session_stats(real_log(name, tmp_path))
+    assert {k: stats[k] for k in expected} == expected
+
+
+def test_draft_tokens_of_a_real_llama_server_log():
+    """The lines llama-server (b12588, ngram-simple drafting) printed in modelbench run 263: a request's `draft
+    acceptance = ... (N accepted / M generated)` and the cumulative `common_specu: statistics` lines, which are not
+    counted again. bmoe's MTP counts print in another format: not covered until a log of one is recorded."""
+    lines = (Path(__file__).parent / "fixtures" / "llama-server-draft-run263.log").read_text(encoding="utf-8")
+    assert trial_stats.draft_tokens(lines.splitlines()) == (1482, 7717)
+    assert trial_stats.draft_tokens(["srv  update_slots: all slots are idle"]) is None
+    assert trial_stats.draft_tokens(["slot print_timing: draft acceptance = 0.5 (    1 accepted /     2 generated), "
+                                     "mean len = 2.00"]) == (1, 2)
 
 
 def server_run(store, run_id, lines, ram=61.5):

@@ -25,6 +25,7 @@ from modelbench import (
     proxy,
     telemetry,
     tools,
+    trial_stats,
     trial_terminal,
     trials,
     ui,
@@ -810,3 +811,41 @@ def test_a_trial_the_owner_typed_into_is_marked_at_its_end_and_left_out(served, 
     worker.drain(store, probe=FakeProbe())
     assert store.run(run_id)["result"]["intervened"] == 1
     assert trials.comparable(store, [run_id]) == []
+
+
+def test_a_trial_end_that_cannot_store_its_stats_or_manifest_still_ends_the_run_and_the_queue_goes_on(served,
+                                                                                                    monkeypatch):
+    store = served
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+    monkeypatch.setattr(trial_stats, "collect", broken)
+    real = manifest.record
+    monkeypatch.setattr(manifest, "record",
+                        lambda s, rid: broken() if s.run(rid)["kind"] == "trial" and s.run(rid)["status"] == "done"
+                        else real(s, rid))
+    first = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    second = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    assert worker.drain(store, probe=FakeProbe())[0] == [first, second]
+    for run_id in (first, second):
+        run = store.run(run_id)
+        assert run["status"] == "done" and run["error"] is None
+        assert run["result"]["stats_error"] == "OSError: disk full" and "gate" in run["result"]
+
+
+def test_the_gate_runs_after_omp_and_the_trials_server_have_stopped(served, monkeypatch):
+    store = served
+    seen = {}
+
+    def collect(resolved, workspace, out):
+        folder = out.parent
+        state = json.loads((folder / "trial.json").read_text(encoding="utf-8"))
+        seen["trial"] = state["status"]
+        seen["server"] = store.run(state["server_run"])["status"]
+        seen["terminal_alive"] = trial_terminal.get(folder.name).alive
+        return evidence_collector("healthy.png")(resolved, workspace, out)
+    monkeypatch.setattr(trials, "collect_evidence", collect)
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=[])
+    worker.drain(store, probe=FakeProbe())
+    assert store.run(run_id)["result"]["gate"]["ok"] is True
+    assert seen == {"trial": "done", "server": "done", "terminal_alive": False}

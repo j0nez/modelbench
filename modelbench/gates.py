@@ -32,7 +32,7 @@ from pathlib import Path
 import tomli_w
 from PIL import Image, ImageChops
 
-from . import config
+from . import config, procs
 
 LIBRARY = Path(__file__).parent / "library"
 LEVELS = ("fail", "warn")
@@ -356,11 +356,18 @@ def collect_web(resolved, workspace, out, wait_ms=4000, timeout=120):
     out = Path(out)
     (out / "evidence.json").unlink(missing_ok=True)
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.TimeoutExpired) as e:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                errors="replace")
+    except OSError as e:
+        raise RuntimeError(f"the web collector did not run: {e}") from e
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        procs.stop_tree(proc)  # node and the browser it launched: killing node alone leaves the browser running
         raise RuntimeError(f"the web collector did not run: {e}") from e
     if not (out / "evidence.json").exists():
-        raise RuntimeError(f"the web collector exited {p.returncode} without evidence: {(p.stderr or p.stdout)[-400:]}")
+        raise RuntimeError(f"the web collector exited {proc.returncode} without evidence: "
+                           f"{(stderr or stdout)[-400:]}")
     return out
 
 

@@ -1,0 +1,14 @@
+{
+  "loaded": true,
+  "console_errors": [],
+  "draw_calls": 0,
+  "frames": {
+    "start": "frames/start.png",
+    "after_input": "frames/after_input.png"
+  },
+  "keys": [
+    "w",
+    "w",
+    "w"
+  ]
+}

@@ -365,3 +365,69 @@ def test_promoting_a_check_a_gate_builds_on_changes_its_level_in_the_building_ga
     assert levels["web-game.scene_not_flat"] == "fail" and levels["web-game.scene_not_sky"] == "fail"
     assert gates.versions("web-game") == [1]  # the gate built on is untouched
     assert {c["id"]: c["level"] for c in gates.resolve("web-game")["checks"]}["web-game.scene_not_flat"] == "warn"
+
+
+def test_the_ornith_run_of_f077_fails_the_draw_call_check_on_its_real_evidence(tmp_path):
+    """Run 0158's workspace judged by the real collector (headless Edge, once, by hand): 0 draw calls, a sky frame."""
+    folder = tmp_path / "0158"
+    shutil.copytree(FRAMES / "ornith-0158" / "gate", folder / "gate")
+    report = gates.calibrate(gates.resolve("web-game"), [
+        {"name": "ornith 0158", "folder": folder,
+         "expect": {"draw_calls": "fail", "scene_not_sky": "fail", "page_loads": "pass"}},
+        {"name": "healthy", "folder": attempt(tmp_path, "ok", "healthy.png"),
+         "expect": {"draw_calls": "pass", "scene_not_sky": "pass"}}])
+    assert report["agrees"] is True, report
+    assert report["checks"]["web-game.draw_calls"]["cases"][0]["detail"].startswith("0 draw calls")
+
+
+def test_promoting_a_check_the_gate_does_not_have_is_refused_and_writes_nothing(tmp_path):
+    gates.save({"name": "game", "builds_on": [{"gate": "web-game", "take": ["draw_calls"]}], "checks": []})
+    healthy_case = {"name": "healthy", "folder": attempt(tmp_path, "ok", "healthy.png"),
+                    "expect": {"draw_calls": "pass"}}
+    report = gates.calibrate(gates.resolve("game"), [healthy_case])
+    with pytest.raises(ValueError, match="no such check"):
+        gates.promote("game", "scene_not_flat", report)  # taken out of this gate: it is not one of its checks
+    with pytest.raises(ValueError, match="no such check"):
+        gates.promote("game", "nonsense", report)
+    assert gates.versions("game") == [1]
+
+
+def test_a_promoted_level_carried_through_builds_on_is_honoured_by_a_gate_on_top_and_is_an_owner_edit(tmp_path):
+    gates.save({"name": "game", "builds_on": [{"gate": "web-game"}], "checks": []})
+    gates.save({"name": "top", "builds_on": [{"gate": "game"}], "checks": []})
+    report = gates.calibrate(gates.resolve("game"), b91_cases(tmp_path))
+    gates.promote("game", "scene_not_flat", report, now="2026-11-26T20:00:00Z")
+    flat = {c["id"]: c for c in gates.resolve("top")["checks"]}["web-game.scene_not_flat"]
+    assert flat["level"] == "fail" and flat["promoted"] == {"at": "2026-11-26T20:00:00Z", "cases": 2}
+    # a promoted version is an owner edit: it drops the library marker, so a library update does not replace it
+    web = gates.calibrate(gates.resolve("web-game"), b91_cases(tmp_path))
+    version = gates.promote("web-game", "scene_not_flat", web)
+    assert "library" not in gates.load("web-game", version)
+    assert gates.seed_library() == [] and gates.versions("web-game") == [1, version]
+
+
+def test_a_collector_over_its_timeout_leaves_no_process_behind(tmp_path, monkeypatch):
+    """node is killed with whatever it started (the browser): a child of the collector is gone after the timeout."""
+    import time
+
+    import psutil
+    if not shutil.which("node"):
+        pytest.skip("needs node")
+    pidfile = tmp_path / "child.pid"
+    collector = tmp_path / "hang.mjs"
+    collector.write_text(
+        "import { spawn } from 'node:child_process'; import { writeFileSync } from 'node:fs';\n"
+        f"const c = spawn({json.dumps(sys.executable)}, ['-c', 'import time; time.sleep(120)'], "
+        "{ stdio: 'ignore' });\n"
+        f"writeFileSync({json.dumps(str(pidfile))}, String(c.pid));\n"
+        "setInterval(() => {}, 1000);\n", encoding="utf-8")
+    monkeypatch.setattr(gates, "WEB_COLLECTOR", collector)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="did not run"):
+        gates.collect_web(gates.resolve("web-game"), tmp_path, tmp_path / "gate", timeout=3)
+    assert time.monotonic() - started < 30
+    child = int(pidfile.read_text())
+    deadline = time.monotonic() + 10
+    while psutil.pid_exists(child) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not psutil.pid_exists(child)
