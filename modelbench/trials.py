@@ -35,6 +35,7 @@ from . import (
     trial_terminal,
     workflows,
 )
+from . import trial_isolation as ti
 from .adapters import argv_of
 from .quality.gitrepo import Git
 from .runs import RunError
@@ -59,7 +60,8 @@ def _write_json(path, data):
 
 def prepare_folder(folder, brief_name, workflow_name, chosen):
     """Build a trial folder: the copies (with hashes, `copies.json`) and the workspace with its first commit.
-    Returns {workspace, system_prompt (the copy's path, or None), goal, copies}."""
+    Returns {workspace, system_prompt (the copy's path, or None), goal, copies, harness (the harness tools, for the
+    agent folder: a tool's own files from the trial's copy, the brain's read in place from its source)}."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     brief = briefs.load(brief_name)
@@ -78,8 +80,11 @@ def prepare_folder(folder, brief_name, workflow_name, chosen):
     copies["tools"] = {}
     for name in chosen:
         target = folder / "tools" / name
-        copies["tools"][name] = {"path": f"tools/{name}", "hash": tools.copy(name, target)}
-        placed.append({**tools.load(name), "folder": target})
+        tool = tools.load(name)
+        copies["tools"][name] = {"path": f"tools/{name}", "kind": tool["kind"], "hash": tools.copy(name, target)}
+        if tool.get("source"):  # read in place: what it was is recorded
+            copies["tools"][name].update(source=tool["source"], source_hash=tool["source_hash"])
+        placed.append({**tool, "folder": target})
 
     workspace = folder / "workspace"
     workspace.mkdir()
@@ -102,7 +107,7 @@ def prepare_folder(folder, brief_name, workflow_name, chosen):
     _write_json(folder / COPIES, copies)
     system_prompt = src / brief["system_prompt"] if brief["system_prompt"] else None
     return {"workspace": workspace, "system_prompt": system_prompt, "goal": workflow["steps"][0]["goal"],
-            "copies": copies}
+            "copies": copies, "harness": tools.harness(placed)}
 
 
 # the launcher
@@ -227,7 +232,8 @@ def execute(store, run_id, probe=None, poll=0.5):
         trial = Trial(store.path, str(run_id), store.server_by_id(run["server_id"])["name"],
                       cfg["arm"]["models"][step["name"]], built["workspace"], exe, folder=folder, ctx=run["ctx"],
                       flags=cfg["flags"], changes=cfg["arm"]["changes"].get("omp"), request=cfg["request"],
-                      probe=probe)
+                      probe=probe, harness=built["harness"],
+                      brain_home=ti.fake_brain(folder) if tools.needs_brain(built["harness"]) else None)
         stoppers = []
         trial.on_abort(lambda reason: [t.stop() for t in stoppers])  # the memory guard stops omp's terminal
         trial.start()

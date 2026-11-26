@@ -267,7 +267,7 @@ def test_the_deep_game_brief_builds_its_workspace(tmp_path):
 
 
 def test_a_trial_gets_exactly_the_ticked_tools(tmp_path):
-    assert tools.names() == ["browse", "shot"]
+    assert tools.names() == ["brain", "browse", "shot"]
     assert trials.default_tools(briefs.load("deep-game"), workflows.load("one-session")) == ["shot", "browse"]
     assert trials.default_tools(briefs.load("threejs-voxel"), workflows.load("one-session")) == []
     built = trials.prepare_folder(tmp_path / "trial", "threejs-voxel", "one-session", ["shot"])
@@ -373,3 +373,94 @@ def test_proof_omp_reads_the_system_prompt_file_a_brief_gives_it(store, free_por
             f.write(json.dumps({"mode": mode, "system_chars": len(system), "file_chars": len(small),
                                 "path_in_system": str(built["system_prompt"]) in system,
                                 "system_head": system[:300]}) + "\n")
+
+
+# harness tools and the brain's tools (benchmarking ticket 36)
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    """A tool library of our own: the real one, plus `shot-ext` (the same ability as `shot`, as a harness tool) and
+    `brain` (a brain-like harness tool read in place from `brain-pi`, with `brain = true`)."""
+    library = tmp_path / "tools"
+    shutil.copytree(tools.LIBRARY, library)
+    monkeypatch.setattr(tools, "LIBRARY", library)
+    (library / "shot-ext").mkdir()
+    (library / "shot-ext" / "index.ts").write_text("// shot as a harness tool\n", encoding="utf-8")
+    (library / "shot-ext" / "tool.toml").write_text(tomli_w.dumps({
+        "name": "shot-ext", "kind": "harness", "description": "shot, as a harness tool", "entry": "index.ts",
+        "files": ["index.ts"]}), encoding="utf-8")
+    source = tmp_path / "brain-pi"
+    source.mkdir()
+    (source / "index.ts").write_text("// brain_search\n", encoding="utf-8")
+    (library / "brain").mkdir()
+    (library / "brain" / "tool.toml").write_text(tomli_w.dumps({
+        "name": "brain", "kind": "harness", "description": "the brain's tools", "entry": "index.ts", "brain": True,
+        "source": str(source)}), encoding="utf-8")
+    return library
+
+
+def test_the_same_ability_as_a_script_or_a_harness_tool_lands_in_different_places(tmp_path, library):
+    script, harness = tmp_path / "script", tmp_path / "harness"
+    trials.prepare_folder(script, "threejs-voxel", "one-session", ["shot"])
+    built = trials.prepare_folder(harness, "threejs-voxel", "one-session", ["shot-ext"])
+
+    assert (script / "workspace" / "shot.mjs").is_file() and not (harness / "workspace" / "shot.mjs").exists()
+    assert not list((harness / "workspace").rglob("index.ts"))  # a harness tool is not in the workspace
+    assert [t["kind"] for t in built["harness"]] == ["harness"]
+    copies = json.loads((harness / trials.COPIES).read_text(encoding="utf-8"))
+    assert copies["tools"]["shot-ext"] == {"path": "tools/shot-ext", "kind": "harness",
+                                           "hash": tools.tree_hash(harness / "tools" / "shot-ext")}
+    assert json.loads((script / trials.COPIES).read_text(encoding="utf-8"))["tools"]["shot"]["kind"] == "script"
+
+
+def test_two_arms_of_one_experiment_differ_only_in_tool_kind(served, library):
+    store = served
+    a = store.run(trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=["shot"]))
+    b = store.run(trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=["shot-ext"]))
+    assert a["config"]["arm"]["tools"] == ["shot"] and b["config"]["arm"]["tools"] == ["shot-ext"]
+    same = lambda run: {**run["config"], "arm": {**run["config"]["arm"], "tools": None}}  # noqa: E731
+    assert same(a) == same(b)
+    assert {k: a[k] for k in ("model_id", "server_id", "ctx")} == {k: b[k] for k in ("model_id", "server_id", "ctx")}
+
+
+def test_a_harness_tool_trial_keeps_its_kind_and_hash_and_the_extension_is_in_the_agent_folder(served, library):
+    store = served
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=["shot-ext"])
+    worker.drain(store, probe=FakeProbe())
+    assert store.run(run_id)["status"] == "done", store.run(run_id)["error"]
+    folder = config.trial_dir(run_id)
+    assert (folder / "agent" / "extensions" / "shot-ext" / "index.ts").is_file()
+    record = manifest.load(store, run_id)["trial"]
+    assert record["copies"]["tools"]["shot-ext"]["kind"] == "harness"
+    assert record["copies"]["tools"]["shot-ext"]["hash"] == tools.tree_hash(folder / "tools" / "shot-ext")
+    isolation = json.loads((folder / "isolation.json").read_text(encoding="utf-8"))
+    assert [h["name"] for h in isolation["harness"]] == ["shot-ext"] and isolation["brain_home"] is None
+
+
+def test_a_brain_tool_trial_runs_on_a_fake_brain_and_records_the_sources_hash(served, library):
+    store = served
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=["brain"])
+    worker.drain(store, probe=FakeProbe())
+    assert store.run(run_id)["status"] == "done", store.run(run_id)["error"]
+    folder = config.trial_dir(run_id)
+    isolation = json.loads((folder / "isolation.json").read_text(encoding="utf-8"))
+    assert isolation["brain_home"] == str(folder / "brain-home") and (folder / "brain-home").is_dir()
+    source = library.parent / "brain-pi"
+    assert not (folder / "agent" / "extensions").exists()  # read in place, never copied
+    assert isolation["harness"] == [{"name": "brain", "entry": str(source / "index.ts"),
+                                     "hash": tools.tree_hash(source)}]
+    copies = manifest.load(store, run_id)["trial"]["copies"]["tools"]["brain"]
+    assert copies["kind"] == "harness" and copies["source_hash"] == tools.tree_hash(source)
+    assert tools.tree_hash(source) == tools.load("brain")["source_hash"]  # and the source was left as it was
+
+
+def test_a_brain_tool_trial_whose_source_is_missing_is_refused_and_the_brain_is_not_a_default_tool(served, library,
+                                                                                               tmp_path):
+    store = served
+    shutil.rmtree(tmp_path / "brain-pi")
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b", ticked=["brain"])
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    assert run["status"] == "failed" and "not there" in run["error"]
+    defaults = trials.default_tools(briefs.load("threejs-voxel"), workflows.load("one-session"))
+    assert not {"brain", "shot-ext"} & set(defaults)

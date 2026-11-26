@@ -2,8 +2,13 @@
 
 A tool is a folder `library/tools/<name>/`: `tool.toml` (name, kind, a one-line `description` for the launcher's
 checklist, the `definition` the model sees, the `files` behind it) and those files. Its hash covers all of them. Kinds
-so far: `script`, a file put in the workspace that the agent runs with bash, its definition joining the prompt (harness
-tools, the brain's among them, are ticket 36). Library tools are generic and deterministic: they work on any project
+so far: `script`, a file put in the workspace that the agent runs with bash, its definition joining the prompt; and
+`harness` (ticket 36), a Pi/omp extension that registers real tools, put in the trial's own agent folder (never the
+owner's) and listed in its `extensions`: `entry` is the extension's file, `files` the files behind it, or `source` a
+folder outside the library read in place, never copied or changed, its hash recorded (the brain's tools, in
+`D:/brain/brain-pi`, with `brain = true`: such a trial needs a fake `BRAIN_HOME`, see `trial_isolation`). The same
+ability can come as a script or as a harness tool, which an experiment compares. Library tools are generic and
+deterministic: they work on any project
 of their kind (any browser game), never on one brief. The loop scripts in `experiments/` read `shot.mjs` from here, so
 the repo keeps one copy.
 """
@@ -14,7 +19,7 @@ import tomllib
 from pathlib import Path
 
 LIBRARY = Path(__file__).parent / "library" / "tools"
-KINDS = ("script",)
+KINDS = ("script", "harness")
 FILE = "tool.toml"
 
 
@@ -45,7 +50,13 @@ def load(name):
     tool = tomllib.loads((folder / FILE).read_text(encoding="utf-8"))
     if tool.get("kind") not in KINDS:
         raise ValueError(f"tool {name}: kind {tool.get('kind')!r} is not one of {', '.join(KINDS)}")
-    return {**tool, "folder": folder, "hash": tree_hash(folder)}
+    if tool["kind"] == "harness" and not tool.get("entry"):
+        raise ValueError(f"tool {name}: a harness tool names the extension's `entry` file")
+    out = {**tool, "folder": folder, "hash": tree_hash(folder)}
+    if tool.get("source"):  # read in place: the hash of what was there (None: not there, the trial is refused)
+        source = Path(tool["source"])
+        out["source_hash"] = tree_hash(source) if source.is_dir() else None
+    return out
 
 
 def copy(name, target):
@@ -55,7 +66,9 @@ def copy(name, target):
 
 
 def place(tool, workspace):
-    """A script tool's files into the workspace's root: the names placed."""
+    """A script tool's files into the workspace's root: the names placed (none for a harness tool)."""
+    if tool["kind"] != "script":
+        return []
     for name in tool["files"]:
         shutil.copy2(Path(tool["folder"]) / name, Path(workspace) / name)
     return list(tool["files"])
@@ -63,6 +76,22 @@ def place(tool, workspace):
 
 def prompt_section(chosen):
     """The tools' definitions as the part of PROMPT.md the model reads, or '' with no tool."""
+    chosen = [t for t in chosen if t["kind"] == "script" or t.get("definition")]  # a harness tool says itself
     if not chosen:
         return ""
     return "\n\n## Tools in this folder\n\n" + "\n".join(f"- {t['definition'].strip()}" for t in chosen) + "\n"
+
+
+def harness(chosen):
+    """The harness tools among the chosen ones."""
+    return [t for t in chosen if t["kind"] == "harness"]
+
+
+def needs_brain(chosen):
+    """Whether a chosen tool is one of the brain's: the trial then needs a fake `BRAIN_HOME`."""
+    return any(t.get("brain") for t in harness(chosen))
+
+
+def entry(tool):
+    """The extension file of a harness tool, where it is read from: its `source` in place, else its folder."""
+    return Path(tool.get("source") or tool["folder"]) / tool["entry"]

@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 import psutil
 import pytest
+import tomli_w
 import yaml
 from conftest import FAKE, TESTS, FakeProbe
 from nicegui.testing import user_simulation
@@ -486,3 +487,76 @@ def test_proof_real_omp_through_a_trial_folder_on_the_fake_server(proof_server, 
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+# harness tools and the brain's tools (benchmarking ticket 36)
+
+def harness_tool(tmp_path, monkeypatch, name="peek", brain=False, source=None):
+    """A harness tool in a library of our own: an extension file, or (`source`) one read in place from outside."""
+    from modelbench import tools
+
+    folder = tmp_path / "lib" / name
+    folder.mkdir(parents=True)
+    spec = {"name": name, "kind": "harness", "description": "d", "entry": "index.ts", "brain": brain}
+    if source:
+        spec["source"] = str(source)
+    else:
+        spec["files"] = ["index.ts"]
+        (folder / "index.ts").write_text(f"// {name}\n", encoding="utf-8")
+    (folder / "tool.toml").write_text(tomli_w.dumps(spec), encoding="utf-8")
+    monkeypatch.setattr(tools, "LIBRARY", tmp_path / "lib")
+    return tools.load(name)
+
+
+def test_a_harness_tool_lands_in_the_trials_agent_folder_and_nowhere_else(tmp_path, monkeypatch):
+    tool = harness_tool(tmp_path, monkeypatch)
+    trial = tmp_path / "t1"
+    agent = ti.write_agent_folder(trial, PROXY, "qwen-9b", 8192, harness=[tool])
+
+    ext = agent / "extensions" / "peek" / "index.ts"
+    assert ext.read_text(encoding="utf-8") == "// peek\n"
+    settings = yaml.safe_load((agent / "config.yml").read_text(encoding="utf-8"))
+    assert settings["extensions"] == [str(ext)]
+    elsewhere = [p for p in tmp_path.rglob("index.ts") if trial not in p.parents and tmp_path / "lib" not in p.parents]
+    assert elsewhere == []
+
+
+def test_a_brain_tool_loads_from_its_source_read_only_with_its_hash_recorded(tmp_path, monkeypatch):
+    from modelbench import tools
+
+    source = tmp_path / "brain-pi"
+    source.mkdir()
+    (source / "index.ts").write_text("// brain\n", encoding="utf-8")
+    tool = harness_tool(tmp_path, monkeypatch, "brain", brain=True, source=source)
+    agent = ti.write_agent_folder(tmp_path / "t1", PROXY, "m", 8192, harness=[tool])
+
+    assert not (agent / "extensions").exists()  # read in place, never copied
+    settings = yaml.safe_load((agent / "config.yml").read_text(encoding="utf-8"))
+    assert settings["extensions"] == [str(source / "index.ts")]
+    assert tool["source_hash"] == tools.tree_hash(source)
+
+
+def test_a_brain_tool_trial_needs_a_fake_brain_home_made_for_that_trial(tmp_path):
+    folder = tmp_path / "t1"
+    fake = ti.fake_brain(folder)
+    assert ti.check_brain_home(fake, folder) == fake
+    for bad in (None, "", "D:/brain-data", "D:/brain-data/vault", "D:/brain", tmp_path / "t2" / "brain-home",
+                tmp_path):
+        with pytest.raises(ti.Refused):
+            ti.check_brain_home(bad, folder)
+
+
+def test_a_trial_with_a_brain_tool_is_refused_without_a_fake_brain_home(tmp_path, monkeypatch):
+    tool = harness_tool(tmp_path, monkeypatch, "brain", brain=True, source=tmp_path)
+    kw = dict(workspace=tmp_path / "ws", omp_exe=STUB_OMP, folder=tmp_path / "t1", harness=[tool])
+    for bad in (None, Path("D:/brain-data")):
+        with pytest.raises(ti.Refused, match="BRAIN_HOME"):
+            ti.Trial(str(tmp_path / "db"), "1", "s", "m", brain_home=bad, **kw)
+
+
+def test_the_brain_tools_get_the_fake_brain_home_and_other_trials_none(tmp_path):
+    base = {"BRAIN_HOME": "D:/brain-data", "PATH": "x"}
+    env, _ = ti.omp_env(tmp_path / "t1", tmp_path / "a", PROXY, base=base, brain_home=tmp_path / "fb")
+    assert env["BRAIN_HOME"] == str(tmp_path / "fb")
+    env, dropped = ti.omp_env(tmp_path / "t2", tmp_path / "a", PROXY, base=base)
+    assert "BRAIN_HOME" not in env and "BRAIN_HOME" in dropped

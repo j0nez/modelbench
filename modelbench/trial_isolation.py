@@ -18,6 +18,7 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -25,7 +26,7 @@ from pathlib import Path
 
 import yaml
 
-from . import config, procs, proxy, runs, trial_terminal
+from . import config, procs, proxy, runs, tools, trial_terminal
 from .adapters import NO_WINDOW, argv_of
 from .store import Store
 
@@ -78,10 +79,58 @@ def check_changes(changes):
                           "outside the trial (llama.cpp's is the brain's server on :8080)")
 
 
-def agent_config(model, changes=None):
-    """The trial's whole config.yml: the template, the arm's changes, the trial's model as the default role."""
+BRAIN_HOME = "brain-home"  # the fake brain's folder in the trial folder (ticket 36)
+FAKE_BRAIN_NOTE = "A fake brain made for one modelbench trial, empty on purpose.\n"
+
+
+def fake_brain(trial_folder):
+    """The trial's own fake `BRAIN_HOME`, made empty in the trial folder: its path."""
+    home = Path(trial_folder) / BRAIN_HOME
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "FAKE-BRAIN.txt").write_text(FAKE_BRAIN_NOTE, encoding="utf-8")
+    return home
+
+
+def check_brain_home(value, trial_folder):
+    """The brain tools' `BRAIN_HOME` as a Path, or Refused: unset, the owner's real brain, or any folder that is not
+    inside this trial's folder (so a fake brain made for another trial or by hand is refused too)."""
+    if not value:
+        raise Refused("a trial with the brain's tools needs BRAIN_HOME set to a fake brain made for that trial; it is "
+                      "unset")
+    if _under(value, OFF_LIMITS):
+        raise Refused(f"BRAIN_HOME {value} is the owner's real brain: a trial's brain tools use a fake one")
+    inside = _key(trial_folder) + os.sep
+    resolved = _key(Path(value).resolve()) + os.sep
+    if not (_key(value) + os.sep).startswith(inside) or not resolved.startswith(inside):
+        raise Refused(f"BRAIN_HOME {value} is not a fake brain made inside this trial's folder {trial_folder}")
+    return Path(value)
+
+
+def harness_extensions(agent, harness):
+    """Put the harness tools into the agent folder: a tool's files copied to `extensions/<name>/`, a tool with a
+    `source` (the brain's) read in place from there, never copied or changed. The extension paths for config.yml."""
+    paths = []
+    for tool in harness:
+        if tool.get("source"):
+            if tool.get("source_hash") is None:
+                raise Refused(f"tool {tool['name']}: its source {tool['source']} is not there")
+            paths.append(str(tools.entry(tool)))
+            continue
+        target = Path(agent) / "extensions" / tool["name"]
+        target.mkdir(parents=True, exist_ok=True)
+        for name in {*tool.get("files", []), tool["entry"]}:
+            shutil.copy2(Path(tool["folder"]) / name, target / name)
+        paths.append(str(target / tool["entry"]))
+    return paths
+
+
+def agent_config(model, changes=None, extensions=()):
+    """The trial's whole config.yml: the template, the arm's changes, the trial's model as the default role, and the
+    extensions of its harness tools (the arm itself can add none: `check_changes`)."""
     check_changes(changes)
     settings = merge(template(), changes)
+    if extensions:
+        settings["extensions"] = list(extensions)
     settings["modelRoles"] = {**(settings.get("modelRoles") or {}), "default": f"{PROVIDER}/{model}"}
     return settings
 
@@ -159,12 +208,13 @@ SET_ENV = ("PI_CODING_AGENT_DIR", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDAT
 GITCONFIG = "[user]\n\tname = modelbench trial\n\temail = trial@modelbench.local\n"
 
 
-def omp_env(trial_folder, agent, proxy_root, base=None):
+def omp_env(trial_folder, agent, proxy_root, base=None, brain_home=None):
     """(env, dropped names): the environment omp starts with. The agent folder is the trial's, and so is the user
     folder (USERPROFILE and HOME: omp's `~/.omp` root, which PI_CONFIG_DIR can only rename, and `~/.agents`,
     `~/.claude`; APPDATA, LOCALAPPDATA and HOMEDRIVE/HOMEPATH, which Node and Bun read app data from); the owner's
     PI_*/OMP_* variables, other tools' config folders and API keys are dropped; omp's implicit local providers,
-    were one turned on, would find the proxy, not 127.0.0.1:8080."""
+    were one turned on, would find the proxy, not 127.0.0.1:8080. BRAIN_HOME is always dropped; only the trial's fake
+    brain (`brain_home`, for the brain's tools, ticket 36) is set."""
     base = dict(os.environ if base is None else base)
     dropped = sorted(k for k in base if k.upper() in DROP_NAMES or k.upper().startswith(DROP_PREFIXES)
                      or k.upper().endswith(DROP_SUFFIXES))
@@ -181,6 +231,8 @@ def omp_env(trial_folder, agent, proxy_root, base=None):
     env.update(PI_CODING_AGENT_DIR=str(agent), USERPROFILE=str(home), HOME=str(home), APPDATA=str(roaming),
                LOCALAPPDATA=str(local), HOMEDRIVE=drive, HOMEPATH=rest, LLAMA_CPP_BASE_URL=root,
                OLLAMA_HOST=root, OLLAMA_BASE_URL=root, LM_STUDIO_BASE_URL=root + "/v1")
+    if brain_home:
+        env["BRAIN_HOME"] = str(brain_home)
     return env, [k for k in dropped if k not in ("PI_CODING_AGENT_DIR",)]
 
 
@@ -188,11 +240,13 @@ def _dump(data):
     return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
 
 
-def write_agent_folder(trial_folder, proxy_root, model, ctx, changes=None):
-    """Write the trial's agent folder (config.yml, models.yml, nothing else) and return its path."""
-    settings = agent_config(model, changes)  # refused before anything is written
+def write_agent_folder(trial_folder, proxy_root, model, ctx, changes=None, harness=()):
+    """Write the trial's agent folder (config.yml, models.yml, and the harness tools' `extensions/`) and return its
+    path."""
+    agent_config(model, changes)  # refused before anything is written
     agent = Path(trial_folder) / AGENT
     agent.mkdir(parents=True, exist_ok=True)
+    settings = agent_config(model, changes, harness_extensions(agent, harness))
     (agent / "config.yml").write_text(_dump(settings), encoding="utf-8")
     (agent / "models.yml").write_text(_dump(models_config(proxy_root, model, ctx)), encoding="utf-8")
     return agent
@@ -265,15 +319,16 @@ def _recorded(step, home):
         return f"failed ({type(exc).__name__}: {exc})"
 
 
-def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=None, base_env=None):
+def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=None, base_env=None, harness=(),
+            brain_home=None):
     """Write the trial's agent folder and user folder, check what omp sees, and record it in `isolation.json`:
     the omp executable (path, version, hash), the folder omp reports it reads (refused unless it is the trial's),
     its effective settings (`omp-settings.json`, read in the workspace so a project layer would show), the arm's
     changes, the environment variables set and dropped, and what the workspace holds. Returns (record, env)."""
     folder = Path(trial_folder)
     found = check_workspace(workspace)
-    agent = write_agent_folder(folder, proxy_root, model, ctx, changes)
-    env, dropped = omp_env(folder, agent, proxy_root, base=base_env)
+    agent = write_agent_folder(folder, proxy_root, model, ctx, changes, harness)
+    env, dropped = omp_env(folder, agent, proxy_root, base=base_env, brain_home=brain_home)
     into_trial = _recorded(link_natives, folder / HOME)
     argv = argv_of(omp_exe)
     reported = _omp(argv, env, workspace, "config", "path").strip()
@@ -285,6 +340,9 @@ def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=No
     record = {"separated": True, "agent_dir": str(agent), "omp_config_path": reported, "home": str(folder / HOME),
               "omp": omp_identity(omp_exe, env, workspace), "model": f"{PROVIDER}/{model}", "proxy": proxy_root,
               "changes": changes or {}, "settings_file": SETTINGS,
+              "brain_home": str(brain_home) if brain_home else None,
+              "harness": [{"name": t["name"], "entry": str(tools.entry(t)), "hash": t.get("source_hash") or t["hash"]}
+                          for t in harness],
               "env": {k: env[k] for k in SET_ENV}, "dropped_env": dropped,
               "natives": {"into_trial": into_trial, "into_cache": into_cache},
               "workspace": {"path": str(workspace), "found": found}}
@@ -303,12 +361,16 @@ class Trial:
     callback runs (the launcher stops omp's terminal there). `stop` ends the proxy and the server."""
 
     def __init__(self, db_path, trial_id, server_name, model_name, workspace, omp_exe, folder=None, ctx=None,
-                 port=None, flags=(), changes=None, request=None, probe=None, base_env=None):
+                 port=None, flags=(), changes=None, request=None, probe=None, base_env=None, harness=(),
+                 brain_home=None):
         self.db_path, self.trial_id, self.workspace, self.omp_exe = db_path, str(trial_id), Path(workspace), omp_exe
         self.folder = Path(folder or config.trial_dir(trial_id))
         self.changes, self.request, self.base_env = changes, request or {}, base_env
         proxy.check_rules(self.request)
         check_changes(changes)
+        self.harness, self.brain_home = list(harness), brain_home
+        if tools.needs_brain(self.harness):  # the brain's tools only on a fake brain made for this trial
+            self.brain_home = check_brain_home(brain_home, self.folder)
         self.session = runs.Session(db_path, server_name, model_name, ctx=ctx, port=port, flags=flags, kind="serve",
                                     watch=True, probe=probe)
         self.proxy = self.record = self.env = None
@@ -359,7 +421,8 @@ class Trial:
             self.proxy = proxy.RequestProxy(self.session.adapter.root, self.request,
                                             self.folder / proxy.FILE).start()
             self.record, self.env = prepare(self.folder, self.workspace, self.omp_exe, self.proxy.root, self.model,
-                                            self.session.launch.ctx, self.changes, base_env=self.base_env)
+                                            self.session.launch.ctx, self.changes, base_env=self.base_env,
+                                            harness=self.harness, brain_home=self.brain_home)
         except BaseException as exc:
             self.stop("failed", str(exc) or type(exc).__name__)
             raise

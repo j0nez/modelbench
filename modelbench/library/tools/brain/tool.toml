@@ -1,0 +1,6 @@
+name = "brain"
+kind = "harness"
+description = "The brain's tools (brain_search, ...) from D:/brain/brain-pi, on a fake brain made for the trial"
+entry = "index.ts"
+source = "D:/brain/brain-pi"
+brain = true
