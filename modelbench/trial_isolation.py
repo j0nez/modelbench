@@ -191,6 +191,7 @@ def omp_env(trial_folder, agent, proxy_root, base=None, deny_root=None):
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
             env[name] = env[name.lower()] = deny_root
         env["NO_PROXY"] = env["no_proxy"] = urlsplit(root).netloc  # the request proxy, nothing else
+        env["NODE_USE_ENV_PROXY"] = "1"  # Node's fetch and http ignore the variables without it (Node 24)
     return env, [k for k in dropped if k not in ("PI_CODING_AGENT_DIR",)]
 
 
@@ -295,7 +296,7 @@ def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=No
     record = {"separated": True, "agent_dir": str(agent), "omp_config_path": reported, "home": str(folder / HOME),
               "omp": omp_identity(omp_exe, env, workspace), "model": f"{PROVIDER}/{model}", "proxy": proxy_root,
               "changes": changes or {}, "settings_file": SETTINGS,
-              "network": "soft-off" if deny_root else "on",
+              "network": not deny_root,
               "env": {k: env[k] for k in SET_ENV}, "dropped_env": dropped,
               "natives": {"into_trial": into_trial, "into_cache": into_cache},
               "workspace": {"path": str(workspace), "found": found}}
@@ -379,7 +380,7 @@ class Trial:
             self.stop("failed", str(exc) or type(exc).__name__)
             raise
         self._state(status="running", server_run=self.run_id, request_log=proxy.FILE,
-                    network="on" if self.network else "soft-off")
+                    network=self.network)
         self._watch = threading.Thread(target=self._guard, daemon=True)
         self._watch.start()
         return self

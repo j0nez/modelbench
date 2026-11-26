@@ -160,3 +160,7 @@ def test_the_deny_proxy_refuses_and_logs_everything_that_reaches_it(tmp_path):
         ("GET", "http://example.invalid/page"), ("POST", "http://127.0.0.1:8080/v1/chat/completions"),
         ("CONNECT", "example.invalid:443")]
     assert all(r["utc"].endswith("Z") for r in rows)
+
+
+def test_a_deny_proxy_that_never_started_can_be_stopped(tmp_path):
+    proxy.DenyProxy(tmp_path / proxy.NETWORK_FILE).stop()  # returns at once

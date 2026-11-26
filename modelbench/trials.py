@@ -49,11 +49,6 @@ CHANGES = ("start", "flags", "ctx", "sampler", "request", "omp", "network")
 FIRST_COMMIT = "The trial's start: the brief's prompt, references, assets and files, and the tools"
 
 
-def network_mark(on):
-    """How a trial's network is recorded: "on", or "soft-off" (ticket 34)."""
-    return "on" if on else "soft-off"
-
-
 def default_tools(brief, workflow):
     """The tools ticked before the owner changes anything: what the brief names, then the workflow's."""
     return list(dict.fromkeys([*brief["tools"], *workflow["tools"]]))
@@ -178,7 +173,7 @@ def enqueue(store, brief, profile, workflow="one-session", models=None, changes=
     cfg = {"brief": brief, "workflow": workflow, "profile": profile,
            "arm": {"models": models, "changes": changes, "tools": chosen},
            "flags": flags, "request": rules, "notes": notes or "", "tags": [t for t in tags if t],
-           "network": network_mark(network), "time_limit_s": w["time_limit_s"]}
+           "network": network, "time_limit_s": w["time_limit_s"]}
     run_id = store.new_run(KIND, status="queued", config=cfg, model_id=model["id"], server_id=server["id"],
                            family=runs.FAMILIES[kind], ctx=arm["ctx"] or model["ctx"] or runs.DEFAULT_CTX,
                            queued_at=time.time())
@@ -237,7 +232,7 @@ def execute(store, run_id, probe=None, poll=0.5):
         trial = Trial(store.path, str(run_id), store.server_by_id(run["server_id"])["name"],
                       cfg["arm"]["models"][step["name"]], built["workspace"], exe, folder=folder, ctx=run["ctx"],
                       flags=cfg["flags"], changes=cfg["arm"]["changes"].get("omp"), request=cfg["request"],
-                      probe=probe, network=cfg.get("network") == network_mark(True))
+                      probe=probe, network=bool(cfg.get("network")))
         stoppers = []
         trial.on_abort(lambda reason: [t.stop() for t in stoppers])  # the memory guard stops omp's terminal
         trial.start()
@@ -250,13 +245,17 @@ def execute(store, run_id, probe=None, poll=0.5):
         term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder)
         stoppers.append(term)
         status = None
-        limit = workflows.load(cfg["workflow"])["time_limit_s"]  # the workflow's, 0 for none
+        limit = cfg.get("time_limit_s")  # the one stored at queueing (0 for none), so a later edit of the workflow
+        if limit is None:  # cannot change it; a trial queued before ticket 34 has none stored
+            limit = workflows.load(cfg["workflow"])["time_limit_s"]
         deadline = time.monotonic() + limit if limit else None
         while term.alive and not trial.wait(poll):
             if store.run(run_id)["cancel_requested"]:
                 status, error = "cancelled", "cancelled while it ran"
                 break
             if deadline and time.monotonic() >= deadline:  # omp may sit idle at its prompt after its goal (run 298)
+                # done on purpose, whatever omp's exit code is: the limit is how the trial ends, not a failure; the
+                # code of the omp we killed says nothing (the gate judges what exists)
                 status, error = "done", None
                 result["end"], result["time_limit_s"] = "time", limit
                 break

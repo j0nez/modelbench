@@ -111,8 +111,7 @@ class RequestProxy:
         self.client.close()
 
     def _log(self, row):
-        with self.lock, open(self.log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        _append(self.lock, self.log_file, row)
 
     def _handler(self):
         proxy = self
@@ -170,6 +169,12 @@ class RequestProxy:
         return Handler
 
 
+def _append(lock, path, row):
+    """One line of a proxy's JSON-lines log."""
+    with lock, open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
 def read_log(path):
     """The proxy log's rows, oldest first; [] when the run has none."""
     try:
@@ -216,6 +221,11 @@ def as_text(rows, bodies=False):
 NETWORK_FILE = "network.jsonl"
 
 
+def network_mark(on):
+    """How a trial's network is shown: "on", or "soft-off" (ticket 34). It is stored as a bool."""
+    return "on" if on else "soft-off"
+
+
 class DenyProxy:
     """Refuses every request or CONNECT that reaches it and logs it as a line of `log_file`: UTC time, method, target
     (the URL, or host:port of a CONNECT)."""
@@ -240,12 +250,12 @@ class DenyProxy:
         return self
 
     def stop(self):
-        self.server.shutdown()
+        if self.thread:  # shutdown() waits for serve_forever, which never ran when start() did not
+            self.server.shutdown()
         self.server.server_close()
 
     def _log(self, row):
-        with self.lock, open(self.log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        _append(self.lock, self.log_file, row)
 
     def _handler(self):
         deny = self
@@ -256,9 +266,10 @@ class DenyProxy:
 
             def _refuse(self):
                 try:
-                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 65536))
                 except (OSError, ValueError):
                     pass
+                self.close_connection = True  # whatever of a larger body is left is not read
                 deny._log({"utc": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
                            "method": self.command, "target": self.path})
                 self.send_error(403, "network is soft-off for this trial")
