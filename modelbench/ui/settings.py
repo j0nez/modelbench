@@ -14,6 +14,7 @@ SETTINGS = {
     "inspect_view_port": "inspect view's port, where a quality run's page opens its logs",
     "brain_models_json": "the brain's model profiles, for Import",
     "research_dir": "the research program's vault (plan/backlog.md and its notes), read by the Research page",
+    "research_inbox": "on (default) or off: a finished trial's bundle is copied into research_dir/inbox/trials",
     "hwinfo_pattern": "HWiNFO's CSV logs, newest first (read-only)",
 }
 

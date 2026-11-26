@@ -36,6 +36,7 @@ from . import (
     profiles,
     proxy,
     request,
+    research_inbox,
     runs,
     tools,
     trial_stats,
@@ -339,6 +340,7 @@ def _end(store, run_id, folder, trial, term, status, error, result):
         manifest.record(store, run_id)
     except Exception:
         pass
+    research_inbox.deliver(store, run_id)  # ticket 41: the bundle reaches research; never raises
 
 
 # the gate, and what the owner has typed into

@@ -7,7 +7,7 @@ and the request log. A running trial's panels follow it every `LIVE_EVERY` secon
 `/trials` lists the trials with filters, diffs two of them and links to a clone (`/trials/clone/<id>`, the launcher
 filled in from the stored trial).
 
-Export with the analysis bundle (ticket 13) is not here: it waits on ticket 13.
+A trial that did not reach the research inbox (ticket 41) shows why, with a retry.
 """
 
 import json
@@ -15,9 +15,10 @@ import json
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from nicegui import app as nice_app
+from nicegui import run as nice_run
 from nicegui import ui
 
-from .. import app, proxy, trial_stats, trial_terminal, trials
+from .. import app, proxy, research_inbox, trial_stats, trial_terminal, trials
 from .. import trial_view as data
 from .trial_terminal import terminal_panel, trial_settings
 
@@ -149,6 +150,30 @@ def _requests(run_id):
             ui.label("proxy changed: " + "; ".join(r["changed"])).classes("text-xs font-mono pl-4")
 
 
+@ui.refreshable
+def _inbox_row(run_id):
+    """Whether the trial reached the research inbox (ticket 41); a failed copy shows its reason and a retry."""
+    with app.store() as s:
+        info = ((s.run(run_id) or {}).get("result") or {}).get("inbox")
+    if not info:
+        return
+
+    async def retry():
+        def run():
+            with app.store() as s:
+                return research_inbox.retry(s, run_id)
+        await nice_run.io_bound(run)
+        _inbox_row.refresh()
+
+    with ui.row().classes("items-center gap-2"):
+        if info["status"] == "copied":
+            ui.label(f"In the research inbox: {info['folder']}").classes("text-sm").mark("trial-inbox")
+        else:
+            ui.label(f"Not in the research inbox: {info.get('error')}").classes("text-sm text-warning").mark(
+                "trial-inbox")
+            ui.button("Retry", icon="refresh", on_click=retry).props("flat dense").mark("inbox-retry")
+
+
 def trial_view_page(trial_id: str):
     with app.store() as s:
         run = s.run(int(trial_id)) if trial_id.isascii() and trial_id.isdigit() else None
@@ -166,7 +191,7 @@ def trial_view_page(trial_id: str):
     with ui.row():
         ui.link("clone", f"/trials/clone/{run_id}")
         ui.link("all trials", "/trials")
-    # Export (ticket 24's last item) waits on ticket 13, the analysis bundle: no export control until it exists.
+    _inbox_row(run_id)
     term = trial_terminal.get(str(run_id))
     with ui.row().classes("w-full no-wrap gap-4 items-start"):
         if term is not None:
