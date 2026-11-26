@@ -11,6 +11,7 @@ import time
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import psutil
 import pytest
 import tomli_w
 from conftest import FAKE, TESTS, FakeProbe
@@ -22,6 +23,7 @@ from modelbench import (
     config,
     gates,
     manifest,
+    process_limits,
     proxy,
     telemetry,
     tools,
@@ -849,3 +851,73 @@ def test_the_gate_runs_after_omp_and_the_trials_server_have_stopped(served, monk
     worker.drain(store, probe=FakeProbe())
     assert store.run(run_id)["result"]["gate"]["ok"] is True
     assert seen == {"trial": "done", "server": "done", "terminal_alive": False}
+
+
+def test_a_trial_records_its_process_cap_and_an_omp_over_it_is_killed_and_recorded(served, monkeypatch):
+    store = served
+    ok = trials.enqueue(store, "threejs-voxel", "fake-9b")
+    worker.drain(store, probe=FakeProbe())
+    limits = store.run(ok)["result"]["process_limits"]
+    assert limits["cap_bytes"] >= process_limits.MIN_CAP and limits["kills"] == []
+
+    store.set_setting("process_cap_mib", "1")  # the stub's Python is far over 1 MiB
+    monkeypatch.setenv("STUB_OMP_HOLD", "30")
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b")
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    limits = run["result"]["process_limits"]
+    assert limits["cap_bytes"] == 1 << 20
+    assert limits["kills"] and {k["reason"] for k in limits["kills"]} <= {"memory cap", "trial ended"}
+    assert any(k["reason"] == "memory cap" and k["memory_bytes"] > 1 << 20 for k in limits["kills"])
+    assert run["status"] == "failed" and "memory cap" in run["error"]
+
+
+def test_ending_a_trial_kills_what_omp_left_running_and_records_it(served, monkeypatch, tmp_path):
+    store = served
+    pid_file = tmp_path / "grandchild.pid"
+    monkeypatch.setenv("STUB_OMP_GRANDCHILD", str(pid_file))
+    monkeypatch.setenv("STUB_OMP_HOLD", "60")  # omp is still running, with its child, when the owner ends the trial
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b")
+
+    def cancel_when_the_child_runs():
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not pid_file.exists():
+            time.sleep(0.1)
+        with Store(store.path) as other:
+            worker.cancel(other, run_id)
+    threading.Thread(target=cancel_when_the_child_runs, daemon=True).start()
+    worker.drain(store, probe=FakeProbe())
+    assert store.run(run_id)["status"] == "cancelled"
+    grandchild = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 10
+    while psutil.pid_exists(grandchild) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not psutil.pid_exists(grandchild)
+    run = store.run(run_id)
+    kills = run["result"]["process_limits"]["kills"]
+    assert grandchild in {k["pid"] for k in kills} and {k["reason"] for k in kills} == {"trial ended"}
+    logged = [json.loads(line) for line in
+              (config.trial_dir(run_id) / trials.LIMITS_LOG).read_text(encoding="utf-8").splitlines()]
+    assert grandchild in {k["pid"] for k in logged}
+
+
+def test_a_trial_on_a_pc_with_no_memory_room_is_refused_with_the_reason(served, monkeypatch):
+    store = served
+    monkeypatch.setattr(process_limits, "commit", lambda: (48 << 30, 47 << 30))
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b")
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    assert run["status"] == "failed" and "near 85 % RAM" in run["error"]
+
+
+def test_a_failing_close_of_the_limits_is_recorded_and_the_trial_still_ends(served, monkeypatch):
+    store = served
+
+    def broken(self):
+        raise OSError("handle gone")
+
+    monkeypatch.setattr(process_limits.ProcessLimits, "close", broken)
+    run_id = trials.enqueue(store, "threejs-voxel", "fake-9b")
+    worker.drain(store, probe=FakeProbe())
+    run = store.run(run_id)
+    assert run["status"] == "done" and "handle gone" in run["result"]["process_limits_error"]

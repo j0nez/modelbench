@@ -65,6 +65,11 @@ elif "--goal" in args:
         except OSError as exc:
             reached[target] = f"{type(exc).__name__}: {exc}"
     (sessions / "reach.json").write_text(json.dumps(reached), encoding="utf-8")
+    grandchild = os.environ.get("STUB_OMP_GRANDCHILD")  # a file for the pid of a process omp leaves running
+    if grandchild:
+        import subprocess
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        Path(grandchild).write_text(str(sleeper.pid), encoding="utf-8")
     print("stub omp: goal done", flush=True)
     time.sleep(float(os.environ.get("STUB_OMP_HOLD") or 0))
     sys.exit(int(os.environ.get("STUB_OMP_EXIT") or 0))
