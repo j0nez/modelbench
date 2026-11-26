@@ -175,8 +175,9 @@ request proxy in front of it (`<trial>/requests.jsonl`), then writes the agent f
   deep-merged on top and `modelRoles.default: modelbench-trial/<model>`; `models.yml` has the one provider
   `modelbench-trial`, the proxy, keyless. No `auth.json`.
 - `USERPROFILE` and `HOME` at `<trial>/home`: omp's `~/.omp` root (which `PI_CONFIG_DIR` can only rename),
-  `~/.agents` and `~/.claude` are the trial's, empty. omp's native addon (~140 MB) is hard-linked from
-  `<MODELBENCH_HOME>/omp-natives`.
+  `~/.agents` and `~/.claude` are the trial's, empty; so are `APPDATA`, `LOCALAPPDATA` and `HOMEDRIVE`/`HOMEPATH`.
+  omp's native addon (~140 MB) is hard-linked from `<MODELBENCH_HOME>/omp-natives` (`isolation.json` says whether
+  the link worked).
 - None of your `PI_*`/`OMP_*` variables, other tools' config folders or API keys; the implicit llama.cpp, Ollama and
   LM Studio providers are off, and their URLs point at the proxy, never at the brain's `:8080`.
 - `--no-title`, and `composer.predictions: false` in the template: in the interactive TUI omp 19 sends a prediction

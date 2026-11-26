@@ -113,6 +113,10 @@ def test_omp_starts_with_the_trials_folders_and_none_of_the_owners_variables(tmp
     assert not set(dropped) & set(env)
     # omp's implicit local providers are off; were one on, it would find the proxy, never the brain's :8080
     assert {env[k] for k in ("LLAMA_CPP_BASE_URL", "OLLAMA_HOST", "LM_STUDIO_BASE_URL")} <= {PROXY, PROXY + "/v1"}
+    # Windows' other profile variables (Node and Bun resolve app data from them) point into the trial's home too
+    assert env["APPDATA"] == str(home / "AppData" / "Roaming") and (home / "AppData" / "Roaming").is_dir()
+    assert env["LOCALAPPDATA"] == str(home / "AppData" / "Local") and (home / "AppData" / "Local").is_dir()
+    assert env["HOMEDRIVE"] + env["HOMEPATH"] == str(home)
 
 
 def test_the_trial_records_omp_and_the_settings_it_runs_with(tmp_path, monkeypatch):
@@ -195,6 +199,10 @@ def test_the_memory_guard_ends_the_trial_as_aborted(served, tmp_path):
     trial = ti.Trial(store.path, "t2", "fake-llama", "9b", workspace, STUB_OMP, folder=tmp_path / "t2",
                      probe=FakeProbe(ram=lambda n, pid: 95.0 if pid and hot else 50.0))
     trial.on_abort(lambda reason: stopped.append(reason))  # the launcher stops omp's terminal here
+
+    def broken(reason):
+        raise RuntimeError("the terminal would not stop")
+    trial.on_abort(broken)  # a failing callback: the trial still ends, and says what failed
     trial.start(timeout=20)
     hot.append(True)  # RAM climbs while omp works
     assert trial.wait(20)  # ended by the guard, not by a stop from here
@@ -203,6 +211,59 @@ def test_the_memory_guard_ends_the_trial_as_aborted(served, tmp_path):
     assert state["status"] == "aborted-memory" and "RAM at 95.0 %" in state["error"]
     assert stopped and "RAM at 95.0 %" in stopped[0]
     assert store.run(trial.run_id)["status"] == "aborted-memory"
+    assert state["abort_errors"] == ["broken: RuntimeError: the terminal would not stop"]
+
+
+def test_a_failing_stop_still_ends_the_trial_and_says_why(served, tmp_path, monkeypatch):
+    store, workspace, _ = served
+    trial = ti.Trial(store.path, "t3", "fake-llama", "9b", workspace, STUB_OMP, folder=tmp_path / "t3",
+                     probe=FakeProbe())
+    trial.start(timeout=20)
+
+    def no_room(home):
+        raise OSError("disk full")
+    monkeypatch.setattr(ti, "keep_natives", no_room)
+    trial.stop()  # the natives are a cache: their failure is recorded, not raised
+    assert trial.wait(0) and not trial.running
+    state = json.loads((tmp_path / "t3" / "trial.json").read_text(encoding="utf-8"))
+    assert state["status"] == "done" and state["natives_error"] == "OSError: disk full"
+
+    trial = ti.Trial(store.path, "t4", "fake-llama", "9b", workspace, STUB_OMP, folder=tmp_path / "t4",
+                     probe=FakeProbe())
+    trial.start(timeout=20)
+    real_stop = trial.session.stop
+    monkeypatch.setattr(trial.session, "stop", lambda *a: (_ for _ in ()).throw(RuntimeError("store locked")))
+    try:
+        with pytest.raises(RuntimeError, match="store locked"):
+            trial.stop()
+        assert trial.wait(0)  # nobody waiting on the trial hangs
+        state = json.loads((tmp_path / "t4" / "trial.json").read_text(encoding="utf-8"))
+        assert state["status"] == "failed" and state["stop_error"] == "RuntimeError: store locked"
+    finally:
+        real_stop()
+
+
+def test_natives_are_hard_linked_and_a_failed_link_is_recorded(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    (src / "19.1.1").mkdir(parents=True)
+    (src / "19.1.1" / "a.node").write_bytes(b"addon")
+    dst = tmp_path / "dst"
+    assert ti._hardlink_tree(src, dst) == "linked"
+    assert (dst / "19.1.1" / "a.node").read_bytes() == b"addon"
+    assert ti._hardlink_tree(src, dst) == "linked"  # already there: nothing to do
+    assert ti._hardlink_tree(tmp_path / "nothing", dst) == "none"
+
+    cache = config.home() / ti.NATIVES / "19.1.1"
+    cache.mkdir(parents=True)
+    (cache / "a.node").write_bytes(b"addon")
+
+    def other_volume(a, b):
+        raise OSError("not the same device")
+    monkeypatch.setattr(ti.os, "link", other_volume)
+    ws = tmp_path / "workspace"
+    (ws / ".git").mkdir(parents=True)
+    record, _ = ti.prepare(tmp_path / "trial", ws, STUB_OMP, PROXY, "9b", ctx=4096)
+    assert record["natives"]["into_trial"] == "not linked (OSError: not the same device): omp extracts its own copy"
 
 
 def test_older_trials_and_loop_runs_say_their_settings_were_not_separated(tmp_path):
@@ -312,6 +373,16 @@ class Opened:
         return sorted(self.paths)
 
 
+OWNER_PROFILE = os.environ.get("USERPROFILE", "")
+OWNER_CONFIG = (".omp", ".claude", ".agents", ".agent", "AppData")
+
+
+def owner_profile_files(files):
+    """The paths among `files` under the owner's profile config folders (this test process's USERPROFILE)."""
+    roots = [os.path.normcase(os.path.join(OWNER_PROFILE, name)) for name in OWNER_CONFIG] if OWNER_PROFILE else []
+    return [f for f in files if any(os.path.normcase(f).startswith(r + os.sep) for r in roots)]
+
+
 def b122_rows(rows):
     """B122 per run: the requests after the first one (the turn) and whether each shares the turn's prefix."""
     if not rows:
@@ -392,8 +463,10 @@ def test_proof_real_omp_through_a_trial_folder_on_the_fake_server(proof_server, 
     settings = json.loads((trial.folder / ti.SETTINGS).read_text(encoding="utf-8"))
     assert settings["composer.predictions"]["value"] is (predictions == "default")
     assert settings["extensions"]["value"] == []
-    # (3) a sample of the files omp held open: nothing under the owner's brain-data
+    # (3) a sample of the files omp held open: nothing under the owner's brain-data, nor the owner's profile config
+    # (~/.omp, ~/.claude, ~/.agents, AppData), which the trial's own USERPROFILE/APPDATA/LOCALAPPDATA replace
     assert not [f for f in files if f.lower().replace("\\", "/").startswith("D:/brain-data")]
+    assert not owner_profile_files(files)
     # (4) B122
     found = b122_rows(rows)
     predicted = [r for r in found.get("after_turn", []) if r["kind"] == "composer-prediction"]
@@ -406,7 +479,7 @@ def test_proof_real_omp_through_a_trial_folder_on_the_fake_server(proof_server, 
         out_file = Path(os.environ["MODELBENCH_PROOF_OUT"])
         with open(out_file, "a", encoding="utf-8") as f:
             f.write(json.dumps({"mode": mode, "predictions": predictions, "omp": iso["omp"], "b122": found,
-                                "files_sampled": len(files), "brain_data_files": 0,
+                                "files_sampled": len(files), "files": files, "brain_data_files": 0,
                                 "omp_config_path": iso["omp_config_path"]}) + "\n")
 
 

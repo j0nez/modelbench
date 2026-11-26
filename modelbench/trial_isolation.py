@@ -154,16 +154,17 @@ DROP_NAMES = {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "COPILOT_CUSTOM
               "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
 DROP_PREFIXES = ("PI_", "OMP_")
 DROP_SUFFIXES = ("_API_KEY", "_OAUTH_TOKEN", "_ACCESS_TOKEN", "_SECRET_KEY", "_AUTH_TOKEN")
-SET_ENV = ("PI_CODING_AGENT_DIR", "USERPROFILE", "HOME", "LLAMA_CPP_BASE_URL", "OLLAMA_HOST", "OLLAMA_BASE_URL",
-           "LM_STUDIO_BASE_URL")
+SET_ENV = ("PI_CODING_AGENT_DIR", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+           "LLAMA_CPP_BASE_URL", "OLLAMA_HOST", "OLLAMA_BASE_URL", "LM_STUDIO_BASE_URL")
 GITCONFIG = "[user]\n\tname = modelbench trial\n\temail = trial@modelbench.local\n"
 
 
 def omp_env(trial_folder, agent, proxy_root, base=None):
     """(env, dropped names): the environment omp starts with. The agent folder is the trial's, and so is the user
     folder (USERPROFILE and HOME: omp's `~/.omp` root, which PI_CONFIG_DIR can only rename, and `~/.agents`,
-    `~/.claude`); the owner's PI_*/OMP_* variables, other tools' config folders and API keys are dropped; omp's implicit
-    local providers, were one turned on, would find the proxy, not 127.0.0.1:8080."""
+    `~/.claude`; APPDATA, LOCALAPPDATA and HOMEDRIVE/HOMEPATH, which Node and Bun read app data from); the owner's
+    PI_*/OMP_* variables, other tools' config folders and API keys are dropped; omp's implicit local providers,
+    were one turned on, would find the proxy, not 127.0.0.1:8080."""
     base = dict(os.environ if base is None else base)
     dropped = sorted(k for k in base if k.upper() in DROP_NAMES or k.upper().startswith(DROP_PREFIXES)
                      or k.upper().endswith(DROP_SUFFIXES))
@@ -173,7 +174,12 @@ def omp_env(trial_folder, agent, proxy_root, base=None):
     if not (home / ".gitconfig").exists():
         (home / ".gitconfig").write_text(GITCONFIG, encoding="utf-8")
     root = proxy_root.rstrip("/")
-    env.update(PI_CODING_AGENT_DIR=str(agent), USERPROFILE=str(home), HOME=str(home), LLAMA_CPP_BASE_URL=root,
+    roaming, local = home / "AppData" / "Roaming", home / "AppData" / "Local"
+    roaming.mkdir(parents=True, exist_ok=True)
+    local.mkdir(parents=True, exist_ok=True)
+    drive, rest = os.path.splitdrive(str(home))
+    env.update(PI_CODING_AGENT_DIR=str(agent), USERPROFILE=str(home), HOME=str(home), APPDATA=str(roaming),
+               LOCALAPPDATA=str(local), HOMEDRIVE=drive, HOMEPATH=rest, LLAMA_CPP_BASE_URL=root,
                OLLAMA_HOST=root, OLLAMA_BASE_URL=root, LM_STUDIO_BASE_URL=root + "/v1")
     return env, [k for k in dropped if k not in ("PI_CODING_AGENT_DIR",)]
 
@@ -218,35 +224,45 @@ def omp_identity(exe, env, cwd):
     return {"path": str(path), "version": version[0] if version else None, "sha256": digest.hexdigest()}
 
 
-def link_natives(home):
-    """Hard-link omp's cached native addons into the trial's `~/.omp/natives`, so a trial doesn't extract them."""
-    cache = config.home() / NATIVES
-    if not cache.is_dir():
-        return
-    for src in cache.rglob("*"):
-        dst = Path(home) / ".omp" / "natives" / src.relative_to(cache)
-        if src.is_file() and not dst.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
+def _hardlink_tree(src, dst):
+    """Hard-link every file under `src` that `dst` lacks into the same place under `dst`: "linked" (also when there
+    was nothing missing), "none" (no `src`), or why it stopped at the first link that failed (another volume, no
+    rights), so the caller can record it."""
+    src, dst = Path(src), Path(dst)
+    if not src.is_dir():
+        return "none"
+    for path in src.rglob("*"):
+        target = dst / path.relative_to(src)
+        if path.is_file() and not target.exists():
             try:
-                os.link(src, dst)
-            except OSError:
-                return  # another volume: omp extracts its own copy
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.link(path, target)
+            except OSError as exc:
+                return f"not linked ({type(exc).__name__}: {exc})"
+    return "linked"
+
+
+def _natives(home):
+    return Path(home) / ".omp" / "natives"
+
+
+def link_natives(home):
+    """omp's cached native addons into the trial's `~/.omp/natives`, so a trial doesn't extract its own."""
+    done = _hardlink_tree(config.home() / NATIVES, _natives(home))
+    return done if done in ("linked", "none") else f"{done}: omp extracts its own copy"
 
 
 def keep_natives(home):
-    """Move native addons omp extracted into a trial's home to the shared cache (and link them back)."""
-    natives = Path(home) / ".omp" / "natives"
-    if not natives.is_dir():
-        return
-    cache = config.home() / NATIVES
-    for src in natives.rglob("*"):
-        dst = cache / src.relative_to(natives)
-        if src.is_file() and not dst.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                os.link(src, dst)
-            except OSError:
-                return
+    """The native addons omp extracted into a trial's home, into the shared cache for the next trial."""
+    return _hardlink_tree(_natives(home), config.home() / NATIVES)
+
+
+def _recorded(step, home):
+    """A natives step's result, or why it failed: they are a cache, so a failure is recorded, never raised."""
+    try:
+        return step(home)
+    except Exception as exc:
+        return f"failed ({type(exc).__name__}: {exc})"
 
 
 def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=None, base_env=None):
@@ -258,18 +274,19 @@ def prepare(trial_folder, workspace, omp_exe, proxy_root, model, ctx, changes=No
     found = check_workspace(workspace)
     agent = write_agent_folder(folder, proxy_root, model, ctx, changes)
     env, dropped = omp_env(folder, agent, proxy_root, base=base_env)
-    link_natives(folder / HOME)
+    into_trial = _recorded(link_natives, folder / HOME)
     argv = argv_of(omp_exe)
     reported = _omp(argv, env, workspace, "config", "path").strip()
     if Path(reported).resolve() != agent.resolve():
         raise Refused(f"omp reads {reported}, not the trial's agent folder {agent}")
     settings = json.loads(_omp(argv, env, workspace, "config", "list", "--json"))
     (folder / SETTINGS).write_text(json.dumps(settings, indent=1, ensure_ascii=False), encoding="utf-8")
-    keep_natives(folder / HOME)
+    into_cache = _recorded(keep_natives, folder / HOME)
     record = {"separated": True, "agent_dir": str(agent), "omp_config_path": reported, "home": str(folder / HOME),
               "omp": omp_identity(omp_exe, env, workspace), "model": f"{PROVIDER}/{model}", "proxy": proxy_root,
               "changes": changes or {}, "settings_file": SETTINGS,
               "env": {k: env[k] for k in SET_ENV}, "dropped_env": dropped,
+              "natives": {"into_trial": into_trial, "into_cache": into_cache},
               "workspace": {"path": str(workspace), "found": found}}
     (folder / RECORD).write_text(json.dumps(record, indent=1, ensure_ascii=False), encoding="utf-8")
     return record, env
@@ -355,11 +372,14 @@ class Trial:
         while not self._done.wait(0.2):
             tripped = self.session.tripped
             if tripped:
+                failed = []
                 for fn in self._abort:
                     try:
                         fn(tripped[1])
-                    except Exception:  # a failing callback must not keep the server's run open
-                        pass
+                    except Exception as exc:  # a failing callback must not keep the server's run open
+                        failed.append(f"{getattr(fn, '__name__', fn)}: {type(exc).__name__}: {exc}")
+                if failed:  # omp's terminal may still be running: the trial says so
+                    self._state(abort_errors=failed)
                 self.stop(*tripped)
                 return
 
@@ -380,14 +400,25 @@ class Trial:
             if self._done.is_set():
                 return
             self._done.set()
-        if self.proxy:
-            self.proxy.stop()
-        if self.session.tripped:
-            status, error = self.session.tripped
-        self.session.stop(status, error)
-        keep_natives(self.folder / HOME)
-        self._state(status=status, error=error, ended=time.time())
-        self._ended.set()
+        extra = {}
+        try:
+            if self.proxy:
+                self.proxy.stop()
+            if self.session.tripped:
+                status, error = self.session.tripped
+            self.session.stop(status, error)
+            try:
+                keep_natives(self.folder / HOME)
+            except Exception as exc:  # the natives are a cache: a failure is recorded, the trial still ends
+                extra["natives_error"] = f"{type(exc).__name__}: {exc}"
+        except BaseException as exc:
+            status, extra["stop_error"] = "failed", f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            try:
+                self._state(status=status, error=error, ended=time.time(), **extra)
+            finally:
+                self._ended.set()
 
 
 NOT_SEPARATED = ("settings not separated: omp ran on the owner's agent folder (a --config overlay at most), so the "
