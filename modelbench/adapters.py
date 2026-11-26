@@ -281,7 +281,7 @@ class PolyStrataServer(LlamaServer):
     WITH_VALUE = {"--reasoning-effort", "--reasoning-budget", "--poly-tokenizer", "--poly-chat-template", "--poly-name",
                   "--poly-gpu"}
     ALONE = {"--poly-vision", "--poly-mtp"}
-    # llama-server's own flags (LlamaServer.FIXED and the like), dropped as poly-serve.py dropped them
+    # llama-server's own flags (LlamaServer.FIXED and the like), dropped: strata-poly does not take them
     LLAMA_WITH_VALUE = {"--parallel", "--log-colors", "-lv"}
     LLAMA_ALONE = {"--metrics", "--no-webui"}
     VISION = {"gpu": False, "max_tokens": 300, "threads": 8}
