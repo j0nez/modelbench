@@ -39,7 +39,7 @@ LATER = {"tools": "11", "tool_mode": "11", "catalog": "11", "engine": "17", "wor
          "tool_kind": "36", "network": "34"}
 REPEATS_DIFFER = ("quality", "sessions")  # a greedy arm's repeats of these give the same answers
 SEED_LIMIT = 2 ** 31
-DRAFTING = ("--mtp", "--ngram")
+DRAFTING = ("--mtp", "--ngram", "--poly-mtp")  # --poly-mtp: PolyStrata's draft model (adapters.PolyStrataServer)
 
 
 def load(path):

@@ -268,7 +268,8 @@ class PolyStrataServer(LlamaServer):
     for polystrata, else its own name). Readiness is llama.cpp's `/health`; it has no `/tokenize`, so prompts are sized
     by calibration.
 
-    The run's flags go to strata-poly unchanged, except: `--reasoning-effort X` and `--reasoning-budget N` become the
+    The run's flags go to strata-poly unchanged, except llama-server's own (`--parallel`, `--metrics`, `--no-webui`,
+    `--log-colors`, `-lv`), which are dropped, and: `--reasoning-effort X` and `--reasoning-budget N` become the
     config's `reasoning_effort` and `reasoning_budget_tokens`; the app's own `--poly-tokenizer DIR`,
     `--poly-chat-template FILE` (replaces the template in the tokenizer folder), `--poly-name NAME`, `--poly-gpu N`
     (default 0), `--poly-vision` (the picture reader: strata-vision on the CPU with the `mmproj*.gguf` beside the
@@ -280,6 +281,9 @@ class PolyStrataServer(LlamaServer):
     WITH_VALUE = {"--reasoning-effort", "--reasoning-budget", "--poly-tokenizer", "--poly-chat-template", "--poly-name",
                   "--poly-gpu"}
     ALONE = {"--poly-vision", "--poly-mtp"}
+    # llama-server's own flags (LlamaServer.FIXED and the like), dropped as poly-serve.py dropped them
+    LLAMA_WITH_VALUE = {"--parallel", "--log-colors", "-lv"}
+    LLAMA_ALONE = {"--metrics", "--no-webui"}
     VISION = {"gpu": False, "max_tokens": 300, "threads": 8}
 
     def __init__(self, exe, launch, capture, work_dir, name):
@@ -323,6 +327,8 @@ class PolyStrataServer(LlamaServer):
                 own[flag], i = flags[i + 1], i + 2
             elif flag in self.ALONE:
                 own[flag], i = True, i + 1
+            elif flag in self.LLAMA_WITH_VALUE or flag in self.LLAMA_ALONE:
+                i += 2 if flag in self.LLAMA_WITH_VALUE else 1
             elif flag.startswith("--poly-"):
                 raise ValueError(f"{flag} is not one of the app's PolyStrata flags: "
                                  f"{', '.join(sorted(self.WITH_VALUE | self.ALONE))}")

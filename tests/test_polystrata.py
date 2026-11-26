@@ -65,7 +65,8 @@ def test_a_start_writes_the_config_extracts_the_tokenizer_and_captures_the_engin
     record = tmp_path / "record.jsonl"
     model = model_dir / "Inkling-2-Mini-APEX-I-MiniPlus-V2.1.gguf"
     flags = ["--record", str(record), "--load-seconds", "0.1", "--tail-skip", "4", "--reasoning-effort", "low",
-             "--poly-vision", "--poly-mtp"]
+             "--poly-vision", "--poly-mtp", "--parallel", "1", "--metrics", "--no-webui", "--log-colors", "off",
+             "-lv", "4"]  # llama-server's own flags: dropped
     run = store.new_run("check", family="llamacpp")
     capture = LogCapture(store.path, run, "llamacpp")
     work = tmp_path / "work"

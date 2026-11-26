@@ -37,5 +37,7 @@ A profile's flags and the server's go to strata-poly as they are, with these exc
 | `--poly-chat-template FILE` | replaces `chat_template.jinja` in the tokenizer folder (the shared, extracted one) |
 | `--poly-gpu N` | the GPU, as nvidia-smi numbers them (default 0) |
 
-llama-server's own flags mean nothing here. PolyStrata has no `/tokenize`, so a speed run sizes its prompts by
-calibration. A sampler arm's sampler reaches PolyStrata through the request proxy only (it takes no sampler flags).
+llama-server's own `--parallel`, `--metrics`, `--no-webui`, `--log-colors` and `-lv` are dropped; its other flags
+mean nothing here. PolyStrata has no `/tokenize`, so a speed run sizes its prompts by calibration. A sampler arm's
+sampler reaches PolyStrata through the request proxy only (it takes no sampler flags), and is refused on a profile
+with `--poly-mtp`, as on any drafting server.

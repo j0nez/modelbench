@@ -213,6 +213,10 @@ def test_a_sampler_arm_on_a_drafting_server_is_refused_before_it_starts(lab):
     with pytest.raises(RunError, match=r"arm 'hot'.*--mtp.*needs greedy decoding"):
         experiments.create(store, spec(arms=[{"label": "hot", "profile": "mtp",
                                               "changes": {"sampler": {"temperature": 0.8}}}]))
+    store.add_profile("poly-mtp", "fake", "9b", flags=["--poly-mtp"])  # PolyStrata's draft model
+    with pytest.raises(RunError, match="--poly-mtp"):
+        experiments.create(store, spec(arms=[{"label": "hot", "profile": "poly-mtp",
+                                              "changes": {"sampler": {"temperature": 0.8}}}]))
     with pytest.raises(RunError, match="--ngram"):
         experiments.create(store, spec(arms=[{"label": "hot", "profile": "greedy",
                                               "changes": {"flags": ["--ngram"], "sampler": {"temperature": 0.8}}}]))
