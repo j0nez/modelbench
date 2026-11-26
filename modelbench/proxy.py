@@ -184,7 +184,7 @@ def read_log(path):
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def _changes(received, forwarded):
+def changed_fields(received, forwarded):
     """What the proxy changed in one body, as words: `field value (replaced)`, `field value (added)`,
     `field dropped`."""
     if not isinstance(received, dict) or not isinstance(forwarded, dict):
@@ -204,7 +204,7 @@ def as_text(rows, bodies=False):
     with `bodies` both bodies follow."""
     lines = []
     for i, r in enumerate(rows, start=1):
-        changed = _changes(r["received"], r["forwarded"])
+        changed = changed_fields(r["received"], r["forwarded"])
         lines.append(f"{i:>4} {r['utc']} {r['method']} {r['path']} {r['status']} "
                      f"prompt {r['prompt_tokens']} out {r['completion_tokens']} tools {r['tool_bytes']} B "
                      f"{r['ms']} ms" + (f"; {', '.join(changed)}" if changed else ""))
