@@ -2,6 +2,8 @@
 `research_dir` (a temp folder here) and appends one index line; stub trials, no model, never the real research
 folder."""
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -233,10 +235,18 @@ def test_a_trial_end_never_touches_the_real_research_folder(store):
     real inbox is left as it was. (Read-only: this only lists the real folder.)"""
     real = Path("D:/research/local-frontier/inbox")
     before = snapshot(real)
-    assert Path(research_inbox.inbox_dir(store)).is_relative_to(Path(research.DEFAULT_DIR))
-    assert "modelbench-research" not in research.DEFAULT_DIR
+    assert Path(research_inbox.inbox_dir(store)).is_relative_to(Path(research.default_dir()))
+    assert not Path(research.default_dir()).is_relative_to(Path(research.DEFAULT_DIR))
     run_id = ended(store)
     trials._end(store, run_id, config.trial_dir(run_id), None, None, "done", None, dict(store.run(run_id)["result"]))
     research_inbox.wait()  # the thread is done before the check; the autouse fixture joins any other
-    assert (Path(research.DEFAULT_DIR) / "inbox" / "trials" / "index.md").is_file()
+    assert (Path(research.default_dir()) / "inbox" / "trials" / "index.md").is_file()
     assert snapshot(real) == before
+
+
+def test_a_child_process_resolves_the_temp_research_folder_too(store):
+    """The same resolution in a fresh interpreter (a worker or CLI child): the fixtures' environment reaches it."""
+    out = subprocess.run([sys.executable, "-c", "from modelbench import research; print(research.default_dir())"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    assert Path(out) == Path(research.default_dir())
+    assert not Path(out).is_relative_to(Path(research.DEFAULT_DIR))

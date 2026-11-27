@@ -45,7 +45,7 @@ def enabled(store):
 
 
 def inbox_dir(store):
-    return Path(store.setting("research_dir") or research.DEFAULT_DIR) / "inbox" / "trials"
+    return Path(store.setting("research_dir") or research.default_dir()) / "inbox" / "trials"
 
 
 def extra_files(store, run):
