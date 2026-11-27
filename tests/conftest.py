@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from modelbench import hwinfo, machine, procs
+from modelbench import hwinfo, machine, procs, research
 from modelbench.store import Store
 
 TESTS = Path(__file__).parent
@@ -27,6 +27,13 @@ def own_home(monkeypatch, tmp_path_factory):
     """No test writes under the owner's data/ (run folders, manifests): its MODELBENCH_HOME is a temp folder unless
     the test sets another."""
     monkeypatch.setenv("MODELBENCH_HOME", str(tmp_path_factory.mktemp("home")))
+
+
+@pytest.fixture(autouse=True)
+def own_research_dir(monkeypatch, tmp_path_factory):
+    """A trial's end delivers into `<research_dir>/inbox` (ticket 41): the default research folder is a temp one, never
+    the owner's `D:/research`."""
+    monkeypatch.setattr(research, "DEFAULT_DIR", str(tmp_path_factory.mktemp("research")))
 
 
 @pytest.fixture(autouse=True)

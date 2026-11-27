@@ -108,7 +108,7 @@ def _render_line(line, columns):
 
 
 class Terminal:
-    def __init__(self, argv, cwd, folder, env=None, cols=120, rows=30, log_dir=None):
+    def __init__(self, argv, cwd, folder, env=None, cols=120, rows=30, limits=None, log_dir=None):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -121,6 +121,13 @@ class Terminal:
         self._log = open(self.log_path, "ab")
         self._proc = PtyProcess.spawn([str(a) for a in argv], cwd=str(cwd), env=env, dimensions=(rows, cols))
         self._reader = threading.Thread(target=self._pump, daemon=True)
+        if limits is not None:  # at once, so what omp starts later is inside the job (ticket 35)
+            try:
+                limits.add(self._proc.pid)
+            except BaseException:  # an omp outside its job must not run on: end it, free the log, say why
+                self.stop()
+                self._log.close()
+                raise
         self._reader.start()
 
     def _pump(self):
@@ -202,15 +209,17 @@ class Terminal:
             self._proc.terminate(force=True)
         except Exception:
             pass
-        self._reader.join(timeout=3)
+        if self._reader.is_alive():
+            self._reader.join(timeout=3)
 
 
-def start(trial_id, argv, cwd, env=None, cols=120, rows=30, folder=None, log_dir=None):
+def start(trial_id, argv, cwd, env=None, cols=120, rows=30, folder=None, limits=None, log_dir=None):
     """Start a trial's terminal and keep it in the registry; a second live one for the same trial is refused."""
     existing = _terminals.get(str(trial_id))
     if existing and existing.alive:
         raise RuntimeError(f"trial {trial_id} already has a running terminal")
-    term = Terminal(argv, cwd, folder or config.trial_dir(trial_id), env=env, cols=cols, rows=rows, log_dir=log_dir)
+    term = Terminal(argv, cwd, folder or config.trial_dir(trial_id), env=env, cols=cols, rows=rows, limits=limits,
+                    log_dir=log_dir)
     _terminals[str(trial_id)] = term
     return term
 

@@ -7,22 +7,17 @@ and the request log. A running trial's panels follow it every `LIVE_EVERY` secon
 `/trials` lists the trials with filters, diffs two of them and links to a clone (`/trials/clone/<id>`, the launcher
 filled in from the stored trial).
 
-A trial that runs several sessions (a loop, ticket 28) shows the session now running in the terminal and, beside it, the
-list of sessions so far (number, prompt, start, length, whether a commit was made); when a session ends the page
-switches to the next one by itself, and a finished session's screen replays from its `terminal.log`. The loop's
-controls: pause after this session, resume, stop after this session or now.
-
-Export with the analysis bundle (ticket 13) is not here: it waits on ticket 13.
-"""
+\1\2\n"""
 
 import json
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from nicegui import app as nice_app
+from nicegui import run as nice_run
 from nicegui import ui
 
-from .. import app, proxy, trial_loop, trial_stats, trial_terminal, trials
+from .. import app, proxy, research_inbox, trial_loop, trial_stats, trial_terminal, trials
 from .. import trial_view as data
 from .trial_terminal import terminal_panel, trial_settings
 
@@ -210,6 +205,33 @@ def _replay_text(run_id, rel):
     return path.read_bytes()[-MAX_REPLAY:].decode("utf-8", "replace")
 
 
+@ui.refreshable
+def _inbox_row(run_id):
+    """Whether the trial reached the research inbox (ticket 41); a failed copy shows its reason and a retry."""
+    with app.store() as s:
+        info = data.inbox(s.run(run_id))
+    if not info:
+        return
+
+    async def retry():
+        def run():
+            with app.store() as s:
+                return research_inbox.retry(s, run_id)
+        try:
+            await nice_run.io_bound(run)
+        except ValueError as exc:
+            ui.notify(str(exc), type="negative")
+        _inbox_row.refresh()
+
+    with ui.row().classes("items-center gap-2"):
+        if info["status"] == "copied":
+            ui.label(f"In the research inbox: {info['folder']}").classes("text-sm").mark("trial-inbox")
+        else:
+            ui.label(f"Not in the research inbox: {info.get('error')}").classes("text-sm text-warning").mark(
+                "trial-inbox")
+            ui.button("Retry", icon="refresh", on_click=retry).props("flat dense").mark("inbox-retry")
+
+
 def trial_view_page(trial_id: str):
     with app.store() as s:
         run = s.run(int(trial_id)) if trial_id.isascii() and trial_id.isdigit() else None
@@ -227,7 +249,7 @@ def trial_view_page(trial_id: str):
     with ui.row():
         ui.link("clone", f"/trials/clone/{run_id}")
         ui.link("all trials", "/trials")
-    # Export (ticket 24's last item) waits on ticket 13, the analysis bundle: no export control until it exists.
+    _inbox_row(run_id)
     shown = {"term": None, "replay": None, "made": False}
     with ui.row().classes("w-full no-wrap gap-4 items-start"):
         box = ui.column().classes("w-1/2")

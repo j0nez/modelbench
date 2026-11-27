@@ -35,10 +35,12 @@ from . import (
     experiments,
     gates,
     manifest,
+    process_limits,
     procs,
     profiles,
     proxy,
     request,
+    research_inbox,
     runs,
     tools,
     trial_loop,
@@ -54,6 +56,7 @@ from .trial_isolation import STATE, Refused, Trial, check_changes
 
 COPIES = "copies.json"
 VERDICT = "verdict.json"  # the gate's result on the workspace, in the trial folder
+LIMITS_LOG = "process_limits.jsonl"  # every kill of the process limits, appended as it happens (ticket 35)
 STATS = "stats.json"  # trial_stats.collect at the end
 KIND = "trial"  # runs.kind of a trial
 RUNNING = ("running", "queued")  # a trial in these statuses has not ended
@@ -211,6 +214,18 @@ def omp_exe(store):
     return exe
 
 
+def _process_cap(store):
+    """The bytes an agent's processes may hold together: the `process_cap_mib` setting, else what keeps the PC under
+    85 % RAM (process_limits.default_cap)."""
+    mib = store.setting("process_cap_mib")
+    if mib:
+        return int(float(mib) * process_limits.MIB)
+    try:
+        return process_limits.default_cap()
+    except process_limits.NoRoom as exc:
+        raise RunError(str(exc)) from exc
+
+
 def _state(folder):
     path = Path(folder) / STATE
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -242,7 +257,7 @@ def execute(store, run_id, probe=None, poll=None):
     folder = config.trial_dir(run_id)
     store.update_run(run_id, status="running", started_at=time.time())
     manifest.record(store, run_id)
-    trial = runner = None
+    trial = runner = limits = None
     status, error, result = "failed", None, {}
     try:
         built = prepare_folder(folder, cfg["brief"], cfg["workflow"], cfg["arm"]["tools"])
@@ -259,6 +274,9 @@ def execute(store, run_id, probe=None, poll=None):
         result["server_run"] = trial.run_id
         copies = {**built["copies"], "agent": {"path": "agent", "hash": tools.tree_hash(folder / "agent")}}
         _write_json(folder / COPIES, copies)
+        limits = process_limits.ProcessLimits(_process_cap(store), poll=0.5,
+                                              log=folder / LIMITS_LOG)  # server loaded: the cap leaves room
+        result["process_limits"] = limits.record()
 
         def start(session, prompt, log_dir, goal, first):
             """One session's terminal: omp in goal mode, or in the TUI with a first message (ticket 28)."""
@@ -270,8 +288,11 @@ def execute(store, run_id, probe=None, poll=None):
             argv = [*argv_of(exe), *argv[1:]]  # a stub omp in the tests is a Python script
             if first:
                 store.update_run(run_id, command=argv)
-            return trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder,
-                                        log_dir=log_dir)
+            term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder,
+                                        limits=limits, log_dir=log_dir)
+            if first:
+                limits.watch()  # one watch for every session: each omp joins the same job
+            return term
 
         limit = cfg.get("time_limit_s")  # the one stored at queueing (0 for none), so a later edit of the workflow
         if limit is None:  # cannot change it; a trial queued before ticket 34 has none stored
@@ -304,11 +325,21 @@ def execute(store, run_id, probe=None, poll=None):
             f"{type(exc).__name__}: {exc}"
     finally:
         trial_loop.forget(run_id)
-        _end(store, run_id, folder, trial, runner.term if runner else None, status, error, result)
+        _end(store, run_id, folder, trial, runner.term if runner else None, status, error, result, limits)
 
 
-def _end(store, run_id, folder, trial, term, status, error, result):
+def _end(store, run_id, folder, trial, term, status, error, result, limits=None):
     """Stop what still runs and store the end on the run, in trial.json and in run.json; nothing here raises."""
+    if limits is not None:  # whatever omp started and still runs ends with the trial; the cap and kills are kept
+        try:
+            limits.close()
+        except Exception as exc:  # the trial still ends: the failure is part of its record
+            result["process_limits_error"] = f"{type(exc).__name__}: {exc}"
+        result["process_limits"] = limits.record()
+        capped = [k for k in limits.kills if k["reason"] == "memory cap"]
+        if capped and status in ("done", "failed"):
+            status = "failed"
+            error = f"killed over the process memory cap of {limits.cap_bytes // process_limits.MIB} MiB"
     if term is not None:
         try:
             term.stop()
@@ -334,7 +365,7 @@ def _end(store, run_id, folder, trial, term, status, error, result):
         result["intervened_error"] = f"{type(exc).__name__}: {exc}"
     if status == "done" and (folder / "workspace").is_dir() and (folder / "gate.json").exists():
         try:  # the gate judges what exists, whether omp finished or the time limit cut it off (ticket 34)
-            result["gate"] = run_gate(folder)
+            result["gate"] = _gate_in_limits(folder, limits, result)
         except Exception as exc:  # a verdict that could not be reached is recorded, never a failed trial
             result["gate"] = {"ok": None, "error": f"{type(exc).__name__}: {exc}", "checks": []}
     store.finish_run(run_id, status, error=error, result=result, exit_code=result.get("omp_exit_code"))
@@ -354,6 +385,7 @@ def _end(store, run_id, folder, trial, term, status, error, result):
         manifest.record(store, run_id)
     except Exception:
         pass
+    research_inbox.deliver_async(store, run_id)  # ticket 41: the bundle reaches research, off the queue's path
 
 
 # the gate, and what the owner has typed into
@@ -362,6 +394,28 @@ def _end(store, run_id, folder, trial, term, status, error, result):
 def collect_evidence(resolved, workspace, out):
     """The evidence of the product the gate's web checks judge: the one place a trial starts node and a browser."""
     return gates.collect_web(resolved, workspace, out)
+
+
+def _gate_in_limits(folder, limits, result):
+    """run_gate with what the gate starts (its program checks, node and the browser) in a Job Object of its own, with
+    the trial's cap; its kills join the trial's process_limits record (ticket 35)."""
+    if limits is None:
+        return run_gate(folder)
+    gate_limits = process_limits.ProcessLimits(limits.cap_bytes, poll=0.5, log=folder / LIMITS_LOG)
+    token = gates.ADOPT.set(gate_limits.add)
+    gate_limits.watch()
+    try:
+        return run_gate(folder)
+    finally:
+        gates.ADOPT.reset(token)
+        try:
+            gate_limits.close()
+        except Exception as exc:
+            result["process_limits_error"] = f"{type(exc).__name__}: {exc}"
+        extra = gate_limits.record()
+        recorded = result.setdefault("process_limits", {"cap_bytes": limits.cap_bytes, "kills": []})
+        recorded["kills"] = [*recorded.get("kills", []), *extra["kills"]]
+        recorded["watch_errors"] = [*recorded.get("watch_errors", []), *extra["watch_errors"]]
 
 
 def run_gate(folder):

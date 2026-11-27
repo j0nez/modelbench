@@ -39,6 +39,9 @@ def served(store, free_port, no_other_servers, monkeypatch):
     monkeypatch.setattr(trial_session, "POLL", 0.1)
     monkeypatch.setenv("STUB_TUI_TASKS", "T01,T02,T03")
     yield store
+    for term in list(trial_terminal._terminals.values()):
+        if term.alive:
+            term.stop()
     trial_terminal._terminals.clear()  # run ids start at 1 in every test: no terminal of ours outlives it
     trial_loop._controls.clear()
 

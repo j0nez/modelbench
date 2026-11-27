@@ -107,3 +107,20 @@ async def test_the_page_shows_the_process_and_the_intervened_state(store, monkey
         t.stop()
         tt.forget("pg1")
         monitor.stop()
+
+
+def test_a_job_that_cannot_take_the_process_ends_it_instead_of_leaving_omp_running(tmp_path):
+    import psutil
+
+    seen = []
+
+    class Refusing:
+        def add(self, pid):
+            seen.append(pid)
+            raise OSError("access denied")
+
+    with pytest.raises(OSError, match="access denied"):
+        tt.Terminal([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path, tmp_path, limits=Refusing())
+    assert len(seen) == 1
+    wait_for(lambda: not psutil.pid_exists(seen[0]))
+    assert not psutil.pid_exists(seen[0])
