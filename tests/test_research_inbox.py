@@ -250,3 +250,13 @@ def test_a_child_process_resolves_the_temp_research_folder_too(store):
                          capture_output=True, text=True, check=True).stdout.strip()
     assert Path(out) == Path(research.default_dir())
     assert not Path(out).is_relative_to(Path(research.DEFAULT_DIR))
+
+
+def test_under_pytest_the_real_default_is_refused_when_no_temp_folder_is_set(store, monkeypatch):
+    """The backstop: a path the fixtures missed (no env var) gets a failed delivery, never the owner's folder."""
+    monkeypatch.delenv(research.ENV)
+    with pytest.raises(RuntimeError, match="refusing the real research folder"):
+        research.default_dir()
+    run_id = ended(store)
+    assert research_inbox.deliver(store, run_id)["status"] == "failed"
+    assert "refusing" in store.run(run_id)["result"]["inbox"]["error"]

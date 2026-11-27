@@ -6,6 +6,7 @@ research directory can be opened.
 
 import os
 import re
+import sys
 from pathlib import Path
 
 DEFAULT_DIR = "D:/research/local-frontier"
@@ -22,8 +23,13 @@ _WORDS = re.compile(r"\b(half an?|an?)\s+(?=(?:min|hour|day)\b)", re.I)
 
 
 def default_dir():
-    """The research folder when the `research_dir` setting is empty: the one place the default is resolved."""
-    return os.environ.get(ENV) or DEFAULT_DIR
+    """The research folder when the `research_dir` setting is empty: the one place the default is resolved. Under
+    pytest without `MODELBENCH_RESEARCH_DIR` it refuses (RuntimeError) rather than hand out the owner's real folder:
+    a test that reaches it by a path the fixtures missed fails or records a failed delivery, it never writes there."""
+    chosen = os.environ.get(ENV)
+    if not chosen and ("pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ):
+        raise RuntimeError(f"{ENV} is not set under pytest: refusing the real research folder {DEFAULT_DIR}")
+    return chosen or DEFAULT_DIR
 
 
 def bucket(status):
