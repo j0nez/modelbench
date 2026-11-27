@@ -2,12 +2,14 @@
 `research_dir` (a temp folder here) and appends one index line; stub trials, no model, never the real research
 folder."""
 
+from pathlib import Path
+
 import pytest
 from conftest import FakeProbe
 from nicegui.testing import user_simulation
 from trial_stub import make_trial
 
-from modelbench import bundle, config, research_inbox, telemetry, trial_isolation, trials, ui, worker
+from modelbench import bundle, config, research, research_inbox, telemetry, trial_isolation, trials, ui, worker
 from modelbench.ui import system
 
 pytestmark = pytest.mark.anyio
@@ -220,3 +222,21 @@ def test_a_failure_before_the_copy_starts_still_ends_as_a_failed_inbox_outcome(s
     run_id = ended(store)
     end_it(store, run_id, "done")
     assert store.run(run_id)["result"]["inbox"]["status"] == "failed"
+
+
+def snapshot(path):
+    return sorted((str(p), p.stat().st_mtime_ns) for p in path.rglob("*")) if path.exists() else []
+
+
+def test_a_trial_end_never_touches_the_real_research_folder(store):
+    """No `research_dir` setting, as in the trial tests: the default folder is the test's temp one, and the owner's
+    real inbox is left as it was. (Read-only: this only lists the real folder.)"""
+    real = Path("D:/research/local-frontier/inbox")
+    before = snapshot(real)
+    assert Path(research_inbox.inbox_dir(store)).is_relative_to(Path(research.DEFAULT_DIR))
+    assert "modelbench-research" not in research.DEFAULT_DIR
+    run_id = ended(store)
+    trials._end(store, run_id, config.trial_dir(run_id), None, None, "done", None, dict(store.run(run_id)["result"]))
+    research_inbox.wait()  # the thread is done before the check; the autouse fixture joins any other
+    assert (Path(research.DEFAULT_DIR) / "inbox" / "trials" / "index.md").is_file()
+    assert snapshot(real) == before

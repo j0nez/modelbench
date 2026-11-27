@@ -37,6 +37,16 @@ def own_research_dir(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def join_deliveries(own_home, own_research_dir):
+    """A trial's end delivers on a background thread (ticket 41). It is joined while this test's temp home and research
+    folder are still in place: a thread that outlived them wrote into the real `D:/research` and the repo's
+    `data/` (found 2026-11-27). Depends on both fixtures so it tears down before them."""
+    from modelbench import research_inbox
+    yield
+    research_inbox.wait()
+
+
+@pytest.fixture(autouse=True)
 def no_hwinfo_log(monkeypatch, tmp_path_factory):
     """No HWiNFO log in tests unless one writes its own: the owner's `D:/temp` CSVs are not ours to read."""
     monkeypatch.setattr(hwinfo, "PATTERN", str(tmp_path_factory.mktemp("nohwinfo") / "hwinfo*.CSV"))
