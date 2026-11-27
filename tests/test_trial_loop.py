@@ -872,6 +872,28 @@ def test_loop_json_is_written_even_when_a_page_holds_it_open(tmp_path, monkeypat
     assert trial_loop.read(runner.folder)["state"] == "paused"
 
 
+def test_a_page_reading_loop_json_never_fails_while_the_runner_rewrites_it(tmp_path):
+    """The flake of the cancel test: a reader thread died on `PermissionError` when it met the replace of the file."""
+    runner, *_ = fake_runner(tmp_path)
+    runner.save()
+    done = threading.Event()
+
+    def write():
+        for i in range(300):
+            runner.state = "paused" if i % 2 else "running"
+            runner.save()
+        done.set()
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    reads = 0
+    while not done.is_set():
+        assert trial_loop.read(runner.folder)["state"] in ("running", "paused")
+        reads += 1
+    writer.join()
+    assert reads > 0
+
+
 def test_a_session_that_ends_the_trial_is_not_committed_or_stopped_here(tmp_path):
     """Cancelled, the time limit or the owner's stop: omp may still write until `trials._end` stops it, so the harness
     reads no git for that session and does not kill its terminal."""

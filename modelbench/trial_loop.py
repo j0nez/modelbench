@@ -28,7 +28,8 @@ log = logging.getLogger(__name__)
 
 FILE = "loop.json"
 LOOP_DIR = "loop"
-SAVE_TRIES, SAVE_WAIT = 40, 0.05  # `loop.json` is replaced under a page that may be reading it (Windows refuses then)
+SAVE_TRIES, SAVE_WAIT = 40, 0.05  # `loop.json` is replaced under a page that may be reading it (Windows refuses
+# the replace of a file that is open, and the read of one being replaced): both sides try again, for 2 s
 TERMINAL_ENDS = (CANCELLED, ABORTED, TIME, HUNG_END, STOPPED)  # a session that ends the whole trial
 TRIAL_ENDS = (CANCELLED, TIME, STOPPED)  # the trial ends with this session: `trials._end` stops omp, after the
 # process limits recorded what omp left running (ticket 35). omp may still write until then, so the harness does not
@@ -76,9 +77,17 @@ def forget(run_id):
 
 
 def read(folder):
-    """The loop's record of a trial folder (`loop.json`), or None for a trial without one."""
+    """The loop's record of a trial folder (`loop.json`), or None for a trial without one. The runner replaces the
+    file while pages and tests read it: Windows refuses the read of a file being replaced, so that is retried."""
     path = Path(folder) / FILE
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    for _ in range(SAVE_TRIES):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (PermissionError, ValueError):  # being replaced just now, or written in place and not whole yet
+            time.sleep(SAVE_WAIT)
+    return None
 
 
 def _now():
