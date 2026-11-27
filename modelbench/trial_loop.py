@@ -24,6 +24,8 @@ from . import trial_session, workflows
 FILE = "loop.json"
 LOOP_DIR = "loop"
 TERMINAL_ENDS = ("cancelled", "aborted", "time", "hung", "stopped")  # a session that ends the whole trial
+TRIAL_ENDS = ("cancelled", "time", "stopped")  # the trial ends with this session: `trials._end` stops omp, after the
+# process limits recorded what omp left running (ticket 35), so the terminal is left as it is here
 POLITE = ("goal-completed", "stalled", "stop", "hung")  # omp waits at its prompt: `/exit` ends it (ticket 40)
 SESSION_CONDITIONS = ("sessions", "no-commit")  # looked at after every session; the others after a round
 _controls = {}
@@ -160,10 +162,10 @@ class Runner:
         if reason in POLITE:
             closed = trial_session.close(term, log)
         else:  # gone already, or cut off: nothing to say to omp
-            if term.alive:
-                term.stop()
+            if term.alive and reason not in TRIAL_ENDS:
+                term.stop()  # the budget ran out: the loop goes on
             deadline = time.monotonic() + 5
-            while term.exit_code is None and time.monotonic() < deadline:
+            while term.exit_code is None and term.alive is False and time.monotonic() < deadline:
                 time.sleep(0.05)
             log.read()
             closed = {"exit_code": term.exit_code, "clean": False}

@@ -371,12 +371,9 @@ def test_cancelling_a_loop_between_sessions_cancels_the_trial(served):
     run_id = queue(store)
 
     def hand():
-        wait_for(lambda: (r := trial_loop.read(config.trial_dir(run_id))) and len(r["sessions"]) >= 2)
+        wait_for(lambda: (r := trial_loop.read(config.trial_dir(run_id))) and len(r["sessions"]) >= 1)
         with Store(store.path) as other:
-            try:
-                worker.cancel(other, run_id)
-            except Exception as exc:  # say what the trial was instead
-                print("CANCEL REFUSED", exc, other.run(run_id)["error"])
+            worker.cancel(other, run_id)
 
     threading.Thread(target=hand, daemon=True).start()
     result = run(store, run_id)
