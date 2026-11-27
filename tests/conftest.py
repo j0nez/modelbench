@@ -1,5 +1,7 @@
+import os
 import socket
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -8,6 +10,9 @@ from modelbench import hwinfo, machine, procs, research
 from modelbench.store import Store
 
 TESTS = Path(__file__).parent
+# the fallback for any moment no test fixture is active (a fixture's teardown, a late thread, a child process): a
+# temp folder for the whole session, so the real research folder can never be resolved under pytest
+os.environ[research.ENV] = tempfile.mkdtemp(prefix="modelbench-research-")
 FAKE = TESTS / "fake_server.py"
 FIXTURES = TESTS / "fixtures"
 
@@ -31,9 +36,19 @@ def own_home(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def own_research_dir(monkeypatch, tmp_path_factory):
-    """A trial's end delivers into `<research_dir>/inbox` (ticket 41): the default research folder is a temp one, never
-    the owner's `D:/research`."""
-    monkeypatch.setattr(research, "DEFAULT_DIR", str(tmp_path_factory.mktemp("research")))
+    """A trial's end delivers into `<research_dir>/inbox` (ticket 41): each test gets a temp research folder through
+    `MODELBENCH_RESEARCH_DIR` (children inherit it), never the owner's `D:/research`."""
+    monkeypatch.setenv(research.ENV, str(tmp_path_factory.mktemp("research")))
+
+
+@pytest.fixture(autouse=True)
+def join_deliveries(own_home, own_research_dir):
+    """A trial's end delivers on a background thread (ticket 41). It is joined while this test's temp home and research
+    folder are still in place: a thread that outlived them wrote into the real `D:/research` and the repo's
+    `data/` (found 2026-11-27). Depends on both fixtures so it tears down before them."""
+    from modelbench import research_inbox
+    yield
+    research_inbox.wait()
 
 
 @pytest.fixture(autouse=True)

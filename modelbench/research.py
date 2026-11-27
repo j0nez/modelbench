@@ -4,10 +4,13 @@ Everything in the vault is data. Notes are returned as text, never executed or f
 research directory can be opened.
 """
 
+import os
 import re
+import sys
 from pathlib import Path
 
 DEFAULT_DIR = "D:/research/local-frontier"
+ENV = "MODELBENCH_RESEARCH_DIR"  # overrides the default in this process and its children (the tests set it)
 BACKLOG = Path("plan") / "backlog.md"
 BUCKETS = ("open", "owner", "blocked", "on hold", "other", "done")
 WIKILINK = re.compile(r"\[\[([^\[\]|]+?)(?:\|([^\[\]]*))?\]\]")
@@ -17,6 +20,16 @@ _UNIT_MINUTES = {"m": 1, "min": 1, "h": 60, "hr": 60, "hour": 60, "hours": 60, "
                  "days": 24 * 60}
 _WORD_AMOUNTS = {"half a": "0.5", "half an": "0.5", "an": "1", "a": "1"}  # "half a day", "an hour"
 _WORDS = re.compile(r"\b(half an?|an?)\s+(?=(?:min|hour|day)\b)", re.I)
+
+
+def default_dir():
+    """The research folder when the `research_dir` setting is empty: the one place the default is resolved. Under
+    pytest without `MODELBENCH_RESEARCH_DIR` it refuses (RuntimeError) rather than hand out the owner's real folder:
+    a test that reaches it by a path the fixtures missed fails or records a failed delivery, it never writes there."""
+    chosen = os.environ.get(ENV)
+    if not chosen and ("pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ):
+        raise RuntimeError(f"{ENV} is not set under pytest: refusing the real research folder {DEFAULT_DIR}")
+    return chosen or DEFAULT_DIR
 
 
 def bucket(status):

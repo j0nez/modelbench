@@ -22,7 +22,7 @@ def label(bucket):
 
 def research_dir():
     with app.store() as s:
-        return s.setting("research_dir") or research.DEFAULT_DIR
+        return s.setting("research_dir") or research.default_dir()
 
 
 def markdown(text):
