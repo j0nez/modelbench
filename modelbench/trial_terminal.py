@@ -51,6 +51,18 @@ def omp_goal_argv(omp_exe, workspace, goal, session_dir, model=None, thinking=No
     return argv
 
 
+def omp_session_argv(omp_exe, workspace, prompt, session_dir, model=None, thinking=None, system_prompt=None,
+                     tools=None):
+    """omp's TUI on a workspace with a first message (no `--goal`; ticket 40 checked this form): `omp --cwd W
+    --session-dir D [--model M] [--system-prompt FILE] [--tools a,b] "first message"`."""
+    argv = [str(omp_exe), "--cwd", str(workspace), "--session-dir", str(session_dir)]
+    for flag, value in (("--model", model), ("--thinking", thinking), ("--system-prompt", system_prompt),
+                        ("--tools", ",".join(tools) if tools else None)):
+        if value:
+            argv += [flag, str(value)]
+    return [*argv, "--no-title", prompt]
+
+
 def intervened(folder):
     """[{time, text}, ...]: every input typed into the trial's terminal after the start; empty when none."""
     path = Path(folder) / "intervened.jsonl"
@@ -96,14 +108,17 @@ def _render_line(line, columns):
 
 
 class Terminal:
-    def __init__(self, argv, cwd, folder, env=None, cols=120, rows=30):
+    def __init__(self, argv, cwd, folder, env=None, cols=120, rows=30, log_dir=None):
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._listeners = []
         self._screen = pyte.HistoryScreen(cols, rows, history=HISTORY, ratio=0.5)
         self._stream = pyte.Stream(self._screen)
-        self._log = open(self.folder / "terminal.log", "ab")
+        self.log_dir = Path(log_dir or folder)  # a loop keeps one terminal.log per session (ticket 28)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = self.log_dir / "terminal.log"
+        self._log = open(self.log_path, "ab")
         self._proc = PtyProcess.spawn([str(a) for a in argv], cwd=str(cwd), env=env, dimensions=(rows, cols))
         self._reader = threading.Thread(target=self._pump, daemon=True)
         self._reader.start()
@@ -157,9 +172,10 @@ class Terminal:
             if self.alive:
                 self._proc.setwinsize(rows, cols)
 
-    def send(self, data):
-        """Input from the page: goes to the program; anything but terminal reports marks the trial intervened."""
-        text = typed_text(data)
+    def send(self, data, harness=False):
+        """Input from the page: goes to the program; anything but terminal reports marks the trial intervened.
+        `harness=True` is the loop's own input (`/exit` ends a session, ticket 40): never an intervention."""
+        text = "" if harness else typed_text(data)
         if text:
             entry = {"time": datetime.now(UTC).isoformat(timespec="seconds"), "text": text}
             with open(self.folder / "intervened.jsonl", "a", encoding="utf-8") as f:
@@ -189,12 +205,12 @@ class Terminal:
         self._reader.join(timeout=3)
 
 
-def start(trial_id, argv, cwd, env=None, cols=120, rows=30, folder=None):
+def start(trial_id, argv, cwd, env=None, cols=120, rows=30, folder=None, log_dir=None):
     """Start a trial's terminal and keep it in the registry; a second live one for the same trial is refused."""
     existing = _terminals.get(str(trial_id))
     if existing and existing.alive:
         raise RuntimeError(f"trial {trial_id} already has a running terminal")
-    term = Terminal(argv, cwd, folder or config.trial_dir(trial_id), env=env, cols=cols, rows=rows)
+    term = Terminal(argv, cwd, folder or config.trial_dir(trial_id), env=env, cols=cols, rows=rows, log_dir=log_dir)
     _terminals[str(trial_id)] = term
     return term
 

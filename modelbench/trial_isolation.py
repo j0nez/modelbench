@@ -537,6 +537,12 @@ class Trial:
                                             model=options.pop("model", self.record["model"]), **options)
         return [*argv, "--no-title"]
 
+    def session_argv(self, prompt, **options):
+        """omp's TUI on the workspace with the trial's model and `prompt` as its first message (ticket 28), no title
+        calls (B122)."""
+        return trial_terminal.omp_session_argv(self.omp_exe, self.workspace, prompt, self.folder / "sessions",
+                                               model=options.pop("model", self.record["model"]), **options)
+
     def stop(self, status="done", error=None):
         """End the trial: the proxy, then the server (the memory guard's verdict when it stopped it). Only the first
         call does anything."""

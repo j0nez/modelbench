@@ -1,0 +1,32 @@
+name = "workflow-loop"
+version = 1
+description = "experiments/workflow-loop's sessions: a plan session, then per open task a work session and a read-only review session. Its checks, gate (reopen, block), fix tasks and model swap are ticket 39's and are not here"
+tools = []
+time_limit_s = 28800  # 8 h of running time; paused time does not count; 0 for none
+
+[[steps]]
+name = "plan"
+kind = "session"
+tools = ["read", "write", "edit", "bash"]
+prompt = "This is the planning session. Do not write game code. Read PROMPT.md. Write docs/PLAN.md, docs/ARCHITECTURE.md and docs/TASKS.md, TASKS.md last, one line per task in the form: - [ ] T01 short title : how to check it is done. Each task must fit one fresh session: touch at most 3 files per task. Then git add -A, git commit, and stop."
+
+[[steps]]
+name = "tasks"
+kind = "loop"
+task_file = "docs/TASKS.md"
+until = [
+    { kind = "sessions", n = 50 },
+    { kind = "no-open" },
+]
+
+[[steps.body]]
+name = "work"
+kind = "session"
+tools = ["read", "write", "edit", "bash"]
+prompt = "Start a new session. Your one task is {task} from docs/TASKS.md. Follow PROMPT.md. Do only this task, commit once, then stop."
+
+[[steps.body]]
+name = "review"
+kind = "session"
+tools = ["read", "bash"]
+prompt = "You review task {task} read-only. Read docs/ARCHITECTURE.md and the last commit's diff. Write docs/REVIEW.md: its first line exactly PASS or FAIL, then at most 5 concrete problems. Then stop."

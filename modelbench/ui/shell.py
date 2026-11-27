@@ -30,6 +30,7 @@ from .system import system_page
 from .trial_terminal import trial_terminal_page
 from .trial_view import trial_view_page, trials_page
 from .trials import trial_launch_page
+from .workflows import workflows_page
 
 ROUTES = {"/": home_page, "/chat": chat_page, "/chat/{chat_id}": chat_page, "/results": results_page,
           "/overview": overview_page, "/run/{run_id}": run_page,
@@ -37,7 +38,7 @@ ROUTES = {"/": home_page, "/chat": chat_page, "/chat/{chat_id}": chat_page, "/re
           "/models": models_page, "/servers": servers_page, "/profiles": profiles_page,
           "/profiles/{name}": profile_page, "/sweep/{sweep_id}": sweep_page, "/suites": suites_page,
           "/settings": settings_page, "/brain": brain_page, "/briefs": briefs_page, "/research": research_page,
-          "/trials": trials_page, "/trials/new": trial_launch_page,
+          "/trials": trials_page, "/trials/new": trial_launch_page, "/workflows": workflows_page,
           "/trials/clone/{clone_id}": trial_launch_page, "/trials/{trial_id}/terminal": trial_terminal_page,
           "/trials/{trial_id}": trial_view_page}
 
@@ -56,6 +57,7 @@ def nav_items(layout="one"):
             ("Analyze", "Results", "/results", "table_rows"), ("Analyze", "Overview", "/overview", "insights"),
             ("Analyze", "Compare", "/compare", "compare_arrows"),
             ("Setup", "Suites", "/suites", "science"), ("Setup", "Briefs", "/briefs", "lightbulb"),
+            ("Setup", "Workflows", "/workflows", "account_tree"),
             ("Setup", "System", "/system", "monitor_heart"),
             ("Setup", "Settings", "/settings", "settings")]
 

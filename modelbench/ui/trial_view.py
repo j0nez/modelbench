@@ -7,6 +7,11 @@ and the request log. A running trial's panels follow it every `LIVE_EVERY` secon
 `/trials` lists the trials with filters, diffs two of them and links to a clone (`/trials/clone/<id>`, the launcher
 filled in from the stored trial).
 
+A trial that runs several sessions (a loop, ticket 28) shows the session now running in the terminal and, beside it, the
+list of sessions so far (number, prompt, start, length, whether a commit was made); when a session ends the page
+switches to the next one by itself, and a finished session's screen replays from its `terminal.log`. The loop's
+controls: pause after this session, resume, stop after this session or now.
+
 Export with the analysis bundle (ticket 13) is not here: it waits on ticket 13.
 """
 
@@ -17,7 +22,7 @@ from fastapi.responses import FileResponse
 from nicegui import app as nice_app
 from nicegui import ui
 
-from .. import app, proxy, trial_stats, trial_terminal, trials
+from .. import app, proxy, trial_loop, trial_stats, trial_terminal, trials
 from .. import trial_view as data
 from .trial_terminal import terminal_panel, trial_settings
 
@@ -149,6 +154,62 @@ def _requests(run_id):
             ui.label("proxy changed: " + "; ".join(r["changed"])).classes("text-xs font-mono pl-4")
 
 
+MAX_REPLAY = 600_000  # bytes of a session's terminal.log the replay writes (its end, when longer)
+
+
+def _clock(stamp):
+    return (stamp or "")[11:19]
+
+
+def _loop_state(loop, ctrl=None):
+    if loop["state"] == "ended":
+        return f"loop stopped by {loop['stopped_by']}" if loop.get("stopped_by") else "loop ended"
+    if loop["state"] == "paused":
+        return "loop paused: no session runs until you resume"
+    asked = ctrl.pause_requested if ctrl is not None else loop.get("pause_requested")
+    return "loop running; it pauses after this session" if asked else "loop running"
+
+
+def _sessions(run_id, replay):
+    """The loop's sessions so far, the state and the controls (for a trial that ran several sessions)."""
+    loop = trial_loop.read(data.folder(run_id))
+    if loop is None:
+        return
+    ctrl = trial_loop.control(run_id)
+    ui.label("Sessions").classes("text-h6")
+    ui.label(_loop_state(loop, ctrl)).classes("text-sm font-bold").mark("trial-loop-state")
+    if loop.get("paused_s"):
+        ui.label(f"paused for {loop['paused_s']} s in all (not counted in the time limit)").classes("text-sm")
+    if ctrl is not None and loop["state"] != "ended":
+        with ui.row().classes("gap-2"):
+            ui.button("Pause after this session", on_click=ctrl.pause_after).props("dense no-caps").mark(
+                "trial-pause")
+            ui.button("Resume", on_click=ctrl.resume).props("dense no-caps").mark("trial-resume")
+            ui.button("Stop after this session", on_click=lambda: ctrl.stop("after")).props("dense no-caps").mark(
+                "trial-stop-after")
+            ui.button("Stop now", on_click=lambda: ctrl.stop("now")).props("dense no-caps color=negative").mark(
+                "trial-stop-now")
+    with ui.column().classes("gap-0").mark("trial-sessions"):
+        for s in loop["sessions"]:
+            commit = "no commit" if not s.get("commit") else "commit" + (" (its own)" if s.get("own_commit")
+                                                                         else " (the harness's, leftovers)")
+            length = f"{s['seconds']} s" if s.get("seconds") is not None else "running"
+            with ui.row().classes("items-center gap-2"):
+                ui.label(f"#{s['n']} {s['label']}: started {_clock(s['started'])}, {length}, "
+                         f"{s['end'] or 'running'}, {commit}").classes("text-sm font-mono")
+                if s.get("end") and s.get("log"):
+                    ui.button("replay", on_click=lambda _, n=s["n"], log=s["log"]: replay(n, log)).props(
+                        "flat dense no-caps").mark(f"trial-replay-{s['n']}")
+
+
+def _replay_text(run_id, rel):
+    root = data.folder(run_id).resolve()
+    path = (root / rel).resolve()
+    if root not in path.parents or not path.is_file():
+        return None
+    return path.read_bytes()[-MAX_REPLAY:].decode("utf-8", "replace")
+
+
 def trial_view_page(trial_id: str):
     with app.store() as s:
         run = s.run(int(trial_id)) if trial_id.isascii() and trial_id.isdigit() else None
@@ -167,14 +228,44 @@ def trial_view_page(trial_id: str):
         ui.link("clone", f"/trials/clone/{run_id}")
         ui.link("all trials", "/trials")
     # Export (ticket 24's last item) waits on ticket 13, the analysis bundle: no export control until it exists.
-    term = trial_terminal.get(str(run_id))
+    shown = {"term": None, "replay": None, "made": False}
     with ui.row().classes("w-full no-wrap gap-4 items-start"):
-        if term is not None:
-            with ui.column().classes("w-1/2"):
-                terminal_panel(term, height="60vh")
-        else:
-            ui.label("No live terminal; showing what the trial stored.").classes("text-sm")
+        box = ui.column().classes("w-1/2")
+
+        def show_live():
+            """The trial's live terminal; the next session's, once a loop has moved on to it."""
+            term = trial_terminal.get(str(run_id))
+            if shown["replay"] is not None or (shown["made"] and term is shown["term"]):
+                return
+            shown.update(term=term, made=True)
+            box.clear()
+            with box:
+                if term is not None:
+                    terminal_panel(term, height="60vh")
+                else:
+                    ui.label("No live terminal; showing what the trial stored.").classes("text-sm")
+
+        def replay(n, rel):
+            text = _replay_text(run_id, rel)
+            shown["replay"] = n
+            box.clear()
+            with box:
+                ui.label(f"Session {n}, replayed from its terminal.log").classes("text-sm font-bold")
+
+                def back():
+                    shown["replay"] = None
+                    show_live()
+                ui.button("back to the live terminal", on_click=back).props("flat dense no-caps")
+                if text is None:
+                    ui.label("Its terminal.log is not there.").classes("text-sm")
+                    return
+                xterm = ui.xterm({"scrollback": 5000, "disableStdin": True}).classes("w-full").style("height: 60vh")
+                ui.timer(0.5, lambda: xterm.write(text), once=True)
+
+        show_live()
         with ui.column().classes("flex-1 min-w-0"):
+            sessions = ui.refreshable(_sessions)
+            sessions(run_id, replay)
             shots = ui.refreshable(_screens)
             shots(run_id)
             with ui.expansion("Stats and gate verdict", value=True).classes("w-full"):
@@ -199,6 +290,8 @@ def trial_view_page(trial_id: str):
         ticks[0] += 1
         with app.store() as s:
             now = s.run(run_id)
+        sessions.refresh(run_id, replay)
+        show_live()
         shots.refresh(run_id)
         tree.refresh(run_id, lambda rel: _viewer(run_id, viewer, rel))
         log.refresh(run_id)

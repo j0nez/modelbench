@@ -201,7 +201,7 @@ def test_an_omp_that_crashes_ends_the_trial_failed_with_its_exit_code(served, mo
     assert state["status"] == "failed" and state["error"] == "omp exited with code 3"
 
 
-def test_a_step_the_workflow_lacks_or_a_workflow_of_several_steps_is_refused(served):
+def test_a_step_the_workflow_lacks_or_steps_with_different_models_are_refused(served):
     store = served
     with pytest.raises(RunError, match="no step 'plan'"):
         trials.enqueue(store, "threejs-voxel", "fake-9b", models={"plan": "4b"})
@@ -209,9 +209,10 @@ def test_a_step_the_workflow_lacks_or_a_workflow_of_several_steps_is_refused(ser
     two = {**one, "name": "two-steps", "steps": [*one["steps"], {**one["steps"][0], "name": "again"}]}
     workflows.folder("two-steps").mkdir(parents=True)
     (workflows.folder("two-steps") / workflows.FILE).write_text(tomli_w.dumps(two), encoding="utf-8")
-    with pytest.raises(RunError, match="one step"):
-        trials.enqueue(store, "threejs-voxel", "fake-9b", workflow="two-steps")
-    assert store.runs(status=("queued",)) == []
+    trials.enqueue(store, "threejs-voxel", "fake-9b", workflow="two-steps")  # several steps run now (ticket 28)
+    with pytest.raises(RunError, match="different models"):  # one server per trial; a model swap is ticket 39's
+        trials.enqueue(store, "threejs-voxel", "fake-9b", workflow="two-steps", models={"again": "4b"})
+    assert len(store.runs(status=("queued",))) == 1
 
 
 @pytest.mark.parametrize("field, value", [

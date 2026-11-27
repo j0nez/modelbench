@@ -96,9 +96,40 @@ def asset_path(brief, name):
     return brief["asset_paths"].get(name, f"assets/{name}")
 
 
-def save(brief, files=None):
-    """Write a brief's `brief.toml` and add `files` ({"references"|"assets": {filename: bytes}}). ValueError when the
-    name is not a plain name or its gate does not exist."""
+TEXT_PLACES = ("workspace", "references", "assets")  # where the editor reads, writes and removes files (ticket 28)
+
+
+def _place(name, rel):
+    """The file `rel` of brief `name` ('<place>/<path>' or its `system_prompt` file): its path, ValueError when it
+    leads outside the brief's folder or into a place the editor does not touch."""
+    target = _inside(root() / name, rel, "file")
+    top = target.relative_to((root() / name).resolve()).parts[0]
+    if top not in TEXT_PLACES and target.name != (load(name).get("system_prompt") or "\0"):
+        raise ValueError(f"file {rel!r}: the editor reads and writes {', '.join(TEXT_PLACES)} and the system prompt")
+    return target
+
+
+def read_text(name, rel):
+    """A text file of a brief for the editor: its text. ValueError for a path outside the brief or a binary file."""
+    path = _place(name, rel)
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"file {rel!r} is not a text file that can be read here: {exc}") from None
+
+
+def remove(name, rel):
+    """Remove one file of a brief (a reference, an asset, a workspace file)."""
+    path = _place(name, rel)
+    if not path.is_file():
+        raise ValueError(f"no file {rel!r} in brief {name}")
+    path.unlink()
+
+
+def save(brief, files=None, text_files=None):
+    """Write a brief's `brief.toml` and add `files` ({"references"|"assets": {filename: bytes}}) and `text_files`
+    ({"<place>/<path>" or the system prompt's file name: text}, the editor's text files: workspace files, the system
+    prompt). ValueError when the name is not a plain name or its gate does not exist, or a path leads outside."""
     name = brief.get("name", "")
     if not gates.NAME.match(name):
         raise ValueError(f"brief name {name!r}: lower-case letters, digits and dashes")
@@ -116,7 +147,13 @@ def save(brief, files=None):
     for key in ("system_prompt", "tools", "asset_paths"):
         if brief.get(key):
             data[key] = brief[key]
+    for rel in (text_files or {}):  # checked before anything is written
+        _inside(target, rel, "file")
     (target / "brief.toml").write_text(tomli_w.dumps(data, multiline_strings=True), encoding="utf-8")
+    for rel, text in (text_files or {}).items():
+        path = _inside(target, rel, "file")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
     for kind, named in (files or {}).items():
         if kind not in FOLDERS:
             raise ValueError(f"files go to {' or '.join(FOLDERS)}, not {kind}")

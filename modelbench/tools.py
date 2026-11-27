@@ -15,9 +15,12 @@ the repo keeps one copy.
 """
 
 import hashlib
+import re
 import shutil
 import tomllib
 from pathlib import Path
+
+import tomli_w
 
 LIBRARY = Path(__file__).parent / "library" / "tools"
 KINDS = ("script", "harness")
@@ -64,6 +67,31 @@ def load(name):
         source = Path(tool["source"])
         out["source_hash"] = tree_hash(source, SOURCE_SKIP) if source.is_dir() else None
     return out
+
+
+def save_script(name, description, definition, files):
+    """Make or change a script tool in the library (ticket 28's editor): `files` is {file name: text}, the files the
+    tool puts in the workspace's root. A harness tool is not edited here. ValueError for a bad name or file name."""
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name or ""):
+        raise ValueError(f"tool name {name!r}: lower-case letters, digits and dashes")
+    if not files:
+        raise ValueError("a script tool has one file or more")
+    if (LIBRARY / name / FILE).is_file() and load(name)["kind"] != "script":
+        raise ValueError(f"tool {name} is a {load(name)['kind']} tool: only script tools are edited here")
+    for filename in files:
+        if Path(filename).name != filename or filename in (FILE, ".", ".."):
+            raise ValueError(f"tool file {filename!r}: a plain file name, not tool.toml")
+    folder = LIBRARY / name
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in set(tomllib.loads((folder / FILE).read_text(encoding="utf-8")).get("files", [])
+                   if (folder / FILE).is_file() else []) - set(files):
+        (folder / old).unlink(missing_ok=True)  # a file the tool no longer has
+    for filename, text in files.items():
+        (folder / filename).write_text(text, encoding="utf-8", newline="\n")
+    (folder / FILE).write_text(tomli_w.dumps({"name": name, "kind": "script", "description": description,
+                                              "files": list(files), "definition": definition},
+                                             multiline_strings=True), encoding="utf-8")
+    return load(name)
 
 
 def copy(name, target):

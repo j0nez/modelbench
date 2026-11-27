@@ -1,0 +1,23 @@
+name = "deep-game-loop"
+version = 1
+description = "deep-game's loop: a plan session, then one fresh omp session per open task in docs/TASKS.md, each ended by the harness; stops when no task is open, after 40 sessions or after two sessions in a row with no commit (loop.ps1)"
+tools = []
+time_limit_s = 28800  # 8 h of running time; paused time does not count; 0 for none
+
+[[steps]]
+name = "build"
+kind = "loop"
+task_file = "docs/TASKS.md"
+first_name = "plan"
+first_prompt = 'This is the PLAN SESSION. Follow "Plan session" in @PROMPT.md'
+until = [
+    { kind = "sessions", n = 40 },
+    { kind = "no-open" },
+    { kind = "no-commit", n = 2 },
+]
+
+[[steps.body]]
+name = "work"
+kind = "session"
+tools = ["read", "write", "edit", "bash"]
+prompt = "This is a WORK SESSION. Your task is {task} from docs/TASKS.md and nothing else. Follow your system prompt. Background: @PROMPT.md"

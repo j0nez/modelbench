@@ -4,8 +4,11 @@ A trial is a run of kind `trial` in the queue, queued by `enqueue` (the launcher
 it, so their records are the same): its config names the brief, the workflow, the profile, the arm (the model per
 step, the changes, the ticked tools), notes and tags. When the worker takes it, `execute` builds the trial folder
 `<home>/trials/<run id>/` (`prepare_folder`), starts the trial's server, proxy and omp settings (ticket 19's `Trial`),
-then omp in goal mode under the trial's terminal (ticket 20), and waits until omp exits, the run is cancelled, or the
-memory guard ends it (its `on_abort` stops the terminal).
+then the workflow's steps one after the other (`trial_loop.Runner`, ticket 28): each session is omp in goal mode or in
+the TUI under the trial's terminal (ticket 20), ended by the harness the way ticket 40 found (`trial_session`), a loop
+repeating its sessions until its stop condition holds. The trial ends when the steps are done, the run is cancelled,
+the owner stops it, the time limit (running time, not paused time) or a hung session ends it, or the memory guard
+ends it (its `on_abort` stops the terminal).
 
 The trial folder keeps copies of what it ran with, each with its hash, listed in `copies.json` and in `run.json`:
 `brief/` (the brief's folder), `gate.json` (the gate resolved, with what it builds on), `workflow.toml`, `tools/<name>/`
@@ -38,6 +41,7 @@ from . import (
     request,
     runs,
     tools,
+    trial_loop,
     trial_stats,
     trial_terminal,
     workflows,
@@ -117,7 +121,7 @@ def prepare_folder(folder, brief_name, workflow_name, chosen):
     git.commit_all(workspace, FIRST_COMMIT)
     _write_json(folder / COPIES, copies)
     system_prompt = src / brief["system_prompt"] if brief["system_prompt"] else None
-    return {"workspace": workspace, "system_prompt": system_prompt, "goal": workflow["steps"][0]["goal"],
+    return {"workspace": workspace, "system_prompt": system_prompt, "goal": workflow["steps"][0].get("goal"),
             "copies": copies, "harness": tools.harness(placed)}
 
 
@@ -149,13 +153,14 @@ def enqueue(store, brief, profile, workflow="one-session", models=None, changes=
         raise RunError(f"the arm's network is true or false, not {changes['network']!r}")
     network = changes["network"] if "network" in changes else bool(b["network"])
     steps = [s["name"] for s in w["steps"]]
-    if len(steps) > 1:  # nothing would run the later steps yet: refused rather than silently left out
-        raise RunError(f"workflow {workflow!r} has {len(steps)} steps; a trial runs a workflow of one step until a "
-                       "later ticket runs several (28, 39)")
     models = dict(models or {})
     if unknown := [s for s in models if s not in steps]:
         raise RunError(f"workflow {workflow!r} has no step {unknown[0]!r}; its steps: {', '.join(steps)}")
     models = {s: models.get(s) or p["model"] for s in steps}
+    if len(set(models.values())) > 1:  # one server per trial: a model swap between steps is ticket 39's
+        different = ", ".join(sorted(set(models.values())))
+        raise RunError(f"workflow {workflow!r}: its steps have different models ({different}"
+                       "); a trial runs one model until a later ticket swaps models between steps (39)")
     for name in models.values():
         if store.model(name) is None:
             raise RunError(f"no model {name!r}; `modelbench models` lists them")
@@ -227,59 +232,68 @@ def _wait_exit(term, timeout=5.0):
     return term.exit_code
 
 
-def execute(store, run_id, probe=None, poll=0.5):
-    """Run a queued trial: its folder, its server, proxy and omp settings, then omp in goal mode under the trial's
-    terminal until omp exits, the run is cancelled or the memory guard ends it. The run ends done (omp exited with
-    0), cancelled, aborted-memory, failed (omp exited with another code, or anything went wrong: the error is kept on
-    the run and in trial.json, and the queue goes on with the next run) or interrupted (Ctrl+C), and so does its
-    trial.json."""
+def execute(store, run_id, probe=None, poll=None):
+    """Run a queued trial: its folder, its server, proxy and omp settings, then the workflow's steps (see the module).
+    The run ends done (the steps ran, or the time limit, a hung session or the owner's stop ended them), cancelled,
+    aborted-memory, failed (omp exited with a code but 0, or anything went wrong: the error is kept on the run and in
+    trial.json, and the queue goes on with the next run) or interrupted (Ctrl+C), and so does its trial.json."""
     run = store.run(run_id)
     cfg = run["config"]
     folder = config.trial_dir(run_id)
     store.update_run(run_id, status="running", started_at=time.time())
     manifest.record(store, run_id)
-    trial = term = None
+    trial = runner = None
     status, error, result = "failed", None, {}
     try:
         built = prepare_folder(folder, cfg["brief"], cfg["workflow"], cfg["arm"]["tools"])
         exe = omp_exe(store)
-        step = workflows.load(cfg["workflow"])["steps"][0]
+        workflow = workflows.load(cfg["workflow"])
+        step = workflow["steps"][0]
         trial = Trial(store.path, str(run_id), store.server_by_id(run["server_id"])["name"],
                       cfg["arm"]["models"][step["name"]], built["workspace"], exe, folder=folder, ctx=run["ctx"],
                       flags=cfg["flags"], changes=cfg["arm"]["changes"].get("omp"), request=cfg["request"],
                       probe=probe, network=bool(cfg.get("network")), harness_tools=built["harness"],
                       brain_home=ti.brain_home_for(folder, built["harness"]))
-        stoppers = []
-        trial.on_abort(lambda reason: [t.stop() for t in stoppers])  # the memory guard stops omp's terminal
+        trial.on_abort(lambda reason: runner and runner.abort())  # the memory guard stops omp's terminal
         trial.start()
         result["server_run"] = trial.run_id
         copies = {**built["copies"], "agent": {"path": "agent", "hash": tools.tree_hash(folder / "agent")}}
         _write_json(folder / COPIES, copies)
-        argv = trial.goal_argv(built["goal"], system_prompt=built["system_prompt"])
-        argv = [*argv_of(exe), *argv[1:]]  # a stub omp in the tests is a Python script
-        store.update_run(run_id, command=argv)
-        term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder)
-        stoppers.append(term)
-        status = None
+
+        def start(session, prompt, log_dir, goal, first):
+            """One session's terminal: omp in goal mode, or in the TUI with a first message (ticket 28)."""
+            if goal:
+                argv = trial.goal_argv(prompt, system_prompt=built["system_prompt"])
+            else:
+                argv = trial.session_argv(prompt, system_prompt=built["system_prompt"],
+                                          tools=session.get("tools", list(workflows.DEFAULT_TOOLS)))
+            argv = [*argv_of(exe), *argv[1:]]  # a stub omp in the tests is a Python script
+            if first:
+                store.update_run(run_id, command=argv)
+            return trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder,
+                                        log_dir=log_dir)
+
         limit = cfg.get("time_limit_s")  # the one stored at queueing (0 for none), so a later edit of the workflow
         if limit is None:  # cannot change it; a trial queued before ticket 34 has none stored
-            limit = workflows.load(cfg["workflow"])["time_limit_s"]
-        deadline = time.monotonic() + limit if limit else None
-        while term.alive and not trial.wait(poll):
-            if store.run(run_id)["cancel_requested"]:
-                status, error = "cancelled", "cancelled while it ran"
-                break
-            if deadline and time.monotonic() >= deadline:  # omp may sit idle at its prompt after its goal (run 298)
-                # done on purpose, whatever omp's exit code is: the limit is how the trial ends, not a failure; the
-                # code of the omp we killed says nothing (the gate judges what exists)
-                status, error = "done", None
-                result["end"], result["time_limit_s"] = "time", limit
-                break
+            limit = workflow["time_limit_s"]
+        runner = trial_loop.Runner(
+            folder, built["workspace"], workflow, start, Git(folder / "git"), gate=lambda: run_gate(folder),
+            control=trial_loop.register(run_id), cancelled=lambda: bool(store.run(run_id)["cancel_requested"]),
+            aborted=lambda: trial.wait(0), limit=limit, poll=poll)
+        outcome = runner.run()
+        result["loop"] = outcome["loop"]
+        if outcome["end"] in ("time", "hung", "stopped"):
+            # done on purpose, whatever omp's exit code is: the limit (or the owner's stop) is how the trial ends,
+            # not a failure; the code of the omp we killed says nothing (the gate judges what exists)
+            result["end"] = outcome["end"]
+            if outcome["end"] == "time":
+                result["time_limit_s"] = outcome["time_limit_s"]
+        if runner.guard_stopped:  # the guard's own verdict is written a moment after it stopped the terminal
+            trial.wait(30)
         if trial.wait(0) and _state(folder).get("status") == "aborted-memory":
             status, error = "aborted-memory", _state(folder).get("error")
-        elif status is None:  # omp ended by itself: done only when it says it succeeded
-            code = _wait_exit(term)
-            status, error = ("done", None) if code == 0 else ("failed", f"omp exited with code {code}")
+        else:
+            status, error = outcome["status"] or "failed", outcome["error"]
     except KeyboardInterrupt:
         status, error = "interrupted", "stopped by Ctrl+C"
         raise
@@ -289,7 +303,8 @@ def execute(store, run_id, probe=None, poll=0.5):
         error = str(exc) if isinstance(exc, (RunError, Refused, procs.Busy, runs.MemoryGuard)) and str(exc) else \
             f"{type(exc).__name__}: {exc}"
     finally:
-        _end(store, run_id, folder, trial, term, status, error, result)
+        trial_loop.forget(run_id)
+        _end(store, run_id, folder, trial, runner.term if runner else None, status, error, result)
 
 
 def _end(store, run_id, folder, trial, term, status, error, result):
