@@ -351,11 +351,12 @@ class Runner:
             return True
         if not self.control.pause_requested:
             return False
-        self.state, self.control.paused = "paused", True
+        self.state = "paused"
         began = time.monotonic()
         pause = {"start": _now(), "end": None}
         self.pauses.append(pause)
         self.save()
+        self.control.paused = True  # after the record says so: whoever sees it paused reads "paused" in loop.json
         try:
             while self.control.pause_requested and not self.control.stop_requested:
                 if self._abort:
@@ -369,8 +370,9 @@ class Runner:
         finally:
             self.paused_s += time.monotonic() - began
             pause["end"] = _now()
-            self.state, self.control.paused = "running", False
+            self.state = "running"
             self.save()
+            self.control.paused = False
         if self.control.stop_requested:
             self.stopped_by = STOPPED
             return True
