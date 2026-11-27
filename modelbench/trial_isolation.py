@@ -531,6 +531,10 @@ class Trial:
         """Whether the trial ended (stopped, or ended by the memory guard) within `timeout` seconds."""
         return self._ended.wait(timeout)
 
+    def busy(self):
+        """Whether the model server is working on a request of this trial now (a long prefill prints nothing in omp)."""
+        return bool(self.proxy and getattr(self.proxy, "in_flight", 0))
+
     def goal_argv(self, goal, **options):
         """omp in goal mode on the workspace with the trial's model, no title calls (B122), no `--config` overlay."""
         argv = trial_terminal.omp_goal_argv(self.omp_exe, self.workspace, goal, self.folder / "sessions",

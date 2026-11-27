@@ -16,8 +16,11 @@ seeds the ones the home lacks. A trial keeps the copy it ran with; the editor (t
   `{kind = "no-commit", n}` (n sessions in a row left the workspace as it was) and `{kind = "gate"}` (the brief's gate
   passes); `sessions` and `no-commit` are looked at after every session, `no-open` and `gate` when a round is over
   (a review in the body follows its work session). `first_prompt` (named `first_name`, default "first") is one
-  session that stands for the whole first round (deep-game's plan session). In a prompt `{task}` is the next open
-  task id of `task_file`, fixed for the round, and `{n}` the session's number.
+  session that stands for the whole first round (deep-game's plan session); with `first_while_missing = "<file>"` it
+  runs in every round for as long as that workspace file does not exist (loop.ps1: the plan session while
+  docs/DESIGN.md is missing). A loop must end: one with no `sessions` or `no-commit` condition needs a time limit.
+  `env` (a table at the top) is added to omp's environment in every session (`PI_EDIT_VARIANT = "replace"`).
+  In a prompt `{task}` is the next open task id of `task_file`, fixed for the round, and `{n}` the session's number.
 
 Not the sessions suite's harness settings (`quality/workflow.py`), which the glossary does not call a workflow.
 """
@@ -34,6 +37,7 @@ LIBRARY = gates.LIBRARY / "workflows"
 STEP_KINDS = ("omp-session", "session", "loop")
 STOPS = ("turn", "goal")  # how a session step is over
 CONDITIONS = ("sessions", "no-open", "no-commit", "gate")
+BOUNDS = ("sessions", "no-commit")  # the conditions that end any loop; the others depend on the agent's work
 DEFAULT_TOOLS = ("read", "write", "edit", "bash")  # loop.ps1's four
 OPEN_TASK = re.compile(r"^[ \t]*-[ \t]*\[ \][ \t]*(\S+)", re.MULTILINE)
 FILE = "workflow.toml"
@@ -61,6 +65,13 @@ def folder(name):
 def _whole(value, what, least=0):
     if isinstance(value, bool) or not isinstance(value, int) or value < least:
         raise ValueError(f"{what} is a whole number of {least} or more, not {value!r}")
+
+
+def _inside(file, what):
+    """ValueError for a workspace file name that leads outside the workspace."""
+    file = str(file or "")
+    if file and (file.startswith(("/", "\\")) or ":" in file or ".." in file.replace("\\", "/").split("/")):
+        raise ValueError(f"{what} {file!r} leads outside the workspace")
 
 
 def _check_session(step, inside=""):
@@ -104,8 +115,10 @@ def _check_loop(step):
     file = str(step.get("task_file") or "")
     if (any(c["kind"] == "no-open" for c in until) or any("{task}" in s["prompt"] for s in body)) and not file.strip():
         raise ValueError(f"{where}: `no-open` and `{{task}}` read a workspace file: name it as task_file")
-    if file and (file.startswith(("/", "\\")) or ":" in file or ".." in file.replace("\\", "/").split("/")):
-        raise ValueError(f"{where}: task_file {file!r} leads outside the workspace")
+    for key in ("task_file", "first_while_missing"):
+        _inside(step.get(key), f"{where}: {key}")
+    if step.get("first_while_missing") and not step.get("first_prompt"):
+        raise ValueError(f"{where}: first_while_missing needs a first_prompt")
 
 
 def _check_step(step):
@@ -137,6 +150,14 @@ def validate(workflow):
         raise ValueError(f"time_limit_s is whole seconds, 0 for none, not {limit!r}")
     if len({s.get("name") for s in steps}) < len(steps):
         raise ValueError("each step has its own name")
+    for step in steps:
+        if step["kind"] == "loop" and limit == 0 and not any(c["kind"] in BOUNDS for c in step["until"]):
+            raise ValueError(f"step {step['name']!r}: a loop with no time limit needs a `sessions` or `no-commit` "
+                             "stop condition: `no-open` and `gate` alone can leave it running for ever")
+    env = workflow.get("env") or {}
+    if not isinstance(env, dict) or not all(
+            re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(k)) and isinstance(v, str) for k, v in env.items()):
+        raise ValueError("env is a table of NAME = \"text\" omp's process gets")
     for name in workflow.get("tools") or []:
         tools.load(name)  # KeyError for a tool the library lacks
 

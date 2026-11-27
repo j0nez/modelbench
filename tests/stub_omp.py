@@ -63,7 +63,7 @@ def tui(args, goal):
         content = [{"type": "text", "text": text}]
         put({"type": "message", "message": {"role": role, "stopReason": stop, "content": content}})
 
-    put({"type": "session", "argv": args})
+    put({"type": "session", "argv": args, "env": {"PI_EDIT_VARIANT": os.environ.get("PI_EDIT_VARIANT")}})
     say("user", text=message)
     provider, model = opt["--model"].split("/", 1)
     base = yaml.safe_load((agent / "models.yml").read_text(encoding="utf-8"))["providers"][provider]["baseUrl"]
@@ -95,7 +95,7 @@ def tui(args, goal):
         tid = task.group(1)
         text = tasks.read_text(encoding="utf-8")
         tasks.write_text(text.replace(f"- [ ] {tid}", f"- [x] {tid}"), encoding="utf-8")
-        (cwd / f"done-{tid}.txt").write_text("done\n", encoding="utf-8")
+        (cwd / f"done-{re.sub(r'[^A-Za-z0-9_.-]', '_', tid)}.txt").write_text("done\n", encoding="utf-8")
         changed = True
     if changed and os.environ.get("STUB_TUI_COMMIT") == "1":
         git = ["git", "-c", "core.autocrlf=false", "-c", "user.name=stub", "-c", "user.email=stub@x", "-C", str(cwd)]

@@ -40,12 +40,13 @@ def draft_of(workflow):
             steps.append({"kind": "loop", "name": step["name"], "task_file": step.get("task_file", ""),
                           "first_name": step.get("first_name", "plan") if step.get("first_prompt") else "plan",
                           "first_prompt": step.get("first_prompt", ""),
+                          "first_while_missing": step.get("first_while_missing", ""),
                           "sessions": until.get("sessions", {}).get("n", 0), "no_open": "no-open" in until,
                           "no_commit": until.get("no-commit", {}).get("n", 0), "gate": "gate" in until,
                           "body": [draft_session(s) for s in step["body"]]})
     return {"name": workflow["name"], "description": workflow.get("description", ""),
             "time_limit_s": workflow.get("time_limit_s", 0), "tools": list(workflow.get("tools", [])),
-            "steps": steps}
+            "env": " ".join(f"{k}={v}" for k, v in workflow.get("env", {}).items()), "steps": steps}
 
 
 def _session_of(d):
@@ -77,9 +78,20 @@ def workflow_of(draft):
                 step["task_file"] = d["task_file"].strip()
             if d["first_prompt"].strip():
                 step.update(first_name=d["first_name"].strip() or "first", first_prompt=d["first_prompt"])
+                if d["first_while_missing"].strip():
+                    step["first_while_missing"] = d["first_while_missing"].strip()
             steps.append(step)
-    return {"name": draft["name"].strip(), "description": draft["description"], "tools": draft["tools"],
-            "time_limit_s": _whole(draft["time_limit_s"]), "steps": steps}
+    workflow = {"name": draft["name"].strip(), "description": draft["description"], "tools": draft["tools"],
+                "time_limit_s": _whole(draft["time_limit_s"]), "steps": steps}
+    env = {}
+    for word in draft.get("env", "").split():
+        key, eq, value = word.partition("=")
+        if not eq:
+            raise ValueError(f"environment: {word!r} is not NAME=value")
+        env[key] = value
+    if env:
+        workflow["env"] = env
+    return workflow
 
 
 def workflows_page(name: str | None = None):
@@ -95,7 +107,7 @@ def workflows_page(name: str | None = None):
         ui.link("new workflow", "/workflows")
     try:
         draft = draft_of(workflows.load(name)) if name else {
-            "name": "", "description": "", "time_limit_s": 0, "tools": [], "steps": []}
+            "name": "", "description": "", "time_limit_s": 0, "tools": [], "env": "", "steps": []}
     except (KeyError, ValueError) as exc:
         ui.label(f"Cannot open {name}: {exc}").classes("text-sm text-negative")
         return
@@ -111,6 +123,8 @@ def workflows_page(name: str | None = None):
     bind(ui.number("time limit in seconds of running time (0: none; paused time does not count)",
                    value=draft["time_limit_s"], min=0, precision=0).classes("w-96").mark("wf-time-limit"),
          draft, "time_limit_s", _whole)
+    bind(ui.input("environment for omp (NAME=value, separated by spaces; deep-game: PI_EDIT_VARIANT=replace)",
+                  value=draft["env"]).classes("w-full").mark("wf-env"), draft, "env")
     bind(ui.select(tools.names(), label="tools every trial of it gets ticked", multiple=True, value=draft["tools"])
          .classes("w-96").mark("wf-tools"), draft, "tools", list)
 
@@ -154,6 +168,9 @@ def workflows_page(name: str | None = None):
                     with ui.row().classes("items-end gap-2"):
                         bind(ui.input("first session's name", value=d["first_name"]).classes("w-48").mark(
                             f"{p}-first-name"), d, "first_name")
+                        bind(ui.input("run it in every round while this workspace file is missing (empty: first round "
+                                      "only)", value=d["first_while_missing"], placeholder="docs/DESIGN.md").classes(
+                            "w-96").mark(f"{p}-first-while-missing"), d, "first_while_missing")
                     bind(ui.textarea("first-round prompt (one session in place of the first round; leave empty for "
                                      "none)", value=d["first_prompt"]).classes("w-full").mark(
                         f"{p}-first-prompt"), d, "first_prompt")
@@ -181,7 +198,8 @@ def workflows_page(name: str | None = None):
             "dense no-caps").mark("wf-add-session")
         ui.button("Add loop step", on_click=lambda: (
             draft["steps"].append({"kind": "loop", "name": "", "task_file": "", "first_name": "plan",
-                                   "first_prompt": "", "sessions": 0, "no_open": False, "no_commit": 0,
+                                   "first_prompt": "", "first_while_missing": "", "sessions": 0,
+                                   "no_open": False, "no_commit": 0,
                                    "gate": False, "body": []}), steps_view.refresh())).props(
             "dense no-caps").mark("wf-add-loop")
 

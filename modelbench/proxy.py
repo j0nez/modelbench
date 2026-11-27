@@ -89,6 +89,8 @@ class RequestProxy:
         self.upstream, self.rules, self.log_file = upstream.rstrip("/"), rules, log_file
         self.client = httpx.Client(trust_env=False, timeout=httpx.Timeout(10.0, read=None))
         self.lock = threading.Lock()
+        self._open = 0  # requests being served now
+        self._open_lock = threading.Lock()
         self.server = ThreadingHTTPServer((host, 0), self._handler())
         self.server.daemon_threads = True
         self.thread = None
@@ -113,6 +115,16 @@ class RequestProxy:
     def _log(self, row):
         _append(self.lock, self.log_file, row)
 
+    @property
+    def in_flight(self):
+        """How many requests are open right now (sent on, answer not finished): the model is working on them."""
+        with self._open_lock:
+            return self._open
+
+    def _count(self, change):
+        with self._open_lock:
+            self._open += change
+
     def _handler(self):
         proxy = self
 
@@ -121,6 +133,13 @@ class RequestProxy:
                 pass
 
             def _pass(self):
+                proxy._count(1)
+                try:
+                    self._serve()
+                finally:
+                    proxy._count(-1)
+
+            def _serve(self):
                 t0, started = time.perf_counter(), datetime.now(UTC)
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 received = forwarded = None

@@ -6,6 +6,7 @@ marks the trial intervened (`<folder>/intervened.jsonl`), resizes and terminal r
 import json
 import re
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -197,6 +198,14 @@ class Terminal:
     @property
     def exit_code(self):
         return None if self.alive else self._proc.exitstatus
+
+    def wait_exit(self, timeout=5.0):
+        """The exit code once the process is gone (the pty reports it a moment after the process ends), None when
+        it still runs or reports none within `timeout` seconds."""
+        deadline = time.monotonic() + timeout
+        while self.exit_code is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return self.exit_code
 
     def stop(self):
         """End the process and its children (omp starts tools, shells and servers of its own)."""

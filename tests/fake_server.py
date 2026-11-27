@@ -162,6 +162,8 @@ def main():
     parser.add_argument("-m", "--model")
     parser.add_argument("--ttft-ms", type=float, default=40)
     parser.add_argument("--itl-ms", type=float, default=10)
+    parser.add_argument("--delay-ms", type=float, default=0,
+                        help="hold every chat completion this long before it is answered (a long prefill)")
     parser.add_argument("--cache-n", type=int, default=0)
     parser.add_argument("--reasoning", type=int, default=0)
     parser.add_argument("--empty-answer", action="store_true", help="stream only reasoning, then finish with stop")
@@ -254,6 +256,8 @@ def main():
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append(body)
             record({"path": self.path, "body": body})
+            if args.delay_ms and "chat/completions" in self.path:
+                time.sleep(args.delay_ms / 1000)
             mode = args.mode
             if self.path == "/tokenize" and mode == "llamacpp" and strata is None:
                 self.reply(200, {"tokens": list(range(len(body["content"].split())))})

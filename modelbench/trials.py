@@ -53,6 +53,7 @@ from .adapters import argv_of
 from .quality.gitrepo import Git
 from .runs import RunError
 from .trial_isolation import STATE, Refused, Trial, check_changes
+from .trial_session import HUNG_END, STOPPED, TIME
 
 COPIES = "copies.json"
 VERDICT = "verdict.json"  # the gate's result on the workspace, in the trial folder
@@ -239,14 +240,6 @@ def mark(run_id, status, error):
         _write_json(folder / STATE, {**state, "status": status, "error": error, "ended": time.time()})
 
 
-def _wait_exit(term, timeout=5.0):
-    """omp's exit code once the process is gone (the pty reports it a moment after the process ends)."""
-    deadline = time.monotonic() + timeout
-    while term.exit_code is None and time.monotonic() < deadline:
-        time.sleep(0.05)
-    return term.exit_code
-
-
 def execute(store, run_id, probe=None, poll=None):
     """Run a queued trial: its folder, its server, proxy and omp settings, then the workflow's steps (see the module).
     The run ends done (the steps ran, or the time limit, a hung session or the owner's stop ended them), cancelled,
@@ -288,8 +281,9 @@ def execute(store, run_id, probe=None, poll=None):
             argv = [*argv_of(exe), *argv[1:]]  # a stub omp in the tests is a Python script
             if first:
                 store.update_run(run_id, command=argv)
-            term = trial_terminal.start(str(run_id), argv, built["workspace"], env=trial.env, folder=folder,
-                                        limits=limits, log_dir=log_dir)
+            env = {**trial.env, **workflow.get("env", {})}  # the workflow's own (loop.ps1's PI_EDIT_VARIANT)
+            term = trial_terminal.start(str(run_id), argv, built["workspace"], env=env, folder=folder, limits=limits,
+                                        log_dir=log_dir)
             if first:
                 limits.watch()  # one watch for every session: each omp joins the same job
             return term
@@ -300,14 +294,16 @@ def execute(store, run_id, probe=None, poll=None):
         runner = trial_loop.Runner(
             folder, built["workspace"], workflow, start, Git(folder / "git"), gate=lambda: run_gate(folder),
             control=trial_loop.register(run_id), cancelled=lambda: bool(store.run(run_id)["cancel_requested"]),
-            aborted=lambda: trial.wait(0), limit=limit, poll=poll)
+            busy=trial.busy, limit=limit, poll=poll)
+        if trial.wait(0):  # the memory guard ended the trial before the runner existed
+            runner.abort()
         outcome = runner.run()
         result["loop"] = outcome["loop"]
-        if outcome["end"] in ("time", "hung", "stopped"):
+        if outcome["end"] in (TIME, HUNG_END, STOPPED):
             # done on purpose, whatever omp's exit code is: the limit (or the owner's stop) is how the trial ends,
             # not a failure; the code of the omp we killed says nothing (the gate judges what exists)
             result["end"] = outcome["end"]
-            if outcome["end"] == "time":
+            if outcome["end"] == TIME:
                 result["time_limit_s"] = outcome["time_limit_s"]
         if runner.guard_stopped:  # the guard's own verdict is written a moment after it stopped the terminal
             trial.wait(30)

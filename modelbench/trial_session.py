@@ -12,7 +12,9 @@ ends every session. The rule of ticket 40:
 - The stop action is `/exit` plus Enter, sent as the harness's own input (never an intervention); omp exits at once
   with code 0 and writes `session_exit`. Alive `EXIT_WAIT` seconds later, `Terminal.stop()` kills it.
 - Hung = the terminal printed nothing for `HUNG` seconds and the session has no end entry: `/exit`, the trial ends
-  "hung". Ticket 34's time limit stays the outer wall. (Do not run omp with `--motion none`: a thinking omp would look
+  "hung". A request of the trial open at the request proxy is activity: a long prefill prints nothing (finding F169,
+  89 s to the first token of a 45k prompt), so the clock only runs while the server is idle.
+  Ticket 34's time limit stays the outer wall. (Do not run omp with `--motion none`: a thinking omp would look
   silent.)
 
 Also here: the turn budget of a session step (`max_turns` assistant messages) and the interrupts the loop passes in
@@ -27,6 +29,12 @@ SETTLE = 5.0  # seconds of a silent terminal after an end entry
 HUNG = 120.0  # seconds of a silent terminal with no end entry
 EXIT_WAIT = 10.0  # seconds a polite /exit gets before the process is killed
 POLL = 0.5
+
+# How a session ends, the strings `loop.json` keeps (one place for them; the loop and the launcher import these).
+EXITED, GOAL_COMPLETED, STALLED, STOP, TURNS, HUNG_END = "exited", "goal-completed", "stalled", "stop", "turns", "hung"
+# What the loop passes in as an interrupt: the run was cancelled, the memory guard stopped it, the time limit ran out,
+# the owner stopped it now.
+CANCELLED, ABORTED, TIME, STOPPED = "cancelled", "aborted", "time", "stopped"
 EXIT_INPUT = "/exit\r"
 
 
@@ -88,36 +96,40 @@ class SessionLog:
         """The end entry this session has, or None: 'goal-completed', 'stalled' (a goal session that stopped without
         completing it) or 'stop' (a plain session's turn is over)."""
         if self.goal_completed:
-            return "goal-completed"
+            return GOAL_COMPLETED
         if self.last == ("assistant", "stop"):
-            return "stalled" if goal else "stop"
+            return STALLED if goal else STOP
         return None
 
 
-def wait_end(term, log, goal=False, max_turns=0, interrupt=lambda: None, poll=POLL, clock=time.monotonic):
-    """Wait until the session in `term` is over: the reason (see the module). 'exited' omp ended by itself,
-    'goal-completed' / 'stalled' / 'stop' the end entry and a settled terminal, 'turns' the budget is used up,
-    'hung' nothing printed for HUNG seconds; or whatever `interrupt()` returns (a reason, or None)."""
+def wait_end(term, log, goal=False, max_turns=0, interrupt=lambda: None, poll=POLL, clock=time.monotonic,
+             busy=lambda: False):
+    """Wait until the session in `term` is over: the reason (see the module). `EXITED` omp ended by itself,
+    `GOAL_COMPLETED` / `STALLED` / `STOP` the end entry and a settled terminal, `TURNS` the budget is used up
+    (an end entry on the last turn counts as that end), `HUNG_END` nothing printed for HUNG seconds; or whatever
+    `interrupt()` returns (a reason, or None). `busy()` says the model server is working on a request of this trial:
+    a long prefill prints nothing, so it counts as activity (finding F169: 89 s to a first token), not as a hang."""
     size, changed = -1, clock()
     while True:
-        if not term.alive:
-            return "exited"
-        if reason := interrupt():
+        if reason := interrupt():  # before the exit: the memory guard stops the terminal, and that is its verdict
             return reason
+        if not term.alive:
+            return EXITED
         try:
             now = term.log_path.stat().st_size
         except OSError:
             now = size
-        if now != size:
+        if now != size or busy():
             size, changed = now, clock()
         log.read()
-        if max_turns and log.assistants >= max_turns:
-            return "turns"
         silent = clock() - changed
-        if (end := log.ended(goal)) and silent >= SETTLE:
+        end = log.ended(goal)
+        if end and silent >= SETTLE:
             return end
+        if max_turns and log.assistants >= max_turns and not end:
+            return TURNS
         if silent >= HUNG and not end:
-            return "hung"
+            return HUNG_END
         time.sleep(poll)
 
 
@@ -131,8 +143,6 @@ def close(term, log):
             time.sleep(0.05)
     if term.alive:
         term.stop()
-    deadline = time.monotonic() + 5
-    while term.exit_code is None and time.monotonic() < deadline:
-        time.sleep(0.05)
+    code = term.wait_exit()
     log.read()
-    return {"exit_code": term.exit_code, "clean": term.exit_code == 0 and log.exited}
+    return {"exit_code": code, "clean": code == 0 and log.exited}

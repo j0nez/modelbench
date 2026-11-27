@@ -7,7 +7,13 @@ and the request log. A running trial's panels follow it every `LIVE_EVERY` secon
 `/trials` lists the trials with filters, diffs two of them and links to a clone (`/trials/clone/<id>`, the launcher
 filled in from the stored trial).
 
-\1\2\n"""
+A trial that runs several sessions (a loop, ticket 28) shows the session now running in the terminal and, beside it, the
+list of sessions so far (number, prompt, start, length, whether a commit was made); when a session ends the page
+switches to the next one by itself, and a finished session's screen replays from its `terminal.log`. The loop's
+controls: pause after this session, resume, stop after this session or now.
+
+A trial that did not reach the research inbox (ticket 41) shows why, with a retry.
+"""
 
 import json
 
@@ -156,6 +162,14 @@ def _clock(stamp):
     return (stamp or "")[11:19]
 
 
+def _commit_text(s):
+    if s.get("commit") is None and s.get("end"):  # the trial ended in it: omp may have written on, git was not read
+        return "commit not checked (the trial ended in it)"
+    if not s.get("commit"):
+        return "no commit"
+    return "commit (its own)" if s.get("own_commit") else "commit (the harness's, leftovers)"
+
+
 def _loop_state(loop, ctrl=None):
     if loop["state"] == "ended":
         return f"loop stopped by {loop['stopped_by']}" if loop.get("stopped_by") else "loop ended"
@@ -186,8 +200,7 @@ def _sessions(run_id, replay):
                 "trial-stop-now")
     with ui.column().classes("gap-0").mark("trial-sessions"):
         for s in loop["sessions"]:
-            commit = "no commit" if not s.get("commit") else "commit" + (" (its own)" if s.get("own_commit")
-                                                                         else " (the harness's, leftovers)")
+            commit = _commit_text(s)
             length = f"{s['seconds']} s" if s.get("seconds") is not None else "running"
             with ui.row().classes("items-center gap-2"):
                 ui.label(f"#{s['n']} {s['label']}: started {_clock(s['started'])}, {length}, "

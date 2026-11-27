@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import tomllib
+from pathlib import Path
 
 import pytest
 from conftest import FAKE, FIXTURES, TESTS, FakeProbe
@@ -54,7 +55,7 @@ def anyio_backend():
 def loop_workflow(name="t-loop", until=None, limit=0, body_extra=None, first=True, **loop):
     """A loop workflow like deep-game's, saved in the home: plan session, then a work session per open task."""
     step = {"name": "build", "kind": "loop", "task_file": "docs/TASKS.md",
-            "until": until or [{"kind": "no-open"}],
+            "until": until or [{"kind": "no-open"}, {"kind": "sessions", "n": 20}],  # a loop must be bounded
             "body": [{"name": "work", "kind": "session", "tools": ["read", "bash"],
                       "prompt": "WORK SESSION. Your task is {task} from docs/TASKS.md.", **(body_extra or {})}]}
     if first:
@@ -81,10 +82,14 @@ def record(run_id):
     return trial_loop.read(config.trial_dir(run_id))
 
 
-def first_entry(run_id, session):
-    """The `session` entry the stub wrote for a session: its command line."""
+def entry_of(run_id, session):
+    """The `session` entry the stub wrote for a session: its command line and the environment it was given."""
     path = config.trial_dir(run_id) / "sessions" / session["session_file"]
-    return json.loads(path.read_text(encoding="utf-8").splitlines()[0])["argv"]
+    return json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+
+
+def first_entry(run_id, session):
+    return entry_of(run_id, session)["argv"]
 
 
 def message_of(argv):
@@ -365,20 +370,23 @@ def test_stop_while_paused_ends_the_trial(served, monkeypatch):
     assert len(record(run_id)["sessions"]) == 1
 
 
-def test_cancelling_a_loop_between_sessions_cancels_the_trial(served):
+def test_cancelling_a_loop_cancels_the_trial_inside_the_session_that_runs(served, monkeypatch):
     store = served
+    monkeypatch.setenv("STUB_TUI_WORK", "5")  # every session runs five seconds: the cancel lands inside the second
     loop_workflow()
     run_id = queue(store)
 
     def hand():
-        wait_for(lambda: (r := trial_loop.read(config.trial_dir(run_id))) and len(r["sessions"]) >= 1)
+        wait_for(lambda: (r := trial_loop.read(config.trial_dir(run_id))) and len(r["sessions"]) >= 2)
         with Store(store.path) as other:
             worker.cancel(other, run_id)
 
     threading.Thread(target=hand, daemon=True).start()
     result = run(store, run_id)
     assert result["status"] == "cancelled" and "gate" not in result["result"]
-    assert len(record(run_id)["sessions"]) < 4
+    first, second = record(run_id)["sessions"]  # the first ended on its own; the second was cut off by the cancel
+    assert first["end"] == "stop" and second["end"] == "cancelled" and second["commit"] is None
+    assert record(run_id)["stopped_by"] == "cancelled"
 
 
 # how a session ends (ticket 40's rule)
@@ -536,6 +544,7 @@ def test_deep_game_loop_runs_on_the_deep_game_brief(served, monkeypatch):
     assert message_of(work) == ("This is a WORK SESSION. Your task is T02 from docs/TASKS.md and nothing else. "
                                 "Follow your system prompt. Background: @PROMPT.md")
     assert work[work.index("--tools") + 1] == "read,write,edit,bash"
+    assert all(entry_of(run_id, s)["env"]["PI_EDIT_VARIANT"] == "replace" for s in sessions)  # loop.ps1 sets it
 
 
 # the pages
@@ -675,3 +684,297 @@ async def test_the_trial_page_follows_a_running_loop_and_its_buttons_pause_and_r
         thread.join(60)
         monitor.stop()
     assert store.run(run_id)["status"] == "done"
+
+
+# review fixes: the runner on fake terminals (no process), and the rules the review asked for
+
+class FakeTerm:
+    """A terminal that is already gone (its omp ended by itself) unless it is told to stay."""
+
+    def __init__(self, folder, alive=False, deaf=False, code=0):
+        self.log_path = Path(folder) / "terminal.log"  # never written: the size is unreadable, as before output
+        self._alive, self.deaf, self.code, self.stopped, self.sent = alive, deaf, code, 0, []
+
+    @property
+    def alive(self):
+        return self._alive
+
+    @property
+    def exit_code(self):
+        return None if self._alive else self.code
+
+    def stop(self):
+        self.stopped += 1
+        self._alive = self.deaf  # a deaf one does not die
+
+    def wait_exit(self, timeout=5.0):
+        return self.exit_code
+
+    def send(self, data, harness=False):
+        self.sent.append(data)
+
+
+class FakeGit:
+    def __init__(self):
+        self.n, self.commits = 0, []
+
+    def text(self, cwd, *args):
+        return f"h{self.n}"
+
+    def commit_all(self, cwd, message):
+        self.commits.append(message)
+        self.n += 1
+
+
+def loop_step(**changes):
+    step = {"name": "build", "kind": "loop", "task_file": "docs/TASKS.md", "first_name": "plan",
+            "first_prompt": "PLAN SESSION", "until": [{"kind": "sessions", "n": 9}, {"kind": "no-open"}],
+            "body": [{"name": "work", "kind": "session", "prompt": "Your task is {task}"}]}
+    step.update(changes)
+    return step
+
+
+def plans_and_works(ws, prompt):
+    """What the stub omp does to the workspace, without a process."""
+    if "PLAN" in prompt:
+        (ws / "docs").mkdir(exist_ok=True)
+        (ws / "docs" / "TASKS.md").write_text("- [ ] T01 a\n- [ ] T02 b\n", encoding="utf-8")
+        (ws / "docs" / "DESIGN.md").write_text("design\n", encoding="utf-8")
+    elif m := re.search(r"task is (\S+)", prompt):
+        tasks = ws / "docs" / "TASKS.md"
+        tasks.write_text(tasks.read_text(encoding="utf-8").replace(f"- [ ] {m.group(1)}", f"- [x] {m.group(1)}"),
+                         encoding="utf-8")
+
+
+def fake_runner(tmp_path, steps=None, starter=plans_and_works, term=None, **kw):
+    ws, folder = tmp_path / "ws", tmp_path / "trial"
+    ws.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    git, prompts = FakeGit(), []
+
+    def start(step, prompt, log_dir, goal, first):
+        prompts.append(prompt)
+        if starter:
+            starter(ws, prompt)
+        return term(log_dir) if term else FakeTerm(log_dir)
+
+    workflow = {"name": "w", "steps": steps or [loop_step()]}
+    runner = trial_loop.Runner(folder, ws, workflow, start, git, poll=0.01, **kw)
+    return runner, ws, git, prompts
+
+
+@pytest.mark.parametrize("task_id", ["../../x", "src/a.py", "T1:", "a*b", "C:\\x", "..", "a b|c", "x" * 200, "?"])
+def test_a_task_id_becomes_a_safe_folder_name(task_id):
+    name = trial_loop.folder_name(f"work-{task_id}")
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,60}", name), name
+    assert trial_loop.folder_name(task_id) and re.fullmatch(r"[A-Za-z0-9_-]{1,60}", trial_loop.folder_name(task_id))
+
+
+def test_task_ids_from_the_task_file_cannot_leave_or_break_the_session_folders(served, monkeypatch):
+    """The ids are what the model wrote in docs/TASKS.md: `../../x`, `src/a.py`, `T1:` and `a*b` stay as they are in
+    the record, and the session folders under `loop/` have names that cannot leave the trial or fail on Windows."""
+    store = served
+    monkeypatch.setenv("STUB_TUI_TASKS", "../../x,src/a.py,T1:,a*b")
+    loop_workflow()
+    run_id = queue(store)
+    result = run(store, run_id)
+    assert result["status"] == "done", result["error"]
+    folder = config.trial_dir(run_id)
+    sessions = record(run_id)["sessions"]
+    assert [s["task"] for s in sessions] == [None, "../../x", "src/a.py", "T1:", "a*b"]  # the raw ids stay
+    names = sorted(p.name for p in (folder / "loop").iterdir())
+    assert len(names) == 5 and all(re.fullmatch(r"\d\d-[A-Za-z0-9_-]+", n) for n in names), names
+    assert all((folder / s["log"]).is_file() and (folder / "loop") in (folder / s["log"]).parents for s in sessions)
+    assert not (folder / "x").exists() and not (folder.parent / "x").exists()
+
+
+@pytest.mark.parametrize("until, limit, ok", [
+    ([{"kind": "no-open"}], 0, False),
+    ([{"kind": "gate"}], 0, False),
+    ([{"kind": "no-open"}, {"kind": "gate"}], 0, False),
+    ([{"kind": "no-open"}], 3600, True),
+    ([{"kind": "gate"}], 60, True),
+    ([{"kind": "no-open"}, {"kind": "sessions", "n": 5}], 0, True),
+    ([{"kind": "gate"}, {"kind": "no-commit", "n": 2}], 0, True),
+])
+def test_a_loop_must_be_bounded_by_sessions_or_no_commit_or_a_time_limit(served, until, limit, ok):
+    step = {"name": "build", "kind": "loop", "task_file": "docs/TASKS.md", "until": until,
+            "body": [{"name": "work", "kind": "session", "prompt": "Your task is {task}"}]}
+    workflow = {"name": "bounded", "description": "", "time_limit_s": limit, "tools": [], "steps": [step]}
+    if ok:
+        assert workflows.save(workflow)["name"] == "bounded"
+    else:
+        with pytest.raises(ValueError, match="time limit"):
+            workflows.save(workflow)
+
+
+def test_a_workflow_keeps_its_environment_and_the_plan_condition_and_refuses_a_bad_environment(served):
+    from modelbench.ui import workflows as editor
+    deep = workflows.load("deep-game-loop")
+    assert deep["env"] == {"PI_EDIT_VARIANT": "replace"}  # loop.ps1's
+    assert deep["steps"][0]["first_while_missing"] == "docs/DESIGN.md"
+    again = editor.workflow_of(editor.draft_of(deep))  # the editor does not lose either
+    assert again["env"] == deep["env"] and again["steps"][0]["first_while_missing"] == "docs/DESIGN.md"
+    for bad in ({"lower": "x"}, {"A B": "x"}, {"A": 1}):
+        with pytest.raises(ValueError, match="env"):
+            workflows.save({**deep, "name": "bad-env", "env": bad})
+    with pytest.raises(ValueError, match="outside"):
+        workflows.save({**deep, "name": "bad-plan", "steps": [{**deep["steps"][0], "first_while_missing": "../x"}]})
+
+
+def test_the_plan_session_runs_only_while_the_design_file_is_missing(tmp_path):
+    """loop.ps1: `$plan = -not (Test-Path docs\\DESIGN.md)` before every session."""
+    step = loop_step(first_while_missing="docs/DESIGN.md")
+    runner, ws, git, prompts = fake_runner(tmp_path / "fresh", [step])
+    out = runner.run()
+    assert prompts == ["PLAN SESSION", "Your task is T01", "Your task is T02"] and out["end"] == "done"
+    assert runner.stopped_by == "no-open"
+
+    again, ws, git, prompts = fake_runner(tmp_path / "planned", [step])
+    (ws / "docs").mkdir()  # the workspace was planned before: no plan session
+    (ws / "docs" / "DESIGN.md").write_text("design\n", encoding="utf-8")
+    (ws / "docs" / "TASKS.md").write_text("- [ ] T07 left\n", encoding="utf-8")
+    again.run()
+    assert prompts == ["Your task is T07"]
+
+    stuck, ws, git, prompts = fake_runner(tmp_path / "stuck", [loop_step(
+        first_while_missing="docs/DESIGN.md", until=[{"kind": "sessions", "n": 3}])], starter=None)
+    stuck.run()  # a plan session that writes no design is run again, as loop.ps1 does, until the loop's own bound
+    assert prompts == ["PLAN SESSION"] * 3 and stuck.stopped_by == "sessions"
+
+
+def test_without_the_condition_the_first_prompt_runs_once(tmp_path):
+    runner, ws, git, prompts = fake_runner(tmp_path, [loop_step()])
+    runner.run()
+    assert prompts.count("PLAN SESSION") == 1
+
+
+def test_loop_json_is_written_even_when_a_page_holds_it_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(trial_loop, "SAVE_WAIT", 0.001)
+    monkeypatch.setattr(trial_loop, "SAVE_TRIES", 3)
+    runner, ws, git, prompts = fake_runner(tmp_path)
+    runner.save()
+    path = runner.folder / trial_loop.FILE
+    with open(path, "rb"):  # a reader: Windows refuses to replace a file that is open
+        with pytest.raises(PermissionError):
+            os.replace(path, path.with_name("other"))  # (the hold is real)
+        runner.state = "paused"
+        runner.save()  # does not raise, and the page's next read has it
+    assert trial_loop.read(runner.folder)["state"] == "paused"
+    assert not (runner.folder / (trial_loop.FILE + ".tmp")).exists()
+
+    def refuse(self, *a, **kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(trial_loop.Path, "write_text", refuse)
+    runner.state = "ended"
+    runner.save()  # never fails the trial: the record is a view of it
+    monkeypatch.undo()
+    assert trial_loop.read(runner.folder)["state"] == "paused"
+
+
+def test_a_session_that_ends_the_trial_is_not_committed_or_stopped_here(tmp_path):
+    """Cancelled, the time limit or the owner's stop: omp may still write until `trials._end` stops it, so the harness
+    reads no git for that session and does not kill its terminal."""
+    flag = {"on": False}
+    runner, ws, git, prompts = fake_runner(
+        tmp_path, starter=lambda ws, prompt: flag.update(on=True),
+        term=lambda d: FakeTerm(d, alive=True), cancelled=lambda: flag["on"])
+    out = runner.run()
+    assert out["status"] == "cancelled" and out["end"] == "cancelled" and runner.stopped_by == "cancelled"
+    (session,) = runner.sessions
+    assert session["end"] == "cancelled" and session["commit"] is None and session["own_commit"] is None
+    assert git.commits == []  # no leftovers commit
+    assert runner.term.stopped == 0 and runner.term.alive  # `trials._end` stops it, after the limits looked
+    assert trial_loop.read(runner.folder)["sessions"][0]["commit"] is None
+
+
+def test_the_memory_guard_stopping_the_terminal_is_aborted_not_exited(tmp_path):
+    """The guard stops omp's terminal: the session reads as the guard's, whatever the trial's own state says."""
+    holder = {}
+    runner, ws, git, prompts = fake_runner(tmp_path, term=lambda d: holder.setdefault("t", FakeTerm(d, alive=True)))
+    threading.Timer(0.15, lambda: runner.abort()).start()
+    out = runner.run()
+    assert out["status"] is None and out["end"] == "aborted" and runner.stopped_by == "aborted"
+    assert runner.sessions[0]["end"] == "aborted" and holder["t"].stopped == 1
+
+
+def test_the_previous_terminal_is_gone_before_the_next_session_starts(tmp_path):
+    runner, *_ = fake_runner(tmp_path)
+    runner.term = FakeTerm(tmp_path, alive=True)
+    runner._retire()
+    assert runner.term.stopped == 1 and not runner.term.alive
+    runner.term = FakeTerm(tmp_path, alive=True, deaf=True)
+    with pytest.raises(RuntimeError, match="does not end"):
+        runner._retire()
+
+
+class FakeLog:
+    def __init__(self, assistants, last):
+        self.assistants, self.last = assistants, last
+
+    def read(self):
+        return self
+
+    def ended(self, goal):
+        return trial_session.STOP if self.last == ("assistant", "stop") else None
+
+
+def test_a_session_that_ends_on_its_last_turn_ends_by_its_end_entry_not_by_the_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(trial_session, "SETTLE", 0.0)
+    term = FakeTerm(tmp_path, alive=True)
+    ended = trial_session.wait_end(term, FakeLog(2, ("assistant", "stop")), max_turns=2, poll=0.01)
+    assert ended == "stop"  # `/exit` follows, the polite end
+    assert ended in trial_loop.POLITE
+    working = trial_session.wait_end(term, FakeLog(2, ("assistant", "toolUse")), max_turns=2, poll=0.01)
+    assert working == "turns"  # still working when the budget is used up: cut off
+
+
+def test_a_request_open_at_the_proxy_is_not_a_hung_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(trial_session, "SETTLE", 0.1)
+    monkeypatch.setattr(trial_session, "HUNG", 0.3)
+    term = FakeTerm(tmp_path, alive=True)
+    t0 = time.monotonic()
+    assert trial_session.wait_end(term, FakeLog(0, None), poll=0.02) == "hung"
+    quiet = time.monotonic() - t0
+    t0 = time.monotonic()
+    served_until = t0 + 0.9  # a long prefill: the terminal prints nothing, the server is busy
+    ended = trial_session.wait_end(term, FakeLog(0, None), poll=0.02, busy=lambda: time.monotonic() < served_until)
+    assert ended == "hung" and time.monotonic() - t0 >= 0.9 + 0.3 - 0.05 and quiet < 0.8
+
+
+def test_a_silent_session_with_a_slow_request_open_is_not_hung_until_the_request_is_answered(served, monkeypatch):
+    """F169: 89 s to a first token. The stub is silent while the fake server takes 4 s to answer its request."""
+    store = served
+    store.set_server_flags("fake-llama", ["--mode", "llamacpp", "--load-seconds", "0.1", "--delay-ms", "4000"])
+    monkeypatch.setattr(trial_session, "HUNG", 1.5)
+    monkeypatch.setenv("STUB_TUI_HANG", "1")  # no end entry, nothing printed
+    loop_workflow()
+    run_id = queue(store)
+    result = run(store, run_id)
+    (session,) = record(run_id)["sessions"]
+    assert result["result"]["end"] == "hung" and session["end"] == "hung"
+    assert session["seconds"] >= 4.0 + 1.5 - 0.5, session["seconds"]  # not 1.5 s after the start
+
+
+def test_paused_time_is_not_counted_toward_the_time_limit(tmp_path):
+    runner, *_ = fake_runner(tmp_path, limit=3)
+    runner.t0 -= 7.0  # seven seconds since the trial started ...
+    runner.paused_s = 5.0  # ... five of them paused
+    assert runner.active_seconds() < 3 and runner._interrupt() is None
+    runner.t0 -= 2.0  # two seconds more of running
+    assert runner._interrupt() == "time"
+
+
+@pytest.mark.parametrize("how", ["stopped", "time"])
+def test_a_session_cut_by_the_limit_or_the_owners_stop_leaves_git_alone(tmp_path, how):
+    hook = {}
+    runner, ws, git, prompts = fake_runner(tmp_path, term=lambda d: FakeTerm(d, alive=True),
+                                           starter=lambda ws, prompt: hook["cut"](), limit=2)
+
+    def spent():
+        runner.t0 -= 5  # the limit ran out while the session worked
+
+    hook["cut"] = (lambda: runner.control.stop("now")) if how == "stopped" else spent
+    out = runner.run()
+    assert out["end"] == how and git.commits == [] and runner.sessions[0]["commit"] is None
+    assert runner.term.stopped == 0
