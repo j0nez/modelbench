@@ -13,6 +13,7 @@ only a model the app loaded itself is unloaded; the server process is never touc
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -62,9 +63,9 @@ def argv_of(exe):
     return [sys.executable, "-u", str(exe)] if str(exe).endswith(".py") else [str(exe)]
 
 
-def _popen(command):
+def _popen(command, env=None):
     return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            creationflags=NO_WINDOW)
+                            creationflags=NO_WINDOW, env=env)
 
 
 class ManagedServer:
@@ -95,6 +96,10 @@ class ManagedServer:
 
     def command(self):
         raise NotImplementedError
+
+    def environment(self):
+        """The environment the server starts with: None for the app's own."""
+        return None
 
     def ready(self):
         """One readiness probe: whether the model is loaded and the server serves."""
@@ -186,7 +191,7 @@ class ManagedServer:
         command = self.command()
         self.capture.event("start: " + subprocess.list2cmdline(command))
         self.started = time.monotonic()
-        self.proc = _popen(command)
+        self.proc = _popen(command, self.environment())
         self.capture.attach(self.proc, self.source)
 
     def wait_ready(self, timeout):
@@ -416,6 +421,90 @@ class PolyStrataServer(LlamaServer):
             self.tail.stop()
             self.tail = None
         return code
+
+
+def _halves(flags):
+    """A flag list split at its first `--`: (before, after)."""
+    flags = list(flags)
+    if "--" not in flags:
+        return flags, []
+    cut = flags.index("--")
+    return flags[:cut], flags[cut + 1:]
+
+
+class ProStrataServer(LlamaServer):
+    """Pro-Strata (`unbiased-strata.exe`, the server row's exe) as the app's child process: a llama-server front end
+    that reads the vocabulary and chat template from the GGUF and starts a strata engine for the weights (it picks
+    `strata.exe` itself for Qwen4-35B-A3B). Readiness, `/props`, `/tokenize` and the `timings` are llama-server's.
+
+    Its command line has two halves: front-end (llama-server) options, then `--` and the engine's. A run's flags may
+    have both: the server row's and the profile's are merged by `merge` into one list with a single `--`. The adapter
+    writes `-m`, `--host`, `--port` and `--no-webui` before the front end's half, `--engine strata-poly` when the flags
+    name no engine, and `--model` and `--max-context` (the run's context) at the start of the engine's half.
+
+    Pro-Strata keeps its packs, expert profiles and saved conversations under `%LOCALAPPDATA%/pro-strata`, so the
+    server starts with LOCALAPPDATA set to a folder of the app's: the app's own `--ps-data DIR` front-end flag (taken
+    out of the command), else `data_dir` (`<MODELBENCH_HOME>/prostrata`). Packs are made once per model and are large:
+    point every server row at the same folder. Stopping ends the process tree, which skips the save of what the engine
+    learned about the model that Ctrl+C would do."""
+    kind = "prostrata"
+    source = "unbiased-strata"
+    FIXED = ["--no-webui"]
+    DATA_FLAG = "--ps-data"
+    VERSION = re.compile(r"Pro-Strata-v(\d+(?:\.\d+)+)")
+
+    def __init__(self, exe, launch, capture, data_dir):
+        super().__init__(exe, launch, capture)
+        self.default_data = Path(data_dir)
+
+    @staticmethod
+    def merge(*sources):
+        """Flag lists (the server row's, the profile's), each perhaps with its own `--`, as one: every front-end half,
+        then `--` and every engine half, each in the order given."""
+        front, engine = [], []
+        for flags in sources:
+            before, after = _halves(flags)
+            front += before
+            engine += after
+        return [*front, "--", *engine] if engine else front
+
+    @classmethod
+    def version(cls, exe):
+        """`Pro-Strata <version>` from the release folder the exe sits in, or None."""
+        found = cls.VERSION.search(Path(exe).resolve().as_posix())
+        return f"Pro-Strata {found.group(1)}" if found else None
+
+    def _parts(self):
+        """(front-end flags without the app's own, engine flags, the data folder)."""
+        before, engine = _halves(self.launch.flags)
+        front, data = [], self.default_data
+        it = iter(before)
+        for flag in it:
+            if flag == self.DATA_FLAG:
+                data = Path(next(it, ""))
+            else:
+                front.append(flag)
+        if "--engine" not in front:
+            front = ["--engine", "strata-poly", *front]
+        return front, engine, data
+
+    def command(self):
+        launch = self.launch
+        front, engine, _ = self._parts()
+        return [*self.exe, "-m", str(launch.model), "--host", launch.host, "--port", str(launch.port), *self.FIXED,
+                *front, "--", "--model", str(launch.model), "--max-context", str(launch.ctx), *engine]
+
+    @property
+    def data_dir(self):
+        return self._parts()[2]
+
+    def environment(self):
+        return {**os.environ, "LOCALAPPDATA": str(self.data_dir)}
+
+    def ensure_loaded(self):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.capture.event(f"LOCALAPPDATA={self.data_dir}")
+        super().ensure_loaded()
 
 
 class BmoeServer(ManagedServer):

@@ -181,7 +181,8 @@ def _models():
 
 # servers
 
-KINDS = ["llamacpp", "bmoe-server", "bmoe-cli", "ollama", "lmstudio", "lemonade", "llama-bench", "polystrata"]
+KINDS = ["llamacpp", "bmoe-server", "bmoe-cli", "ollama", "lmstudio", "lemonade", "llama-bench", "polystrata",
+         "prostrata"]
 
 
 def servers_page():

@@ -435,6 +435,25 @@ MIGRATIONS = [
     DROP TABLE servers;
     ALTER TABLE servers_new RENAME TO servers;
     """,
+    """
+    -- servers.kind gains prostrata: Pro-Strata's front end (unbiased-strata.exe), which starts a strata engine
+    CREATE TABLE servers_new (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('llamacpp', 'bmoe-server', 'bmoe-cli', 'ollama', 'lmstudio', 'lemonade',
+                                           'llama-bench', 'polystrata', 'prostrata')),
+        exe TEXT NOT NULL,          -- for Ollama its ollama.exe, for LM Studio its lms CLI (used, never started),
+                                    -- for PolyStrata its terminal folder, for Pro-Strata its unbiased-strata.exe
+        host TEXT NOT NULL DEFAULT '127.0.0.1',
+        port INTEGER,               -- NULL for a CLI runner
+        flags TEXT NOT NULL DEFAULT '[]',   -- JSON list, added to every start
+        notes TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO servers_new (id, name, kind, exe, host, port, flags, notes)
+        SELECT id, name, kind, exe, host, port, flags, notes FROM servers;
+    DROP TABLE servers;
+    ALTER TABLE servers_new RENAME TO servers;
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"

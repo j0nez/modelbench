@@ -13,7 +13,8 @@ import psutil
 # Ollama and LM Studio aren't here: they idle in the tray with no model loaded, and the app uses them only when the
 # owner chooses them.
 MODEL_PROCESSES = {"llama-server.exe", "bmoe-server.exe", "bmoe-cli.exe", "llama-bench.exe", "lemond.exe",
-                   "llama-server", "bmoe-server", "bmoe-cli", "llama-bench", "lemond"}
+                   "llama-server", "bmoe-server", "bmoe-cli", "llama-bench", "lemond",
+                   "unbiased-strata.exe", "strata.exe", "strata-poly.exe", "strata-dsv41.exe"}  # Pro-Strata, PolyStrata
 
 
 class Busy(RuntimeError):

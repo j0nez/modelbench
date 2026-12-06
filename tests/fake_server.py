@@ -13,7 +13,8 @@ as reasoning_content); llama mode ends with a `timings` block, bmoe mode logs a 
 the words of the messages. A whole answer to a request with `tools` calls the first tool with `{}` (arguments as a
 JSON string, as llama.cpp sends them), and answers in text once the last message is a tool result; without tools it
 answers a RULER needle's number when the last message holds one, else "ok". --version prints a version line and exits.
---record appends JSON lines to FILE: {"argv": [...]} at the start, then {"path": ..., "body": ...} per POST.
+--record appends JSON lines to FILE: {"argv": [...], "localappdata": ...} at the start, then {"path": ..., "body": ...}
+per POST.
 --script FILE plays a scripted agent: FILE is JSON {marker: [reply, ...]}; a whole answer to a conversation whose
 first user message holds `marker` is the reply at the index of the assistant messages so far, either
 {"calls": [[name, arguments], ...]} or {"content": text} ("done" past the end), with an optional "finish_reason"
@@ -41,6 +42,7 @@ in --load-seconds:
 
 import argparse
 import json
+import os
 import re
 import sys
 import threading
@@ -194,7 +196,7 @@ def main():
             strata = json.load(f)
         args, rest = parser.parse_known_args([*sys.argv[1:], *strata["args"]])
         args.mode = "llamacpp"
-    record({"argv": sys.argv[1:]})
+    record({"argv": sys.argv[1:], "localappdata": os.environ.get("LOCALAPPDATA")})
     if strata is not None:
         record({"config": strata})
     known = args.models.split(",")

@@ -25,6 +25,7 @@ from .adapters import (
     NotReady,
     OllamaServer,
     PolyStrataServer,
+    ProStrataServer,
     ServerExited,
     argv_of,
     bmoe_cli_command,
@@ -37,10 +38,12 @@ from .procs import Busy
 from .store import Store
 
 ADAPTERS = {"llamacpp": LlamaServer, "bmoe-server": BmoeServer, "ollama": OllamaServer, "lmstudio": LmStudioServer,
-            "lemonade": LemonadeServer, "polystrata": PolyStrataServer}
+            "lemonade": LemonadeServer, "polystrata": PolyStrataServer,
+            "prostrata": ProStrataServer}
 FAMILIES = {"llamacpp": "llamacpp", "bmoe-server": "bmoe", "bmoe-cli": "bmoe", "ollama": "llamacpp",
             "lmstudio": "llamacpp", "lemonade": "llamacpp", "llama-bench": "llamacpp",
-            "polystrata": "llamacpp"}  # PolyStrata's server stands in for llama-server's API and log
+            "polystrata": "llamacpp",  # PolyStrata's server stands in for llama-server's API and log
+            "prostrata": "llamacpp"}  # Pro-Strata's front end is a llama-server
 VERSION_ARGS = {"lmstudio": ["version"]}  # `lms version`; the others take --version
 CHECK_PROMPT = "Name three primary colours, one word each."
 DEFAULT_CTX = 4096
@@ -55,6 +58,8 @@ def server_version(argv, kind=None):
     """The first line `<exe> --version` prints (both streams), or None; PolyStrata's from its engine's BUILD.json."""
     if kind == "polystrata":
         return PolyStrataServer.version(argv[0])
+    if kind == "prostrata":  # no --version: the release folder names it
+        return ProStrataServer.version(argv[0])
     try:
         done = subprocess.run([*argv, *VERSION_ARGS.get(kind, ["--version"])], capture_output=True, text=True,
                               timeout=30, creationflags=NO_WINDOW, encoding="utf-8", errors="replace")
@@ -94,6 +99,14 @@ def served_name(model, kind):
     return (model.get("served_as") or {}).get(kind) or model["name"]
 
 
+def start_flags(server, flags):
+    """The flags a start of `server` gets: its own, then the run's. Pro-Strata's are merged so its front-end and
+    engine halves stay on their sides of one `--`."""
+    if server["kind"] == "prostrata":
+        return ProStrataServer.merge(server["flags"], flags)
+    return [*server["flags"], *flags]
+
+
 def make_adapter(server, model, argv, launch, capture):
     """The adapter for a server row: bmoe-server gets the app's own settings folder, a server that serves many models
     the model's name there."""
@@ -102,6 +115,8 @@ def make_adapter(server, model, argv, launch, capture):
         return cls(argv, launch, capture, config.home() / "bmoe-data")
     if kind == "polystrata":  # its configs, engine logs and tokenizers in the app's folder; the model's served name
         return cls(argv, launch, capture, config.home() / "polystrata", served_name(model, kind))
+    if kind == "prostrata":  # LOCALAPPDATA (its packs and caches) in the app's folder unless --ps-data names one
+        return cls(argv, launch, capture, config.home() / "prostrata")
     if cls.serves_many:
         return cls(argv, launch, capture, served_name(model, kind))
     return cls(argv, launch, capture)
@@ -141,7 +156,7 @@ class Session:
             self.server, self.model = resolve(store, server_name, model_name, ADAPTERS)
         self.argv = argv_of(self.server["exe"])
         self.launch = Launch(Path(self.model["path"]), ctx or self.model["ctx"] or DEFAULT_CTX, self.server["host"],
-                             port or self.server["port"], [*self.server["flags"], *flags])
+                             port or self.server["port"], start_flags(self.server, flags))
         self.system_prompt, self.template, self.template_file = system_prompt or None, None, None
         if self.system_prompt:
             if self.server["kind"] != "llamacpp":
@@ -472,7 +487,7 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
     server, model = store.server_by_id(run["server_id"]), store.model_by_id(run["model_id"])
     argv = argv_of(server["exe"])
     launch = Launch(Path(model["path"]), run["ctx"], server["host"], config.get("port") or server["port"],
-                    [*server["flags"], *config.get("flags", [])])
+                    start_flags(server, config.get("flags", [])))
     capture = LogCapture(store.path, run_id, run["family"])
     adapter = make_adapter(server, model, argv, launch, capture)
     store.update_run(run_id, status="running", started_at=time.time(), command=adapter.command())
