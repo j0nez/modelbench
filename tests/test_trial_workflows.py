@@ -330,7 +330,7 @@ def anyio_backend():
 
 
 # How omp 19 takes `--system-prompt`: the real omp on the fake server, through a trial folder, as ticket 19's proof. It
-# starts no model; it runs only when MODELBENCH_OMP names omp.exe (`$env:MODELBENCH_OMP = 'D:\omp\omp.exe'`).
+# starts no model; it runs only when MODELBENCH_OMP names omp.exe (`$env:MODELBENCH_OMP = 'C:\tools\omp\omp.exe'`).
 
 OMP = os.environ.get("MODELBENCH_OMP")
 MARKER = "TRIAL22-SYSTEM-PROMPT"

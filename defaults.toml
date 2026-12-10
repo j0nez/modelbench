@@ -1,6 +1,11 @@
 # What `modelbench init` puts into a new database. Only what isn't there yet is imported: once a server or setting
 # exists, the database copy is the one that counts (edit it there, later in the UI).
 #
+# This PC's own values (program paths, the HWiNFO logs, the research folder, the protected folders) go in a
+# git-ignored `local.toml` beside this file, deep-merged over it: tables merge key by key, local.toml wins.
+# `local.example.toml` documents every key. Without one, the servers' programs are found on PATH and the path settings
+# are empty: the features that need them are off and say so.
+#
 # The suites here are the built-in ones (UI redesign ticket 10): fixed, taken from this file at every start, so an app
 # update reaches them. The owner makes their own from them on the Suites page. A suite's `notes` is the description the
 # Suites page and the queue show, and `measures` the short label they show for it. No built-in pins a sampler: a run
@@ -11,7 +16,7 @@
 
 [servers.llama-server]
 kind = "llamacpp"
-exe = "D:/llama/llama-server.exe"
+exe = "llama-server"
 port = 8090
 # As the brain's start-llm.ps1 runs a 9B profile, which the 2026-11-06 benchmark measured: --load-mode none (the
 # default memory-maps the GGUF and keeps a 5 GB copy in RAM beside the one in VRAM: the 9B took RAM from 47 to 86 %
@@ -22,7 +27,7 @@ flags = ["--load-mode", "none", "-ngl", "99", "-fa", "on", "--cache-type-k", "q8
 
 [servers.bmoe-server]
 kind = "bmoe-server"
-exe = "D:/downloads/bmoe-cli-v0.42.0-windows-x86_64/bmoe-server.exe"
+exe = "bmoe-server"
 port = 8766
 # --ubatch 512: 8192 (the planner's choice) stalled prefill for 74 s on 2026-11-13; --cache-mb 4000: 4500 took commit
 # to 95 %
@@ -30,12 +35,12 @@ flags = ["--auto", "--ubatch", "512", "--cache-mb", "4000"]
 
 [servers.bmoe-cli]
 kind = "bmoe-cli"
-exe = "D:/downloads/bmoe-cli-v0.42.0-windows-x86_64/bmoe-cli.exe"
+exe = "bmoe-cli"
 flags = ["--auto", "--plan-explain", "--ubatch", "512", "--cache-mb", "4000", "--chatml", "--no-think"]
 
 [servers.llama-bench]
 kind = "llama-bench"
-exe = "D:/llama/llama-bench.exe"
+exe = "llama-bench"
 # The reference row per model x quant x offload (`modelbench bench <model> -- -p 512,4096 -n 256`): the llama-server
 # row's offload, flash attention and KV cache, no memory map (the 9B's mapped copy filled RAM, run 8), 3 repetitions.
 flags = ["-lm", "none", "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-r", "3"]
@@ -44,7 +49,7 @@ flags = ["-lm", "none", "-ngl", "99", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0
 kind = "lmstudio"
 # LM Studio's `lms` CLI: the app loads and unloads a model with it and streams its log; LM Studio itself is the
 # owner's to start (its server on its default port 1234). A model's LM Studio key: `modelbench served-as`.
-exe = "C:/Users/user/.lmstudio/bin/lms.exe"
+exe = "lms"
 port = 1234
 
 [settings]
@@ -56,14 +61,33 @@ ui_port = 8790
 inspect_view_port = 7575
 # seconds a server may take from start to ready (a 14.7 GB MoE from NVMe with the plan's probes)
 ready_timeout_s = 600
-# the brain's model profiles (`import-models`, the Models page), and the HWiNFO logs `hwinfo` reads (read-only)
-brain_models_json = "D:/brain/scripts/models.json"
-hwinfo_pattern = "D:/temp/hwinfo*.CSV"
-# the research program's vault, which the Research page reads
-research_dir = "D:/research/local-frontier"
+# the brain's model profiles (`import-models`, the Models page), and the HWiNFO logs `hwinfo` reads (read-only, a glob
+# such as C:/logs/hwinfo*.CSV): empty, Import asks for the file and no HWiNFO log is read
+brain_models_json = ""
+hwinfo_pattern = ""
+# the research program's vault, which the Research page reads and a finished trial is delivered to: empty, neither
+research_dir = ""
 # the sampler of a run whose suite pins none and that has no profile (a profile's sampler is set over it): greedy,
 # the values the research pinned on every suite (F011: temperature-0 reruns are stable). The Settings page edits it.
 default_sampler = { temperature = 0.0, top_p = 1.0, seed = 1234, repeat_penalty = 1.0, dry_multiplier = 0.0, frequency_penalty = 0.0, presence_penalty = 0.0 }
+
+# This PC's folders, read from this file and local.toml at every use and never stored in the database (so not on the
+# Settings page). The guards keep trials out of the protected ones; empty lists protect nothing beyond the trial's own
+# isolation.
+[machine]
+# folders modelbench never reads at all (the owner's private data): never a trial's workspace or BRAIN_HOME, never
+# walked into, never where the live omp config is read from
+private_dirs = []
+# further folders that are never a trial's workspace or BRAIN_HOME and never walked into (the brain's repo)
+off_limits = []
+# further folders a trial's agent may not read, write or run commands in (omp's tools.restrictedFolders, which also
+# gets the two lists above)
+restricted_dirs = []
+# the owner's live omp config.yml, which the trial page compares a trial's settings with (read only): empty, none
+omp_live_config = ""
+# the brain's repo: the `brain` harness tool reads `<brain_dir>/brain-pi` in place and seeds its fake brain with
+# `python -m brain` run there: empty, the tool is refused
+brain_dir = ""
 
 [suites.speed]
 kind = "speed"

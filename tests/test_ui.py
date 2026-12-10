@@ -859,6 +859,14 @@ async def test_a_cut_off_sessions_run_offers_to_continue_and_the_new_run_links_b
         assert new["status"] == "queued" and new["config"]["continue_from"] == cut and new["id"] != cut
 
 
+async def test_the_research_page_says_so_when_no_research_folder_is_set(store, monkeypatch):
+    from modelbench import research
+    monkeypatch.setattr(research, "default_dir", lambda: None)  # a clean clone: no research_dir anywhere
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/research")
+        await user.should_see("No research folder: set research_dir")
+
+
 async def test_the_research_page_lists_the_backlog_and_opens_notes_as_data(store):
     from pathlib import Path
     vault = Path(__file__).parent / "fixtures" / "research"

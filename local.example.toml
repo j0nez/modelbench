@@ -1,0 +1,47 @@
+# Copy to local.toml (git-ignored) and set this PC's own values. It is deep-merged over defaults.toml: tables merge
+# key by key, a key here wins, anything left out keeps its default. `modelbench init` imports servers and settings into
+# the database once; after that the database copy counts (edit it on the Settings and Servers pages). The [machine]
+# table is read from here at every use. All paths below are examples.
+
+# The programs each server row starts. defaults.toml names them bare (llama-server, bmoe-server, bmoe-cli,
+# llama-bench, lms), found on PATH; give the full path when they are not on PATH.
+[servers.llama-server]
+exe = "C:/tools/llama.cpp/llama-server.exe"
+
+[servers.bmoe-server]
+exe = "C:/tools/bmoe-cli/bmoe-server.exe"
+
+[servers.bmoe-cli]
+exe = "C:/tools/bmoe-cli/bmoe-cli.exe"
+
+[servers.llama-bench]
+exe = "C:/tools/llama.cpp/llama-bench.exe"
+
+[servers.lmstudio]
+# LM Studio's CLI (LM Studio puts it in .lmstudio/bin in the user profile)
+exe = "C:/tools/lmstudio/bin/lms.exe"
+
+[settings]
+# The brain's model profiles (a models.json with {"profiles": [{name, file, ctx}]}), for `import-models` and Import
+# on the Models and Profiles pages. Empty: Import asks for one.
+brain_models_json = "D:/brain/scripts/models.json"
+# HWiNFO's sensor CSV logs, a glob; the newest match is read (never changed). Empty: no HWiNFO log.
+hwinfo_pattern = "D:/logs/hwinfo*.CSV"
+# The research program's vault (plan/backlog.md and its notes): the Research page reads it, and a finished trial's
+# bundle goes to its inbox/trials. Empty: neither.
+research_dir = "D:/research/local-frontier"
+
+[machine]
+# Folders modelbench never reads at all (private data): never a trial's workspace or BRAIN_HOME, never walked into,
+# never where the live omp config is read from.
+private_dirs = ["D:/private-data"]
+# Further folders that are never a trial's workspace or BRAIN_HOME and never walked into.
+off_limits = ["D:/private-data", "D:/brain"]
+# Further folders a trial's agent may not read, write or run commands in (omp's tools.restrictedFolders, which also
+# gets the two lists above).
+restricted_dirs = ["D:/research", "D:/omp"]
+# The live omp config.yml the trial page compares a trial's settings with (read only). Empty: no comparison.
+omp_live_config = "D:/omp/agent-config/config.yml"
+# The brain's repo: the `brain` harness tool reads <brain_dir>/brain-pi in place and runs `python -m brain` there.
+# Empty: that tool is refused.
+brain_dir = "D:/brain"

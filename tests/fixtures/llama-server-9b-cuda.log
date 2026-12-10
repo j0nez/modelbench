@@ -1,7 +1,7 @@
 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 8191 MiB):
   Device 0: NVIDIA GeForce RTX 2080, compute capability 7.5, VMM: yes, VRAM: 8191 MiB
-load_backend: loaded CUDA backend from D:\llama\ggml-cuda.dll
-load_backend: loaded CPU backend from D:\llama\ggml-cpu-haswell.dll
+load_backend: loaded CUDA backend from C:\tools\llama.cpp\ggml-cuda.dll
+load_backend: loaded CPU backend from C:\tools\llama.cpp\ggml-cpu-haswell.dll
 build: 12248 (3837bf0bc) with Clang 20.1.8 for Windows x86_64
 system_info: n_threads = 8 (n_threads_batch = 8) / 16 | CUDA : ARCHS = 750 | USE_GRAPHS = 1 | CPU : SSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 |
 main: HTTP server is listening, hostname: 127.0.0.1, port: 8090, http threads: 15

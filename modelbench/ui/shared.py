@@ -306,7 +306,7 @@ class LiveChart:
 
 
 HWINFO_HINT = ("CPU temperature, power and clock come from HWiNFO's CSV log (HWiNFO → Sensors → Logging start, to "
-               "D:/temp/hwinfoN.CSV): none while it doesn't log.")
+               "a file the hwinfo_pattern setting matches): none while it doesn't log.")
 
 
 def _progress_text(p):

@@ -211,7 +211,7 @@ class Session:
             if self.watch:
                 self._own_probe = self.probe is None
                 self.probe = self.probe or telemetry.Probe(
-                    hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))
+                    hwinfo_pattern=hwinfo.configured(store))
                 adapter = self.adapter
                 self.sampler = telemetry.Sampler(self.db_path, self.run_id, self.probe.read, pid=lambda: adapter.pid,
                                                  ram_limit_pct=store.setting("ram_limit_pct", 85),
@@ -373,7 +373,7 @@ def bench(store, server_name, model_name, flags=(), probe=None):
     manifest.record(store, run_id)
     capture = LogCapture(store.path, run_id, "llamacpp")
     own_probe = probe is None
-    probe = probe or telemetry.Probe(hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))
+    probe = probe or telemetry.Probe(hwinfo_pattern=hwinfo.configured(store))
     running = {}
     sampler = telemetry.Sampler(store.path, run_id, probe.read, pid=lambda: running.get("pid"),
                                 ram_limit_pct=store.setting("ram_limit_pct", 85),
@@ -493,7 +493,7 @@ def execute_suite(store, run_id, measure, conclude, probe=None):
     store.update_run(run_id, status="running", started_at=time.time(), command=adapter.command())
     manifest.record(store, run_id)
     own_probe = probe is None
-    probe = probe or telemetry.Probe(hwinfo_pattern=store.setting("hwinfo_pattern", hwinfo.PATTERN))
+    probe = probe or telemetry.Probe(hwinfo_pattern=hwinfo.configured(store))
     sampler = telemetry.Sampler(store.path, run_id, probe.read, pid=lambda: adapter.pid,
                                 ram_limit_pct=store.setting("ram_limit_pct", 85),
                                 commit_limit_pct=store.setting("commit_limit_pct", 90),

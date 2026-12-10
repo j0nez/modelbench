@@ -1,5 +1,6 @@
-"""HWiNFO's sensor log beside a run: the rows of the newest `D:/temp/hwinfo*.CSV` that cover the run's minutes,
-attached to the run, and the app's own telemetry compared against them.
+"""HWiNFO's sensor log beside a run: the rows of the newest HWiNFO CSV (the `hwinfo_pattern` setting) that cover the
+run's minutes, attached to the run, and the app's own telemetry compared against them. With the setting empty there is
+no HWiNFO log: nothing is read and nothing is attached.
 
 The CSVs are the owner's and read-only: opened for reading, never moved, renamed or deleted. HWiNFO writes Latin-1, a
 `d.m.yyyy` date and a `h:m:s.fff` time (seconds not zero-padded) in local time, and keeps appending while it runs, so
@@ -13,7 +14,9 @@ import threading
 import time
 from pathlib import Path
 
-PATTERN = "D:/temp/hwinfo*.CSV"
+from . import config
+
+SETTING = "hwinfo_pattern"
 
 # (app telemetry field, HWiNFO column): the same quantity seen by both
 PAIRS = [
@@ -25,9 +28,17 @@ PAIRS = [
 ]
 
 
-def newest(pattern=PATTERN):
-    """The most recently modified HWiNFO CSV, or None."""
-    files = glob.glob(pattern)
+def configured(store=None):
+    """The `hwinfo_pattern` setting (the database's when `store` has it, else defaults.toml's with local.toml over it);
+    '' when unset: no HWiNFO log."""
+    return config.setting(SETTING, store) or ""
+
+
+def newest(pattern=None):
+    """The most recently modified HWiNFO CSV matching `pattern` (default: the configured one), or None; None too
+    when the pattern is empty."""
+    pattern = configured() if pattern is None else pattern
+    files = glob.glob(pattern) if pattern else []
     return Path(max(files, key=os.path.getmtime)) if files else None
 
 
@@ -112,7 +123,7 @@ def _column_index(path):
     return _columns[path]
 
 
-def live(pattern=PATTERN, within=LIVE_WITHIN):
+def live(pattern=None, within=LIVE_WITHIN):
     """The CPU's temperature, package power and clock from the last complete row of the newest HWiNFO CSV, while
     HWiNFO is still logging to it (written within `within` seconds): {telemetry field: value}, {} otherwise."""
     path = newest(pattern)
@@ -192,7 +203,7 @@ def _read_on(path, entry):
             entry["rows"].append(reading)
 
 
-def timeline(pattern=PATTERN, points=TIMELINE_POINTS):
+def timeline(pattern=None, points=TIMELINE_POINTS):
     """The newest HWiNFO CSV from its first row to its last as telemetry readings, at most `points` of them: (path,
     readings, seconds per point), (None, [], 0) without a log. Each point holds the highest reading of its stretch of
     rows, so a spike survives the thinning. Rows are read once and kept; a later call reads only what was appended."""
@@ -226,10 +237,11 @@ def attach(store, run_id, path=None):
     """Store the rows of `path` (default: the newest HWiNFO CSV, by the `hwinfo_pattern` setting) that cover the run's
     minutes: (path, row count)."""
     run = store.run(run_id)
-    pattern = store.setting("hwinfo_pattern", PATTERN)
+    pattern = configured(store)
     path = Path(path) if path else newest(pattern)
     if path is None:
-        raise FileNotFoundError(f"no HWiNFO log matches {pattern}")
+        raise FileNotFoundError(f"no HWiNFO log matches {pattern}" if pattern else
+                                "no HWiNFO log: the hwinfo_pattern setting is empty (Settings page or local.toml)")
     rows = read(path, *window(run))
     store.set_hwinfo(run_id, path, rows)
     return path, len(rows)

@@ -86,8 +86,6 @@ setupVersion: 99
 
 tools:
   approvalMode: yolo
-  restrictedFolders:        # every read, write or command there needs an approval nobody gives
-    - D:/brain-data
-    - D:/brain
-    - D:/research
-    - D:/omp
+  # every read, write or command there needs an approval nobody gives: filled in when a trial's config.yml is written,
+  # from the private_dirs, off_limits and restricted_dirs settings ([machine] in defaults.toml and local.toml)
+  restrictedFolders: []

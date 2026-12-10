@@ -5,9 +5,11 @@ checklist, the `definition` the model sees, the `files` behind it) and those fil
 so far: `script`, a file put in the workspace that the agent runs with bash, its definition joining the prompt; and
 `harness` (ticket 36), a Pi/omp extension that registers real tools, put in the trial's own agent folder (never the
 owner's) and listed in its `extensions`: `entry` is the extension's file, `files` the files behind it, or `source` a
-folder outside the library read in place, never copied or changed, its hash recorded (the brain's tools, in
-`D:/brain/brain-pi`, with `brain = true` and `repo` the brain's folder, where `python -m brain` runs: such a trial
-needs a fake `BRAIN_HOME`, see `trial_isolation`). The same
+folder outside the library read in place, never copied or changed, its hash recorded (the brain's tools, in the
+brain's `brain-pi` folder, with `brain = true` and `repo` the brain's folder, where `python -m brain` runs: such a trial
+needs a fake `BRAIN_HOME`, see `trial_isolation`). `source` and `repo` may name a `[machine]` setting as `{key}`
+(`{brain_dir}/brain-pi`), filled from defaults.toml and local.toml when the tool is loaded; with the setting empty the
+tool is there but refused for a trial, its `unset` naming the setting. The same
 ability can come as a script or as a harness tool, which an experiment compares. Library tools are generic and
 deterministic: they work on any project
 of their kind (any browser game), never on one brief. The loop scripts in `experiments/` read `shot.mjs` from here, so
@@ -22,6 +24,8 @@ from pathlib import Path
 
 import tomli_w
 
+from . import config
+
 LIBRARY = Path(__file__).parent / "library" / "tools"
 KINDS = ("script", "harness")
 FILE = "tool.toml"
@@ -30,6 +34,7 @@ FILE = "tool.toml"
 # Left out of the hash of a source read in place: installed dependencies and caches are not the source's own code (the
 # brain's tools may get a node_modules or __pycache__ without the code changing), and can be huge.
 SOURCE_SKIP = ("node_modules", "__pycache__", ".git")
+PLACEHOLDER = re.compile(r"\{(\w+)\}")  # `{brain_dir}`: a [machine] setting
 
 
 def tree_hash(folder, skip=()):
@@ -63,10 +68,35 @@ def load(name):
     if tool["kind"] == "harness" and not tool.get("entry"):
         raise ValueError(f"tool {name}: a harness tool names the extension's `entry` file")
     out = {**tool, "folder": folder, "hash": tree_hash(folder)}
-    if tool.get("source"):  # read in place: the hash of what was there (None: not there, the trial is refused)
-        source = Path(tool["source"])
+    unset = []
+    for key in ("source", "repo"):
+        if isinstance(tool.get(key), str):
+            out[key], missing = _expand(tool[key])
+            unset += [m for m in missing if m not in unset]
+            if missing and key == "repo":
+                out[key] = ""  # no brain folder: a brain trial is refused (`trial_isolation.brain_home_for`)
+    if unset:
+        out["unset"] = unset
+    if out.get("source") and unset and PLACEHOLDER.search(out["source"]):
+        out["source_hash"] = None  # its folder is not configured: the trial is refused
+    elif out.get("source"):  # read in place: the hash of what was there (None: not there, the trial is refused)
+        source = Path(out["source"])
         out["source_hash"] = tree_hash(source, SOURCE_SKIP) if source.is_dir() else None
     return out
+
+
+def _expand(text):
+    """(`text` with each `{key}` replaced by that `[machine]` setting, the keys that are unset): an unset one stays
+    as written."""
+    missing = []
+
+    def value(match):
+        found = str(config.machine(match[1], "") or "").strip()
+        if not found:
+            missing.append(match[1])
+            return match[0]
+        return found.rstrip("/\\")
+    return PLACEHOLDER.sub(value, text), missing
 
 
 def save_script(name, description, definition, files):

@@ -5,3 +5,5 @@ __pycache__/
 .ruff_cache/
 # the app's database, run logs and exports (MODELBENCH_HOME defaults here)
 /data/
+# this PC's own values over defaults.toml (local.example.toml documents them)
+/local.toml

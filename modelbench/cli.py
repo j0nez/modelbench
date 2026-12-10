@@ -253,8 +253,10 @@ def cmd_models(store, args):
 
 
 def cmd_import_models(store, args):
-    added = store.import_brain_models(args.models_json or store.setting("brain_models_json",
-                                                                        "D:/brain/scripts/models.json"))
+    try:
+        added = store.import_brain_models(args.models_json or config.setting("brain_models_json", store))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     print(f"added {len(added)}: {', '.join(added)}" if added else "nothing new")
 
 
@@ -812,8 +814,8 @@ def parser():
     c.add_argument("sample", help="the sample id, e.g. 12288@0.5#0")
     c.add_argument("--epoch", type=int, default=1)
     c.add_argument("--out", help="write the messages (JSON) to this file instead of printing them")
-    c = command("hwinfo", cmd_hwinfo, "attach the HWiNFO rows (newest D:/temp/hwinfo*.CSV, read-only) that "
-                                      "cover a run, and compare them with the app's telemetry")
+    c = command("hwinfo", cmd_hwinfo, "attach the HWiNFO rows (the newest CSV matching the hwinfo_pattern setting, "
+                                      "read-only) that cover a run, and compare them with the app's telemetry")
     c.add_argument("run", type=int)
     c.add_argument("--file", help="this CSV instead of the newest")
     c = command("bundle", cmd_bundle, "write a folder under MODELBENCH_HOME/bundles an agent can analyse without the "

@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from nicegui import ui
 
-from .. import app, gguf, profiles, views
+from .. import app, config, gguf, profiles, views
 from ..runs import ADAPTERS
 from .shared import (
     SESSIONS,
@@ -252,7 +252,7 @@ def profiles_page():
 
     def import_brain():
         with app.store() as s:
-            models_json = s.setting("brain_models_json")
+            models_json = config.setting("brain_models_json", s)
             servers = [x["name"] for x in s.servers() if x["kind"] == "llamacpp"]
         if not servers:
             _notify_error("add a llama.cpp server first")

@@ -5,11 +5,15 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import tomli_w
 
-from modelbench import hwinfo, machine, procs, research
+from modelbench import config, machine, procs, research
 from modelbench.store import Store
 
 TESTS = Path(__file__).parent
+# No test reads the owner's local.toml (their program paths, HWiNFO logs, research folder, protected folders): the
+# config is defaults.toml alone, in this process and its children, as on a clean clone. `local_toml` writes one.
+os.environ[config.LOCAL_ENV] = str(Path(tempfile.mkdtemp(prefix="modelbench-local-")) / "no-local.toml")
 # the fallback for any moment no test fixture is active (a fixture's teardown, a late thread, a child process): a
 # temp folder for the whole session, so the real research folder can never be resolved under pytest
 os.environ[research.ENV] = tempfile.mkdtemp(prefix="modelbench-research-")
@@ -37,14 +41,14 @@ def own_home(monkeypatch, tmp_path_factory):
 @pytest.fixture(autouse=True)
 def own_research_dir(monkeypatch, tmp_path_factory):
     """A trial's end delivers into `<research_dir>/inbox` (ticket 41): each test gets a temp research folder through
-    `MODELBENCH_RESEARCH_DIR` (children inherit it), never the owner's `D:/research`."""
+    `MODELBENCH_RESEARCH_DIR` (children inherit it), never the owner's real research folder."""
     monkeypatch.setenv(research.ENV, str(tmp_path_factory.mktemp("research")))
 
 
 @pytest.fixture(autouse=True)
 def join_deliveries(own_home, own_research_dir):
     """A trial's end delivers on a background thread (ticket 41). It is joined while this test's temp home and research
-    folder are still in place: a thread that outlived them wrote into the real `D:/research` and the repo's
+    folder are still in place: a thread that outlived them wrote into the real research folder and the repo's
     `data/` (found 2026-11-27). Depends on both fixtures so it tears down before them."""
     from modelbench import research_inbox
     yield
@@ -52,9 +56,20 @@ def join_deliveries(own_home, own_research_dir):
 
 
 @pytest.fixture(autouse=True)
-def no_hwinfo_log(monkeypatch, tmp_path_factory):
-    """No HWiNFO log in tests unless one writes its own: the owner's `D:/temp` CSVs are not ours to read."""
-    monkeypatch.setattr(hwinfo, "PATTERN", str(tmp_path_factory.mktemp("nohwinfo") / "hwinfo*.CSV"))
+def no_local_toml(monkeypatch, tmp_path_factory):
+    """Each test starts with no local.toml (a missing file of its own): no HWiNFO log unless the test writes one (the
+    owner's CSVs are not ours to read), no research folder but the temp one, no protected folders."""
+    monkeypatch.setenv(config.LOCAL_ENV, str(tmp_path_factory.mktemp("local") / "local.toml"))
+
+
+@pytest.fixture
+def local_toml(no_local_toml):
+    """`local_toml({"machine": {...}})` writes the test's own local.toml (merged over defaults.toml) and returns it."""
+    def write(data):
+        path = Path(os.environ[config.LOCAL_ENV])
+        path.write_text(tomli_w.dumps(data), encoding="utf-8")
+        return path
+    return write
 
 
 @pytest.fixture(autouse=True)

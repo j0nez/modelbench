@@ -217,9 +217,9 @@ def test_a_model_or_server_with_runs_is_not_removed(store):
 
 def test_edit_and_remove_a_server(store):
     store.add_server("s", "llamacpp", "D:/llama-server.exe", port=8090, flags=["-ngl", "99"])
-    s = store.update_server("s", name="moe", port=8091, flags=["--n-cpu-moe", "30"], exe="D:/llama/x.exe")
+    s = store.update_server("s", name="moe", port=8091, flags=["--n-cpu-moe", "30"], exe="C:/tools/llama.cpp/x.exe")
     assert (s["name"], s["port"], s["flags"], s["exe"], s["kind"]) == ("moe", 8091, ["--n-cpu-moe", "30"],
-                                                                        "D:/llama/x.exe", "llamacpp")
+                                                                        "C:/tools/llama.cpp/x.exe", "llamacpp")
     store.delete_server("moe")
     assert store.servers() == []
 

@@ -10,7 +10,7 @@ rewrites a line.
 `deliver_async` (what the trial's end and the restart recovery call) runs the delivery on a background thread so the
 queue goes on with the next trial; `wait` joins the running ones. Nothing here raises: a failure is kept on the run
 (`result["inbox"]`) for the trial page, which offers `retry`. The `research_inbox` setting turns it off ("off"; on by
-default).
+default), and so does having no research folder at all (no `research_dir` anywhere): a retry then records why.
 
 Hook for ticket 28 (a loop's session list): `extra_files` returns files to add to the delivered folder; the loop's
 session list joins there once it exists.
@@ -45,7 +45,9 @@ def enabled(store):
 
 
 def inbox_dir(store):
-    return Path(store.setting("research_dir") or research.default_dir()) / "inbox" / "trials"
+    """`<research folder>/inbox/trials`, or None without a research folder."""
+    folder = research.folder(store)
+    return Path(folder) / "inbox" / "trials" if folder else None
 
 
 def extra_files(store, run):
@@ -130,9 +132,8 @@ class _FileLock:
             pass
 
 
-def _copy(store, run):
-    """Build the bundle in the inbox under its folder name (one copy) and list it once: the folder name."""
-    root = inbox_dir(store)
+def _copy(store, run, root):
+    """Build the bundle in `root`, the inbox, under its folder name (one copy) and list it once: the folder name."""
     root.mkdir(parents=True, exist_ok=True)
     name = _name(run)
     with _lock, _FileLock(root / LOCK_FILE):
@@ -150,10 +151,16 @@ def _keep(store, run_id, info):
         log.exception("research inbox: could not store the outcome of trial %s: %s", run_id, info)
 
 
-def _attempt(store, run_id):
-    """Deliver trial `run_id` and keep how it went on the run; the outcome. Any failure is an outcome, never raised."""
+def _attempt(store, run_id, asked=False):
+    """Deliver trial `run_id` and keep how it went on the run; the outcome. Any failure is an outcome, never raised.
+    Without a research folder: nothing (None), unless the owner `asked` (a retry), when that is the failure kept."""
     try:
-        info = {"status": "copied", "folder": _copy(store, store.run(run_id))}
+        root = inbox_dir(store)
+        if root is None and not asked:
+            return None
+        if root is None:
+            raise ValueError("no research folder: set research_dir on the Settings page or in local.toml")
+        info = {"status": "copied", "folder": _copy(store, store.run(run_id), root)}
     except Exception as exc:
         info = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
     _keep(store, run_id, info)
@@ -169,7 +176,7 @@ def _trial(store, run_id):
 
 def deliver(store, run_id):
     """Put a finished trial's bundle in the inbox now. Never raises; the outcome is kept on the run and returned (None
-    when the setting is off or there is no such trial)."""
+    when the setting is off, there is no research folder or no such trial)."""
     try:
         if not enabled(store):
             return None
@@ -209,4 +216,4 @@ def retry(store, run_id):
     """Deliver again (the trial page's retry), even with the setting off: the owner asked. ValueError for a run that
     is not a trial."""
     _trial(store, run_id)
-    return _attempt(store, run_id)
+    return _attempt(store, run_id, asked=True)

@@ -26,10 +26,12 @@ def trial_settings(folder):
     except (trial_isolation.Refused, OSError, ValueError) as exc:
         ui.label(f"No comparison with the live config: {exc}").classes("text-sm")
         return
+    live = trial_isolation.live_config()
     if rows is None:
-        ui.label(f"No live omp config at {trial_isolation.LIVE_CONFIG} to compare with.").classes("text-sm")
+        ui.label(f"No live omp config at {live} to compare with." if live else
+                 "No live omp config to compare with (the omp_live_config setting is empty).").classes("text-sm")
         return
-    with ui.expansion(f"{len(rows)} setting(s) differ from your live config ({trial_isolation.LIVE_CONFIG})",
+    with ui.expansion(f"{len(rows)} setting(s) differ from your live config ({live})",
                       value=True).classes("w-full"):
         for r in rows:
             ui.label(f"{r['key']}: trial {_value(r['trial'])}, live {_value(r['live'])}").classes("text-sm font-mono")

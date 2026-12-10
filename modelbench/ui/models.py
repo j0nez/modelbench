@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from nicegui import run, ui
 
-from .. import app, profiles, views
+from .. import app, config, profiles, views
 from ..procs import Busy
 from ..runs import ADAPTERS
 from .shared import SESSIONS, _int, _notify_error, _other_servers, models_layout, start_dialog
@@ -82,7 +82,7 @@ def _models():
 
             def import_brain():
                 with app.store() as s:
-                    source = s.setting("brain_models_json", "D:/brain/scripts/models.json")
+                    source = config.setting("brain_models_json", s)
                     try:
                         added = s.import_brain_models(source)
                     except (OSError, ValueError, KeyError) as exc:

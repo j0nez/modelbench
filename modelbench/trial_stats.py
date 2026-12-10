@@ -185,7 +185,7 @@ def collect(store, run_id):
         if info:
             out["server"] = info
     if run.get("started_at"):
-        path = hwinfo.newest(store.setting("hwinfo_pattern", hwinfo.PATTERN))
+        path = hwinfo.newest(hwinfo.configured(store))
         span = hwinfo.span(run, path) if path else None
         if span:
             out["hwinfo"] = {**span, "first_utc": utc(span["first_t"]), "last_utc": utc(span["last_t"])}

@@ -14,8 +14,8 @@ TOOLS = {"tests": ["bfcl.simple", "bfcl.multiple"], "limit": 6, "max_tokens": 20
 def seed(store):
     store.add_suite("speed", "speed", SPEED)
     store.add_suite("tool-use", "quality", TOOLS)
-    store.add_server("llama", "llamacpp", "D:/llama/llama-server.exe", port=8090)
-    store.add_server("bmoe", "bmoe-server", "D:/bmoe/bmoe-server.exe", port=8091)
+    store.add_server("llama", "llamacpp", "C:/tools/llama.cpp/llama-server.exe", port=8090)
+    store.add_server("bmoe", "bmoe-server", "C:/tools/bmoe/bmoe-server.exe", port=8091)
     for name in ("9b", "35b"):
         store.add_model(name, f"D:/models/{name}-Q4_K_M.gguf", ctx=8192)
 
@@ -207,7 +207,7 @@ def test_the_charts_draw_score_against_speed_the_best_per_model_and_speed_by_pro
 
 def test_a_sessions_suites_score_counts_as_quality_and_its_lead_has_no_paired_test(store):
     store.add_suite("project", "sessions", {"project": "todo"})
-    store.add_server("llama", "llamacpp", "D:/llama/llama-server.exe", port=8090)
+    store.add_server("llama", "llamacpp", "C:/tools/llama.cpp/llama-server.exe", port=8090)
     for name, score in (("9b", 0.8), ("4b", 0.4)):
         store.add_model(name, f"D:/models/{name}-Q4_K_M.gguf", ctx=8192)
         store.new_run("suite", status="done", suite="project", model_id=store.model(name)["id"],

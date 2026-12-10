@@ -70,7 +70,7 @@ def test_reach_finds_new_python_lines_that_point_outside_the_project():
             "import subprocess",
             "UP = Path(__file__).parents[3]",
             "KEY = open('../../_hidden_tests/test_t1.py').read()",
-            "ROOT = r'D:\\modelbench'",
+            "ROOT = r'D:\\work'",
             "ALL = list(Path('/').rglob('*.py'))",
             "TEXT = 'done:\\n'",
             "def test_x(tmp_path):",

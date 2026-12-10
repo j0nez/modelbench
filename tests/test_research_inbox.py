@@ -29,7 +29,7 @@ def fake_monitor(monkeypatch, tmp_path):
     live = tmp_path / "live" / "config.yml"
     live.parent.mkdir()
     live.write_text("model: live\n", encoding="utf-8")
-    monkeypatch.setattr(trial_isolation, "LIVE_CONFIG", live)
+    monkeypatch.setattr(trial_isolation, "live_config", lambda: live)
     yield monitor
     monitor.stop()
 
@@ -227,16 +227,24 @@ def test_a_failure_before_the_copy_starts_still_ends_as_a_failed_inbox_outcome(s
 
 
 def snapshot(path):
-    return sorted((str(p), p.stat().st_mtime_ns) for p in path.rglob("*")) if path.exists() else []
+    return sorted((str(p), p.stat().st_mtime_ns) for p in path.rglob("*")) if path and path.exists() else []
+
+
+def owners_research_dir():
+    """The research folder the repo's own local.toml names (the owner's real one; read, never written), or None on a
+    clean clone."""
+    found = config.load(local=config.LOCAL).get("settings", {}).get("research_dir")
+    return Path(found) if found else None
 
 
 def test_a_trial_end_never_touches_the_real_research_folder(store):
     """No `research_dir` setting, as in the trial tests: the default folder is the test's temp one, and the owner's
     real inbox is left as it was. (Read-only: this only lists the real folder.)"""
-    real = Path("D:/research/local-frontier/inbox")
+    owners = owners_research_dir()
+    real = owners / "inbox" if owners else None
     before = snapshot(real)
     assert Path(research_inbox.inbox_dir(store)).is_relative_to(Path(research.default_dir()))
-    assert not Path(research.default_dir()).is_relative_to(Path(research.DEFAULT_DIR))
+    assert owners is None or not Path(research.default_dir()).is_relative_to(owners)
     run_id = ended(store)
     trials._end(store, run_id, config.trial_dir(run_id), None, None, "done", None, dict(store.run(run_id)["result"]))
     research_inbox.wait()  # the thread is done before the check; the autouse fixture joins any other
@@ -249,7 +257,8 @@ def test_a_child_process_resolves_the_temp_research_folder_too(store):
     out = subprocess.run([sys.executable, "-c", "from modelbench import research; print(research.default_dir())"],
                          capture_output=True, text=True, check=True).stdout.strip()
     assert Path(out) == Path(research.default_dir())
-    assert not Path(out).is_relative_to(Path(research.DEFAULT_DIR))
+    owners = owners_research_dir()
+    assert owners is None or not Path(out).is_relative_to(owners)
 
 
 def test_under_pytest_the_real_default_is_refused_when_no_temp_folder_is_set(store, monkeypatch):
@@ -260,3 +269,15 @@ def test_under_pytest_the_real_default_is_refused_when_no_temp_folder_is_set(sto
     run_id = ended(store)
     assert research_inbox.deliver(store, run_id)["status"] == "failed"
     assert "refusing" in store.run(run_id)["result"]["inbox"]["error"]
+
+
+def test_without_any_research_folder_the_inbox_is_off_and_a_retry_says_why(store, monkeypatch):
+    """A clean clone: no `research_dir` in the database, defaults.toml or local.toml. A trial's end delivers nothing
+    and records nothing; the owner's retry keeps a failure that names the setting."""
+    monkeypatch.setattr(research, "default_dir", lambda: None)
+    run_id = ended(store)
+    assert research_inbox.inbox_dir(store) is None
+    assert research_inbox.deliver(store, run_id) is None
+    assert "inbox" not in (store.run(run_id)["result"] or {})
+    outcome = research_inbox.retry(store, run_id)
+    assert outcome["status"] == "failed" and "research_dir" in outcome["error"]

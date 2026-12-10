@@ -23,6 +23,14 @@ from modelbench.ui import system
 
 PROXY = "http://127.0.0.1:50123"
 STUB_OMP = TESTS / "stub_omp.py"
+# Stand-ins for the owner's protected folders, set as this module's [machine] settings (a local.toml of its own)
+PRIVATE, BRAIN = "D:/brain-data", "D:/brain"
+RESTRICTED = ["D:/research", "D:/omp"]
+
+
+@pytest.fixture(autouse=True)
+def protected(local_toml):
+    local_toml({"machine": {"private_dirs": [PRIVATE], "off_limits": [PRIVATE, BRAIN], "restricted_dirs": RESTRICTED}})
 
 
 def test_a_trials_agent_folder_holds_exactly_the_template_plus_the_arms_changes(tmp_path):
@@ -44,6 +52,15 @@ def test_a_trials_agent_folder_holds_exactly_the_template_plus_the_arms_changes(
     assert provider["baseUrl"] == PROXY + "/v1"
     assert provider["auth"] == "none"
     assert [(m["id"], m["contextWindow"]) for m in provider["models"]] == [("qwen-9b", 32768)]
+
+
+def test_every_trials_config_restricts_the_protected_folders_and_an_arm_cannot_drop_one(tmp_path):
+    agent = ti.write_agent_folder(tmp_path / "t1", PROXY, "m", ctx=4096,
+                                  changes={"tools": {"restrictedFolders": ["D:/also"]}})
+    written = yaml.safe_load((agent / "config.yml").read_text(encoding="utf-8"))
+    assert written["tools"]["restrictedFolders"] == ["D:/also", PRIVATE, BRAIN, *RESTRICTED]
+    assert written["tools"]["approvalMode"] == "yolo"
+    assert ti.template()["tools"]["restrictedFolders"] == [PRIVATE, BRAIN, *RESTRICTED]
 
 
 def test_the_agent_folder_loads_no_extension_or_skill_from_the_brain_or_the_owners_config(tmp_path):
@@ -100,7 +117,7 @@ def test_a_workspace_with_its_own_omp_or_claude_settings_is_reported(tmp_path):
 def test_omp_starts_with_the_trials_folders_and_none_of_the_owners_variables(tmp_path):
     owner = {"PATH": "C:/Windows", "PI_CODING_AGENT_DIR": "D:/brain-data/omp/agent", "OMP_PROFILE": "work",
              "PI_CONFIG_DIR": ".omp", "PI_CONFIG_FILES": "D:/x.yml", "CLAUDE_CONFIG_DIR": "C:/c", "BRAIN_HOME": "D:/b",
-             "OPENAI_API_KEY": "sk-secret", "USERPROFILE": "C:/Users/owner", "HOME": "C:/Users/owner"}
+             "OPENAI_API_KEY": "sk-secret", "USERPROFILE": "D:/profiles/owner", "HOME": "D:/profiles/owner"}
     agent = ti.write_agent_folder(tmp_path, PROXY, "m", ctx=4096)
     env, dropped = ti.omp_env(tmp_path, agent, PROXY, base=owner)
 
@@ -289,7 +306,7 @@ def test_the_trial_page_compares_the_trials_settings_with_the_owners_live_config
     live.parent.mkdir()
     live.write_text("extensions: [D:/brain/brain-pi/index.ts]\ncompaction: {enabled: false}\n"
                     "composer: {shape: box}\ntheme: {dark: dark-tokyo-night}\n", encoding="utf-8")
-    monkeypatch.setattr(ti, "LIVE_CONFIG", live)
+    monkeypatch.setattr(ti, "live_config", lambda: live)
     agent = ti.write_agent_folder(tmp_path / "t", PROXY, "9b", ctx=4096)
     rows = {r["key"]: (r["trial"], r["live"]) for r in ti.live_diff(agent)}
     assert rows["extensions"] == ([], ["D:/brain/brain-pi/index.ts"])
@@ -302,7 +319,7 @@ def test_the_trial_page_compares_the_trials_settings_with_the_owners_live_config
     assert ti.live_diff(agent) is None  # the owner has not moved the live config there
 
     # the live config is only ever read from outside the owner's brain-data
-    monkeypatch.setattr(ti, "LIVE_CONFIG", ti.Path("D:/brain-data/omp/agent/config.yml"))
+    monkeypatch.setattr(ti, "live_config", lambda: ti.Path("D:/brain-data/omp/agent/config.yml"))
     with pytest.raises(ti.Refused, match="brain-data"):
         ti.live_diff(agent)
 
@@ -312,7 +329,7 @@ async def test_the_trial_page_shows_the_separation_and_the_difference_from_the_l
                                                                                          monkeypatch):
     live = tmp_path / "config.yml"
     live.write_text("extensions: [D:/brain/brain-pi/index.ts]\n", encoding="utf-8")
-    monkeypatch.setattr(ti, "LIVE_CONFIG", live)
+    monkeypatch.setattr(ti, "live_config", lambda: live)
     config.trial_dir("t-old").mkdir(parents=True)  # a trial from before: no isolation record
     new = config.trial_dir("t-new")
     ti.write_agent_folder(new, PROXY, "9b", ctx=4096)
@@ -333,7 +350,7 @@ async def test_the_trial_page_shows_the_separation_and_the_difference_from_the_l
 
 
 # The proof (ticket 19's first step): the real omp executable on the fake server, through a trial folder. It starts no
-# model; it runs only when MODELBENCH_OMP names omp.exe (`$env:MODELBENCH_OMP = 'D:\omp\omp.exe'`), and writes what
+# model; it runs only when MODELBENCH_OMP names omp.exe (`$env:MODELBENCH_OMP = 'C:\omp\omp.exe'`), and writes what
 # it found to MODELBENCH_PROOF_OUT when that is set.
 
 OMP = os.environ.get("MODELBENCH_OMP")
@@ -466,7 +483,8 @@ def test_proof_real_omp_through_a_trial_folder_on_the_fake_server(proof_server, 
     assert settings["extensions"]["value"] == []
     # (3) a sample of the files omp held open: nothing under the owner's brain-data, nor the owner's profile config
     # (~/.omp, ~/.claude, ~/.agents, AppData), which the trial's own USERPROFILE/APPDATA/LOCALAPPDATA replace
-    assert not [f for f in files if f.lower().replace("\\", "/").startswith("D:/brain-data")]
+    private = [PRIVATE, *config.load(local=config.LOCAL).get("machine", {}).get("private_dirs", [])]  # the owner's too
+    assert not [f for f in files if any(os.path.normcase(f).startswith(os.path.normcase(p)) for p in private)]
     assert not owner_profile_files(files)
     # (4) B122
     found = b122_rows(rows)

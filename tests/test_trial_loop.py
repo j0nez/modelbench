@@ -501,7 +501,7 @@ def test_the_session_log_reads_the_end_entries_of_ticket_40(tmp_path):
 # the library's loops
 
 def recorded_steps():
-    """The step list of the recorded workflow-loop run (D:/game-loop-runs, its metrics.csv): plan, then per task the
+    """The step list of the recorded workflow-loop run (its game-loop-runs metrics.csv): plan, then per task the
     work session and its review."""
     with open(FIXTURES / "loops" / "workflow-loop-metrics.csv", encoding="utf-8", newline="") as f:
         rows = [r["session"] for r in csv.DictReader(f)]

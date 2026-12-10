@@ -9,7 +9,7 @@ from modelbench import compare
 @pytest.fixture
 def seed(store):
     store.add_model("qwen-moe", "D:/models/Qwen3.6-35B-A3B-Q4_K_M.gguf", ctx=16384)
-    store.add_server("llama", "llamacpp", "D:/llama/llama-server.exe", port=8090)
+    store.add_server("llama", "llamacpp", "C:/tools/llama.cpp/llama-server.exe", port=8090)
     store.add_model("gemma", "D:/models/gemma-4-12b-Q4_K_M.gguf", ctx=16384)
     server = store.server("llama")["id"]
 
@@ -241,7 +241,7 @@ def test_the_summary_says_each_run_against_the_reference_run_in_words():
 def test_sessions_runs_are_grouped_by_variant_and_overlapping_intervals_are_no_difference(store):
     store.add_model("9b", "D:/models/Fake-9B-Q4_K_M.gguf", ctx=32768)
     store.add_model("27b", "D:/models/Fake-27B-Q4_K_M.gguf", ctx=32768)
-    store.add_server("llama", "llamacpp", "D:/llama/llama-server.exe", port=8090)
+    store.add_server("llama", "llamacpp", "C:/tools/llama.cpp/llama-server.exe", port=8090)
     server = store.server("llama")["id"]
 
     def make(score, model="9b", status="done", met=None, **config):

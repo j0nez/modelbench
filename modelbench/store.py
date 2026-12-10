@@ -548,7 +548,10 @@ class Store:
         return [_row(r) for r in self.db.execute("SELECT * FROM models ORDER BY name")]
 
     def import_brain_models(self, models_json):
-        """Add the brain's model profiles (scripts/models.json: name, file, ctx) not yet here; their names."""
+        """Add the brain's model profiles (scripts/models.json: name, file, ctx) not yet here; their names. ValueError
+        when no file is named (the `brain_models_json` setting is empty)."""
+        if not models_json:
+            raise ValueError("no models.json named: set brain_models_json on the Settings page or in local.toml")
         profiles = json.loads(Path(models_json).read_text(encoding="utf-8"))["profiles"]
         added = []
         for p in profiles:

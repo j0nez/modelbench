@@ -1,8 +1,8 @@
 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 8191 MiB):
   Device 0: NVIDIA GeForce RTX 2080, compute capability 7.5, VMM: yes, VRAM: 8191 MiB
-load_backend: loaded CUDA backend from D:\downloads\bmoe-cli-v0.42.0-windows-x86_64\ggml-cuda.dll
-load_backend: loaded Vulkan backend from D:\downloads\bmoe-cli-v0.42.0-windows-x86_64\ggml-vulkan.dll
-load_backend: loaded CPU backend from D:\downloads\bmoe-cli-v0.42.0-windows-x86_64\ggml-cpu-haswell.dll
+load_backend: loaded CUDA backend from C:\tools\bmoe-cli-v0.42.0-windows-x86_64\ggml-cuda.dll
+load_backend: loaded Vulkan backend from C:\tools\bmoe-cli-v0.42.0-windows-x86_64\ggml-vulkan.dll
+load_backend: loaded CPU backend from C:\tools\bmoe-cli-v0.42.0-windows-x86_64\ggml-cpu-haswell.dll
 bmoe: memory: phase=auto-probe-begin process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6587.055
 bmoe: memory: phase=auto-hardware process_footprint_mib=-1.000 process_headroom_mib=-1.000 rss_mib=-1.000 compressed_or_swap_mib=-1.000 system_available_mib=6493.480
 gguf_init_from_file: failed to open GGUF file 'D:/nonexistent.gguf' (No such file or directory)

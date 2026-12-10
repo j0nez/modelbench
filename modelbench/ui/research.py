@@ -22,7 +22,7 @@ def label(bucket):
 
 def research_dir():
     with app.store() as s:
-        return s.setting("research_dir") or research.default_dir()
+        return research.folder(s)
 
 
 def markdown(text):
@@ -57,8 +57,12 @@ def _detail(directory, row):
 
 def research_page(note: str = ""):
     directory = research_dir()
-    rows = research.backlog(directory)
     ui.label("Research").classes("text-xl")
+    if not directory:
+        ui.label("No research folder: set research_dir on the Settings page or in local.toml.").mark(
+            "research-missing")
+        return
+    rows = research.backlog(directory)
     if rows is None:
         ui.label(f"{directory} has no plan/backlog.md: set research_dir on the Settings page.").mark("research-missing")
         return

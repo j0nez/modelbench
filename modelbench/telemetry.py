@@ -48,7 +48,7 @@ class Probe:
         "proc_gpu_util": r"\GPU Engine(*)\Utilization Percentage",
     }
 
-    def __init__(self, hwinfo_pattern=hwinfo.PATTERN):
+    def __init__(self, hwinfo_pattern=None):
         self.errors = {}
         self.hwinfo_pattern = hwinfo_pattern
         psutil.cpu_percent()  # the first call only starts the count

@@ -11,7 +11,13 @@ The other places omp reads are set or checked: `omp_env` gives omp the trial's o
 workspace's own `.omp/`, Claude settings and the context files above it. `prepare` does all of it and records it
 (`isolation.json`, `omp-settings.json`); `Trial` adds the server (the serve session: busy refusal, memory guard) and
 the proxy. `separation` gives older trials and loop runs their "settings not separated" note; `live_diff` compares a
-trial's settings with the owner's live config in `D:/omp/agent-config/` (read only; brain-data is never read).
+trial's settings with the owner's live config (the `omp_live_config` setting; read only, never from under a
+`private_dirs` folder).
+
+The protected folders come from the `[machine]` table of defaults.toml and local.toml (`config.machine`), read at every
+check: `private_dirs` (never read at all), `off_limits` (never a trial's workspace or BRAIN_HOME, never walked into;
+always includes `private_dirs`) and `restricted_dirs` (omp's `tools.restrictedFolders` in every trial's config.yml,
+together with the other two).
 """
 
 import copy
@@ -39,8 +45,23 @@ AGENT = "agent"  # the agent folder's name in the trial folder
 
 
 def template():
-    """The template's settings, as a fresh dict."""
-    return yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    """The template's settings, as a fresh dict, with the protected folders (`restricted_folders`) as omp's
+    `tools.restrictedFolders`, after any the template file itself lists."""
+    settings = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
+    return _restrict(settings, (settings.get("tools") or {}).get("restrictedFolders") or [])
+
+
+def restricted_folders():
+    """Every folder a trial's agent may not read, write or run commands in: `private_dirs`, `off_limits` and
+    `restricted_dirs`, each once."""
+    return [p.as_posix() for p in config.machine_dirs("private_dirs", "off_limits", "restricted_dirs")]
+
+
+def _restrict(settings, folders):
+    """`settings` with `folders` and every `restricted_folders()` one in `tools.restrictedFolders`, each once."""
+    folders = list(dict.fromkeys(str(f) for f in [*folders, *restricted_folders()]))
+    settings["tools"] = {**(settings.get("tools") or {}), "restrictedFolders": folders}
+    return settings
 
 
 def merge(base, changes):
@@ -117,13 +138,19 @@ def seed_brain(home, repo):
                           f"{(done.stderr or done.stdout).strip()[:300]}")
 
 
+def _unset(tool):
+    """The hint for a tool whose folders name settings that are empty (`tools.load`'s `unset`), or ''."""
+    unset = tool.get("unset") or []
+    return f" (set {', '.join(unset)} in local.toml's [machine] table)" if unset else ""
+
+
 def brain_home_for(trial_folder, harness_tools):
     """The fake, seeded brain for a trial whose harness tools include the brain's: its path; None for any other."""
     brain = [t for t in harness_tools if t.get("brain")]
     if not brain:
         return None
     if not brain[0].get("repo"):
-        raise Refused(f"tool {brain[0]['name']}: a brain tool names the brain's `repo` folder")
+        raise Refused(f"tool {brain[0]['name']}: a brain tool names the brain's `repo` folder{_unset(brain[0])}")
     home = fake_brain(trial_folder)
     seed_brain(home, brain[0]["repo"])
     return home
@@ -144,8 +171,9 @@ def check_brain_home(value, trial_folder):
     if not value:
         raise Refused("a trial with the brain's tools needs BRAIN_HOME set to a fake brain made for that trial; it is "
                       "unset")
-    if _under(value, OFF_LIMITS):
-        raise Refused(f"BRAIN_HOME {value} is the owner's real brain: a trial's brain tools use a fake one")
+    if _under(value, off_limits()):
+        raise Refused(f"BRAIN_HOME {value} is under an off-limits folder (the owner's real brain or private data): a "
+                      "trial's brain tools use a fake one")
     want = _key((Path(trial_folder) / BRAIN_HOME).resolve())
     if _key(Path(value).resolve()) != want:
         raise Refused(f"BRAIN_HOME {value} is not the fake brain made for this trial ({want})")
@@ -169,7 +197,7 @@ def harness_extensions(agent, harness_tools):
     for tool in harness_tools:
         if tool.get("source"):
             if tool.get("source_hash") is None:
-                raise Refused(f"tool {tool['name']}: its source {tool['source']} is not there")
+                raise Refused(f"tool {tool['name']}: its source {tool['source']} is not there{_unset(tool)}")
             paths.append(str(tools.entry(tool)))
             continue
         target = Path(agent) / "extensions" / tool["name"]
@@ -189,6 +217,8 @@ def agent_config(model, changes=None, extensions=()):
 
 def _settings(model, changes, extensions):
     settings = merge(template(), changes)
+    # an arm's own restrictedFolders may add folders, never drop a protected one
+    _restrict(settings, (settings.get("tools") or {}).get("restrictedFolders") or [])
     if extensions:
         settings["extensions"] = list(extensions)
     settings["modelRoles"] = {**(settings.get("modelRoles") or {}), "default": f"{PROVIDER}/{model}"}
@@ -204,7 +234,17 @@ def models_config(proxy_root, model, ctx):
                                                             "cacheWrite": 0}}]}}}
 
 
-OFF_LIMITS = (Path("D:/brain-data"), Path("D:/brain"))  # never a trial's workspace, never looked into
+def off_limits():
+    """The folders that are never a trial's workspace or BRAIN_HOME and never looked into: the `off_limits` and
+    `private_dirs` settings of the `[machine]` table."""
+    return tuple(config.machine_dirs("private_dirs", "off_limits"))
+
+
+def private_dirs():
+    """The folders modelbench never reads, not even for the live omp config: the `private_dirs` setting."""
+    return tuple(config.machine_dirs("private_dirs"))
+
+
 CONTEXT_NAMES = ("AGENTS.md", "CLAUDE.md", ".agents/AGENTS.md", ".agent/AGENTS.md")
 
 
@@ -232,8 +272,10 @@ def check_workspace(workspace):
     own folder), Claude settings (the template disables the `claude` source; reported anyway), and, when the
     workspace is not a repository root, the context files omp's walk up from it would find."""
     ws = Path(workspace)
-    if _under(ws, OFF_LIMITS):
-        raise Refused(f"{ws} is under the owner's brain: a trial's workspace never is")
+    protected = off_limits()
+    if _under(ws, protected):
+        raise Refused(f"{ws} is under an off-limits folder (the owner's brain or private data): a trial's workspace "
+                      "never is")
     found = []
     if _non_empty(ws / ".omp"):
         found.append({"path": str(ws / ".omp"), "what": "the workspace's own omp folder (project settings, context, "
@@ -245,7 +287,7 @@ def check_workspace(workspace):
         found.append({"path": str(ws / ".mcp.json"), "what": "MCP servers in the workspace"})
     if not (ws / ".git").exists():
         for folder in Path(ws).resolve().parents:
-            if _under(folder, OFF_LIMITS):
+            if _under(folder, protected):
                 break
             for name in CONTEXT_NAMES:
                 if (folder / name).is_file():
@@ -590,9 +632,11 @@ def separation(folder):
     return {"separated": True, "note": None, "record": json.loads(path.read_text(encoding="utf-8"))}
 
 
-# The owner's live omp config, moved out of brain-data (Q24d, 2026-11-20): read only, for the trial page's comparison
-LIVE_CONFIG = Path("D:/omp/agent-config/config.yml")
-BRAIN_DATA = (Path("D:/brain-data"),)
+def live_config():
+    """The owner's live omp config.yml (the `omp_live_config` setting; moved out of the private data, Q24d,
+    2026-11-20): read only, for the trial page's comparison. None when the setting is empty."""
+    value = str(config.machine("omp_live_config", "") or "").strip()
+    return Path(value) if value else None
 
 
 def _flat(data, prefix=""):
@@ -607,12 +651,17 @@ def _flat(data, prefix=""):
 
 def live_diff(agent):
     """How a trial's config.yml differs from the owner's live one, as [{key, trial, live}] (None: not set there, so
-    omp's default applies), sorted by key; None when the live config isn't there. Never reads under brain-data."""
-    if _under(LIVE_CONFIG, BRAIN_DATA):
-        raise Refused(f"the live config is read from {LIVE_CONFIG.parent}, never from under brain-data")
-    if not LIVE_CONFIG.is_file():
+    omp's default applies), sorted by key; None when no live config is set or it isn't there. Never reads under a
+    `private_dirs` folder."""
+    path = live_config()
+    if path is None:
         return None
-    live = _flat(yaml.safe_load(LIVE_CONFIG.read_text(encoding="utf-8")))
+    if _under(path, private_dirs()):
+        raise Refused(f"the live config {path} is under a private folder (private_dirs, the owner's brain-data): it "
+                      "is never read from there")
+    if not path.is_file():
+        return None
+    live = _flat(yaml.safe_load(path.read_text(encoding="utf-8")))
     trial = _flat(yaml.safe_load((Path(agent) / "config.yml").read_text(encoding="utf-8")))
     return [{"key": k, "trial": trial.get(k), "live": live.get(k)} for k in sorted(set(trial) | set(live))
             if trial.get(k) != live.get(k)]

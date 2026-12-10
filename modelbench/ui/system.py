@@ -8,7 +8,7 @@ from .shared import HWINFO_HINT, LiveChart, _fmt
 
 def _machine_probe():
     with app.store() as s:
-        pattern = s.setting("hwinfo_pattern", hwinfo.PATTERN)
+        pattern = hwinfo.configured(s)
     return telemetry.Probe(hwinfo_pattern=pattern)
 
 
@@ -57,7 +57,7 @@ def system_page():
     MONITOR.watch()
     with app.store() as s:
         limits = (s.setting("ram_limit_pct", 85), s.setting("commit_limit_pct", 90))
-        pattern = s.setting("hwinfo_pattern", hwinfo.PATTERN)
+        pattern = hwinfo.configured(s)
     ui.label("System").classes("text-xl")
     ui.label("This PC now, read every second; a run stores the same readings in its telemetry.").classes(
         "text-sm text-gray-600")

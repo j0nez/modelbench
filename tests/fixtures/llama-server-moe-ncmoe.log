@@ -1,7 +1,7 @@
 ggml_cuda_init: found 1 CUDA devices (Total VRAM: 8191 MiB):
   Device 0: NVIDIA GeForce RTX 2080, compute capability 7.5, VMM: yes, VRAM: 8191 MiB
-load_backend: loaded CUDA backend from D:\llama\ggml-cuda.dll
-load_backend: loaded CPU backend from D:\llama\ggml-cpu-haswell.dll
+load_backend: loaded CUDA backend from C:\tools\llama.cpp\ggml-cuda.dll
+load_backend: loaded CPU backend from C:\tools\llama.cpp\ggml-cpu-haswell.dll
 print_info: n_layer          = 40
 print_info: n_expert         = 256
 print_info: n_expert_used    = 8

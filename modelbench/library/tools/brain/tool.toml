@@ -1,7 +1,8 @@
 name = "brain"
 kind = "harness"
-description = "The brain's tools (brain_search, ...) from D:/brain/brain-pi, on a fake brain made for the trial"
+description = "The brain's tools (brain_search, ...) from the brain's brain-pi folder, on a fake brain made for the trial"
 entry = "index.ts"
-source = "D:/brain/brain-pi"
+# `{brain_dir}`: the brain_dir setting of the [machine] table (local.toml); with it empty the tool is refused
+source = "{brain_dir}/brain-pi"
 brain = true
-repo = "D:/brain"
+repo = "{brain_dir}"

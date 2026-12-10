@@ -9,7 +9,8 @@ import re
 import sys
 from pathlib import Path
 
-DEFAULT_DIR = "D:/research/local-frontier"
+from . import config
+
 ENV = "MODELBENCH_RESEARCH_DIR"  # overrides the default in this process and its children (the tests set it)
 BACKLOG = Path("plan") / "backlog.md"
 BUCKETS = ("open", "owner", "blocked", "on hold", "other", "done")
@@ -23,13 +24,20 @@ _WORDS = re.compile(r"\b(half an?|an?)\s+(?=(?:min|hour|day)\b)", re.I)
 
 
 def default_dir():
-    """The research folder when the `research_dir` setting is empty: the one place the default is resolved. Under
-    pytest without `MODELBENCH_RESEARCH_DIR` it refuses (RuntimeError) rather than hand out the owner's real folder:
-    a test that reaches it by a path the fixtures missed fails or records a failed delivery, it never writes there."""
+    """The research folder when the database's `research_dir` setting is empty: the one place the default is
+    resolved. `MODELBENCH_RESEARCH_DIR`, else the `research_dir` of defaults.toml with local.toml over it; None when
+    neither names one (no research folder: the Research page says so and the inbox is off). Under pytest without
+    `MODELBENCH_RESEARCH_DIR` it refuses (RuntimeError) rather than hand out the owner's real folder: a test that
+    reaches it by a path the fixtures missed fails or records a failed delivery, it never writes there."""
     chosen = os.environ.get(ENV)
     if not chosen and ("pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ):
-        raise RuntimeError(f"{ENV} is not set under pytest: refusing the real research folder {DEFAULT_DIR}")
-    return chosen or DEFAULT_DIR
+        raise RuntimeError(f"{ENV} is not set under pytest: refusing the real research folder")
+    return chosen or config.setting("research_dir") or None
+
+
+def folder(store):
+    """The research folder in use: the database's `research_dir` setting, else `default_dir()`; None for none."""
+    return store.setting("research_dir") or default_dir()
 
 
 def bucket(status):

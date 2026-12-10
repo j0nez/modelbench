@@ -105,14 +105,14 @@ def test_the_settings_differ_from_a_fixture_live_config(store, tmp_path, monkeyp
     live = tmp_path / "live" / "config.yml"
     live.parent.mkdir()
     live.write_text(LIVE_YML, encoding="utf-8")
-    monkeypatch.setattr(trial_isolation, "LIVE_CONFIG", live)
+    monkeypatch.setattr(trial_isolation, "live_config", lambda: live)
     run_id = make_trial(store)
     info = trial_view.settings(store.run(run_id))
     assert info["separated"] is True
     assert {r["key"]: (r["trial"], r["live"]) for r in info["live_diff"]} == {
         "compaction.enabled": (True, False), "extra": (1, None)}
     assert info["network"] == "soft-off" and info["tools"] == [{"name": "shot", "kind": "script"}]
-    monkeypatch.setattr(trial_isolation, "LIVE_CONFIG", tmp_path / "missing.yml")
+    monkeypatch.setattr(trial_isolation, "live_config", lambda: tmp_path / "missing.yml")
     assert trial_view.settings(store.run(run_id))["live_diff"] is None
     assert json.dumps(info)  # plain data
 

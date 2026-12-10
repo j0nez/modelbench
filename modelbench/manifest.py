@@ -40,7 +40,7 @@ def _time(t):
 def _hwinfo(store, run):
     """(span, why not): the rows of the HWiNFO log attached to the run (else the newest) that cover the run, as
     `hwinfo.attach` takes them."""
-    pattern = store.setting("hwinfo_pattern", hwinfo.PATTERN)
+    pattern = hwinfo.configured(store)
     attached = store.hwinfo(run["id"])
     log_file = Path(attached[0]["source"]) if attached else hwinfo.newest(pattern)
     if log_file is None:

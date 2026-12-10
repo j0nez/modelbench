@@ -33,7 +33,7 @@ def fake_monitor(monkeypatch, tmp_path):
     live = tmp_path / "live" / "config.yml"
     live.parent.mkdir()
     live.write_text(LIVE_YML, encoding="utf-8")
-    monkeypatch.setattr(trial_isolation, "LIVE_CONFIG", live)  # never the owner's real config
+    monkeypatch.setattr(trial_isolation, "live_config", lambda: live)  # never the owner's real config
     monkeypatch.setattr(page, "LIVE_EVERY", 0.2)
     yield monitor
     monitor.stop()

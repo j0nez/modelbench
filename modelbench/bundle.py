@@ -118,7 +118,7 @@ def _bundle_one_run(store, run, folder, arm_label, sessions):
 
 def _hwinfo_source(store, run):
     attached = store.hwinfo(run["id"])
-    return Path(attached[0]["source"]) if attached else hwinfo.newest(store.setting("hwinfo_pattern", hwinfo.PATTERN))
+    return Path(attached[0]["source"]) if attached else hwinfo.newest(hwinfo.configured(store))
 
 
 def _hwinfo_slices(store, runs, folder):
@@ -131,8 +131,9 @@ def _hwinfo_slices(store, runs, folder):
             continue
         source = _hwinfo_source(store, run)
         if source is None:
-            missing.append(f"Run {run['id']}: no HWiNFO log matches "
-                           f"{store.setting('hwinfo_pattern', hwinfo.PATTERN)}")
+            pattern = hwinfo.configured(store)
+            missing.append(f"Run {run['id']}: no HWiNFO log matches {pattern}" if pattern else
+                           f"Run {run['id']}: no HWiNFO log (the hwinfo_pattern setting is empty)")
         else:
             by_source.setdefault(source, []).append(run)
     written = {}
