@@ -7,7 +7,8 @@ waits on `/health`, and stops it and everything under it at the end, like llama-
 `timings` of a reply are llama-server's, so its runs are family `llamacpp`.
 
 On the Servers page, add a server of kind `prostrata` whose executable is `unbiased-strata.exe` in the release folder
-(`D:/Pro-Strata-v0.1.02/Pro-Strata-v0.1.02-windows-x64-cuda12/`). Never give it port 8080 or 8081 (the brain's).
+(for example `C:/tools/Pro-Strata-v0.1.02/Pro-Strata-v0.1.02-windows-x64-cuda12/`). Never give it port 8080 or 8081
+(reserved for other model servers on this PC).
 The version a run records comes from the release folder's name (`Pro-Strata 0.1.02`); the exe has no `--version`.
 
 ## Flags
@@ -23,8 +24,8 @@ front-end flag first. The app writes the rest:
 - The context is the run's (the profile's `ctx`): don't put `--max-context` in the flags.
 - `--ps-data DIR` is the app's own: Pro-Strata keeps its packs (made once per model, large), expert profiles and
   saved conversations under `%LOCALAPPDATA%/pro-strata`, so the server starts with `LOCALAPPDATA=DIR`. Without it,
-  `<MODELBENCH_HOME>/prostrata`. Put it on the server row so every profile shares one folder; ours is
-  `D:/Pro-Strata-data` (the packs the hand-started runs made).
+  `<MODELBENCH_HOME>/prostrata`. Put it on the server row so every profile shares one folder; for example
+  `D:/models/Pro-Strata-data` (the packs the hand-started runs made).
 
 Front-end options worth knowing: `--mmproj FILE` (pictures, encoded on the CPU unless `--mmproj-gpu`),
 `--image-min-tokens N`, `--temp`/`--top-p`/`--top-k`/`--min-p`, `--reasoning on|off`, `--reasoning-effort`.

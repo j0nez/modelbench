@@ -18,7 +18,7 @@ QUERY = ("$m = @(Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity, 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # The runs before ticket 11 (2026-11-14) recorded no machine. They were all measured on this config, as
-# docs/ram-upgrade.md has it (queried 2026-11-13): store migration 9 gives it to them, marked inferred.
+# the owner's RAM-upgrade notes have it (queried 2026-11-13): store migration 9 gives it to them, marked inferred.
 BEFORE_TICKET_11 = {"ram_mib": 16384, "modules": [
     {"mib": 8192, "mts": 2133, "spd_mts": 2133, "part": "F4-3200C16-8GVKB", "slot": "P0 CHANNEL A DIMM 1"},
     {"mib": 8192, "mts": 2133, "spd_mts": 2133, "part": "F4-3200C16-8GVKB", "slot": "P0 CHANNEL B DIMM 1"}],

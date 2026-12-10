@@ -136,8 +136,8 @@ have shows "not comparable". A benchmark run on other sampler or thinking settin
 
 ## What you can change
 
-An arm can change anything below. The research program groups them into levers (`D:/research/
-local-frontier/levers/index.md`), in its order of attack:
+An arm can change anything below. The research program groups them into levers (the research vault's
+`levers/index.md`, the `research_dir` setting), in its order of attack:
 
 | Lever | Arm changes in modelbench | Findings to read first |
 |---|---|---|
@@ -190,7 +190,7 @@ settings, MCP files, and, when it is not a repository root, the context files ab
 `<trial>/isolation.json` records the omp executable (path, `--version`, sha256), the folder omp reports it reads
 (refused unless it is the trial's), the variables set and dropped, and what the workspace holds;
 `<trial>/omp-settings.json` is `omp config list --json` in the workspace. The trial page shows how the trial's
-settings differ from your live `D:/omp/agent-config/config.yml` (read only); a trial or loop run without the record
+settings differ from your live omp config (`omp_live_config` in `local.toml`'s `[machine]` table, read only); a trial or loop run without the record
 says "settings not separated" (the workflow loop's `run.json` says so in `omp_settings`).
 
 ### Starting a trial (ticket 22)
@@ -212,7 +212,7 @@ uv run modelbench trial deep-game --profile <profile> --changes '{"omp": {"compa
   ticked tools reach the workspace; the brief's and the workflow's are ticked first.
 - **Briefs** may add a `system_prompt` file (given to omp as `--system-prompt`), `workspace/` files copied in as they
   lie, `tools`, and `asset_paths` (an asset at the path the prompt imports it from). `deep-game` (from
-  `D:/omp-runs/deep-game`) uses all four; here it runs as one session (its plan-then-task loop is ticket 28's). A
+  an earlier hand-run omp session) uses all four; here it runs as one session (its plan-then-task loop is ticket 28's). A
   path that leads outside the brief's folder or the workspace (`..`, absolute, a link) is refused.
 - A trial runs a workflow of one step for now; one of several steps, or a model for a step it lacks, is refused.
 - The run ends `done` only when omp exits with 0; another exit code, or any error on the way, ends it `failed` with

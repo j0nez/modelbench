@@ -8,7 +8,7 @@ everything under it at the end, like llama-server. Until 2026-11-26 it was serve
 ## Setting it up
 
 On the Servers page, add a server of kind `polystrata` whose executable is PolyStrata's `terminal` folder
-(`D:/PolyStrata-main/terminal`), on a port of its own (the owner's is 8093).
+(for example `C:/tools/PolyStrata-main/terminal`), on a port of its own (8093 here).
 
 From that folder the app uses `.venv/Scripts/python.exe`, `serve/server.py`, `engine-poly/strata-poly.exe` (and
 `strata-vision.exe`), `tools/strata_tokenizer.py`, the CUDA libraries under `.venv/Lib/site-packages/nvidia/cu13`,

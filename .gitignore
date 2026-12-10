@@ -7,3 +7,9 @@ __pycache__/
 /data/
 # this PC's own values over defaults.toml (local.example.toml documents them)
 /local.toml
+# local agent state and the owner's private rules
+/.claude/
+/AGENTS.local.md
+# the owner's planning tickets and experiments: their own private repositories
+/.scratch/
+/experiments/
