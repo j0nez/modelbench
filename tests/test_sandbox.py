@@ -1,6 +1,8 @@
 """The sandbox model-written code runs in: a fresh directory, a scrubbed environment, a wall-clock limit and a Windows
 Job Object (memory, CPU time, the whole process tree killed)."""
 
+import time
+
 import pytest
 
 from modelbench.quality import sandbox
@@ -25,15 +27,29 @@ def test_a_memory_hog_stops_at_the_job_objects_limit(home):
     assert result.exit_code != 0 and "MemoryError" in result.stderr
 
 
-def test_a_process_that_starts_children_leaves_none(home):
-    spawn = ("import subprocess, sys\n"
-             "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-             "print(child.pid)\n")
+def test_a_process_that_starts_children_leaves_none(home, tmp_path):
+    # the child beats into a file outside the work directory until it dies (a pid check could hit a reused pid)
+    beat = tmp_path / "beat.txt"
+    child = "import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('.')\n    time.sleep(0.05)\n"
+    spawn = ("import os, subprocess, sys, time\n"
+             f"subprocess.Popen([sys.executable, '-c', {child!r}, {str(beat)!r}])\n"
+             f"while not os.path.exists({str(beat)!r}):\n"
+             "    time.sleep(0.01)\n")
     result = sandbox.run_python({"main.py": spawn}, "main.py", time_limit_s=20)
     assert result.exit_code == 0, result.stderr
-    pid = int(result.stdout.split()[0])
-    psutil = pytest.importorskip("psutil")
-    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    size = beat.stat().st_size
+    time.sleep(0.5)  # ten beats, were the child alive
+    assert size > 0 and beat.stat().st_size == size
+
+
+def test_a_process_that_outlives_the_kill_raises(home, monkeypatch):
+    job = sandbox._Job(memory_mib=64, cpu_s=1)
+    try:
+        monkeypatch.setattr(job, "active", lambda: 1)
+        with pytest.raises(OSError, match="still running"):
+            job.kill(wait_s=0.05)
+    finally:
+        job.close()
 
 
 def test_the_environment_has_none_of_the_owners_variables(home, monkeypatch):

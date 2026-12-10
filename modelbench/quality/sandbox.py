@@ -103,11 +103,13 @@ class _Job:
             raise OSError("could not resume the sandboxed process")
 
     def kill(self, wait_s=5.0):
-        """Kill every process in the job and wait until none is left."""
+        """Kill every process in the job and wait until none is left; a process that outlives the wait raises."""
         win32job.TerminateJobObject(self.handle, 1)
         deadline = time.monotonic() + wait_s
-        while self.active() and time.monotonic() < deadline:
+        while (left := self.active()) and time.monotonic() < deadline:
             time.sleep(0.02)
+        if left:
+            raise OSError(f"{left} sandboxed process(es) still running {wait_s} s after the job was killed")
 
     def active(self):
         """How many processes the job still holds."""
