@@ -32,6 +32,12 @@ Scorers and generators adapted from these projects; each folder holds the projec
 | `mrcr/` | [openai/mrcr](https://huggingface.co/datasets/openai/mrcr) |
 | `ruler/` | [NVIDIA/RULER](https://github.com/NVIDIA/RULER) |
 
+## Bundled browser code (`modelbench/library/briefs/deep-game/assets/`)
+
+| Files | Project | Licence |
+|---|---|---|
+| `three.module.js`, `three.core.js` | [three.js](https://github.com/mrdoob/three.js) r187, copied into a deep-game workspace (`three.LICENSE` beside them) | MIT |
+
 ## Libraries
 
 Installed from PyPI under their own licences, listed with their purpose in `pyproject.toml`.
