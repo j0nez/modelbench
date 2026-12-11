@@ -113,7 +113,7 @@ async def test_the_form_and_the_cli_give_identical_trial_records(served, monkeyp
                   "--tag", "cut", "--queue-only"])
         async with user_simulation(root=ui.root) as user:
             await user.open("/trials/new")
-            await user.should_see("shot: Load the page fresh")  # the checklist, one line per tool
+            await user.should_see("Load the page fresh")  # the checklist: each tool with its description
             user.find(marker="trial-brief").elements.pop().value = "deep-game"
             user.find(marker="trial-profile").elements.pop().value = "fake-9b"
             user.find(marker="trial-model-session").elements.pop().value = "4b"

@@ -11,7 +11,7 @@ from typing import NamedTuple
 from nicegui import ui
 
 from .. import app
-from . import system, theme
+from . import style, system, theme
 from .brain import brain_page
 from .briefs import briefs_page
 from .chat import chat_page
@@ -31,6 +31,8 @@ from .trial_terminal import trial_terminal_page
 from .trial_view import trial_view_page, trials_page
 from .trials import trial_launch_page
 from .workflows import workflows_page
+
+style.install()
 
 ROUTES = {"/": home_page, "/chat": chat_page, "/chat/{chat_id}": chat_page, "/results": results_page,
           "/overview": overview_page, "/run/{run_id}": run_page,
@@ -129,14 +131,15 @@ body{background:var(--bg);color:var(--text);font-family:"Segoe UI Variable Text"
 .q-btn.bg-primary,.q-badge.bg-primary{color:var(--accent-fg)!important}
 .q-header.mb-top{background:var(--bg);color:var(--text);border-bottom:1px solid var(--border)}
 .mb-crumbs{color:var(--text-3)}.mb-crumbs .now{color:var(--text);font-weight:560}
-.mb-pill{display:flex;align-items:center;gap:8px;height:28px;padding:0 10px;border:1px solid var(--border);
+.mb-toppill{display:flex;align-items:center;gap:8px;height:28px;padding:0 10px;border:1px solid var(--border);
   border-radius:99px;font-size:12px;color:var(--text-2);background:var(--surface);text-decoration:none}
-.mb-pill:hover{border-color:var(--border-strong)}
+.mb-toppill:hover{border-color:var(--border-strong)}
 .mb-dot{width:8px;height:8px;border-radius:50%;background:var(--good);flex:none}
 .mb-dot.loading{background:var(--warn)}.mb-dot.stopped{background:var(--bad)}
 .q-drawer{background:var(--side);border-right:1px solid var(--border)}
 .q-drawer__content{overflow:visible!important}
 .q-drawer--mini{background:var(--rail);border-right-color:transparent}
+.q-drawer--mini .q-mini-drawer-hide,.q-drawer:not(.q-drawer--mini) .q-mini-drawer-only{display:none!important}
 .mb-sidecol{height:100%;padding:10px 10px 12px;gap:10px;flex-wrap:nowrap;position:relative}
 .q-drawer--mini .mb-sidecol{padding:8px 0;align-items:center;gap:4px}
 .mb-app{display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:7px;cursor:pointer;width:100%}
@@ -173,8 +176,13 @@ body{background:var(--bg);color:var(--text);font-family:"Segoe UI Variable Text"
 .q-drawer--mini .mb-foot{align-items:center}
 .mb-srv{border:1px solid var(--border);background:var(--surface);border-radius:9px;padding:10px;gap:2px}
 .mb-srv .t{font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mb-meters{border-top:1px solid var(--border);padding:10px 4px 0;gap:8px}
-.mb-meters .lab{font-size:11.5px;color:var(--text-2)}
+.mb-srvnone{padding:6px 6px 6px 10px;gap:8px;font-size:12.5px}
+.mb-srvnone .q-btn{padding:0 8px;font-size:12px}
+.mb-meters{border-top:1px solid var(--border);padding:10px 4px 0;display:grid;grid-template-columns:repeat(3,1fr);
+  gap:10px}
+.mb-meters .lab{font-size:11px;color:var(--text-3)}
+.mb-meters .val{color:var(--text);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;
+  white-space:nowrap;margin-bottom:5px}
 .mb-railsrv{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;color:#8b96a3;position:relative;
   background:#ffffff0d;cursor:pointer}
 .mb-railsrv:hover{color:#fff}
@@ -204,6 +212,7 @@ KEYS_SCRIPT = """<script>document.addEventListener('keydown', e => {
 
 def root():
     mode = theme.apply()
+    ui.add_css(style.CSS)
     ui.add_css(CSS)
     ui.add_body_html(KEYS_SCRIPT)
     with app.store() as s:
@@ -311,10 +320,11 @@ def root():
         speeds.clear()
         with ui.column().classes("w-full gap-2 q-mini-drawer-hide"):
             if not sessions:
-                with ui.column().classes("mb-srv w-full"):
-                    ui.label("No server running").classes("text-sm text-gray-500")
-                    ui.button("Start a model", icon="play_arrow", on_click=lambda: open_start()).props(
-                        "dense unelevated no-caps").classes("w-full mt-2").mark("side-start")
+                with ui.row().classes("mb-srv mb-srvnone w-full items-center no-wrap"):
+                    ui.element("span").classes("mb-dot stopped")
+                    ui.label("No server running").classes("flex-1 mb-faint")
+                    ui.button("Start", icon="play_arrow", on_click=lambda: open_start()).props(
+                        "dense unelevated no-caps").tooltip("Start a model on a server").mark("side-start")
             for name, session in sessions.items():
                 state_now = _server_state(session)
                 with ui.column().classes("mb-srv w-full").mark(f"server-card-{name}"):
@@ -360,15 +370,16 @@ def root():
             nav()
             with ui.column().classes("mb-foot"):
                 server_cards()
-                with ui.column().classes("mb-meters w-full q-mini-drawer-hide"):
+                with ui.element("div").classes("mb-meters w-full q-mini-drawer-hide"):
                     for key, label, _, _ in system.METERS:
-                        with ui.column().classes("w-full gap-1"):
-                            with ui.row().classes("w-full items-baseline justify-between"):
-                                ui.label(label).classes("lab")
-                                value = ui.label("-").classes("lab font-mono").mark(f"meter-{key}")
+                        with ui.column().classes("gap-0 min-w-0"):
+                            ui.label(label).classes("lab")
+                            value = ui.label("-").classes("val").mark(f"meter-{key}")
                             bar = ui.linear_progress(0, show_value=False, size="4px", color="primary").props(
                                 "rounded")
                         meters[key] = (value, bar)
+                    ui.tooltip("Memory in use now: RAM, the GPU's VRAM and Windows' commit (RAM + page file). "
+                               "Amber past the abort limit set in Settings.")
                 with ui.element("div").classes("mb-minibars q-mini-drawer-only"):
                     for key, *_ in system.METERS:
                         with ui.element("div"):
@@ -385,10 +396,10 @@ def root():
             "Toggle the sidebar (Ctrl B)").mark("sidebar-toggle")
         crumbs = ui.row().classes("mb-crumbs items-center gap-1 text-sm")
         ui.space()
-        with ui.link(target="/").classes("mb-pill").mark("server-pill"):
+        with ui.link(target="/").classes("mb-toppill").mark("server-pill"):
             pill_dot = ui.element("span").classes("mb-dot")
             pill_text = ui.label("No server running")
-        with ui.link(target="/queue").classes("mb-pill").mark("queue-pill") as queue_pill:
+        with ui.link(target="/queue").classes("mb-toppill").mark("queue-pill") as queue_pill:
             ui.icon("playlist_play", size="14px")
             queue_text = ui.label("")
         queue_pill.visible = False
@@ -444,7 +455,7 @@ def root():
     with ui.dialog().props("position=top") as search_dialog, ui.card().classes(
             "w-[38rem] max-w-full p-0 gap-0 mt-16"):
         box = ui.input(placeholder="Pages, actions, models, profiles, runs…").props(
-            "autofocus borderless dense clearable").classes("w-full px-3 py-1").mark("search-input")
+            "autofocus borderless dense clearable", remove="outlined").classes("w-full px-3 py-1").mark("search-input")
 
         @ui.refreshable
         def results():

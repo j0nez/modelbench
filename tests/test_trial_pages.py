@@ -56,7 +56,7 @@ async def test_a_finished_trial_shows_its_stored_data(store):
         await user.should_see("loads-clean")
         await user.should_see("console error x")
         await user.should_see("003-final.png (repeat)")  # the repeated frame is marked
-        await user.should_see("network: soft-off")
+        assert user.find(marker="trial-network").elements.pop().text == "soft-off"
         await user.should_see("shot (script)")
         await user.should_see("compaction.enabled: trial true, live false")
         await user.should_see("/v1/chat/completions")
@@ -108,8 +108,12 @@ async def test_the_list_filters_and_diffs_two_trials(store):
         user.find(marker="trials-a").elements.pop().value = a
         user.find(marker="trials-b").elements.pop().value = b
         user.find(marker="trials-diff").click()
-        await user.should_see("network: soft-off, on")
-        await user.should_see("brief: deep-game, threejs-voxel")
+        await user.should_see(marker="trials-diff-out")
+        cells = [e.text for e in user.find(marker="trials-diff-out").elements.pop().descendants()
+                 if isinstance(e, nicegui_ui.label)]  # a grid: setting, trial A's value, trial B's value
+        for field, a_value, b_value in (("network", "soft-off", "on"), ("brief", "deep-game", "threejs-voxel")):
+            at = cells.index(field)
+            assert cells[at + 1:at + 3] == [a_value, b_value]
 
 
 async def test_the_clone_form_is_prefilled_from_the_stored_trial(store):

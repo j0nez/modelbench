@@ -274,6 +274,8 @@ def queued_what(config):
         tools = ", ".join(config["arm"]["tools"]) or "no tools"
         return f"trial of brief {config['brief']}, workflow {config['workflow']}, {tools}"
     if config.get("tests"):
+        if config.get("limit") is None and config.get("per_cell") is not None:  # recall: samples per length and depth
+            return f"{len(config['tests'])} tests, {config['per_cell']} samples per cell"
         return f"{len(config['tests'])} tests, {config.get('limit')} samples each"
     if config.get("project"):
         cap = config.get("session_cap") or 0

@@ -9,7 +9,7 @@ from nicegui import ui
 
 from .. import app, overview, views
 from ..runs import ADAPTERS
-from . import system
+from . import style, system
 from .shared import (
     SESSIONS,
     STATUS_COLOURS,
@@ -36,43 +36,21 @@ SPARK = 30  # requests the speed sparkline shows
 
 CSS = """
 .mb-home{width:100%;padding:12px 16px 48px}
-.mb-ph{display:flex;align-items:flex-end;gap:10px;margin-bottom:6px;flex-wrap:wrap}
-.mb-ph .mb-h1{font-size:22px;font-weight:650;letter-spacing:-.01em;line-height:1.25}
-.mb-ph .sub{color:var(--text-2);margin-top:3px}
 .mb-homegrid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:16px;width:100%}
 .mb-homegrid>*{min-width:0;flex-wrap:nowrap}
 .mb-homegrid>*>.mb-card:last-child{flex:1 1 auto}
 .mb-w12{grid-column:span 12}.mb-w7{grid-column:span 7}.mb-w5{grid-column:span 5}
 @media (max-width:1180px){.mb-w7,.mb-w5{grid-column:span 12}}
-.mb-card{border:1px solid var(--border);background:var(--surface);border-radius:8px;padding:16px;width:100%;
-  min-width:0}
-.mb-sec{font-size:11.5px;font-weight:650;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em;
-  margin:22px 0 2px;min-height:30px;display:flex;align-items:center;gap:8px;width:100%;flex-wrap:nowrap}
-.mb-sec .mb-sp{flex:1}
-.mb-more{font-size:12px;color:var(--text-3);text-decoration:none;text-transform:none;letter-spacing:0;font-weight:500}
-.mb-more:hover{color:var(--accent)}
+.mb-home .mb-sec{margin:22px 0 2px;min-height:30px}
 .mb-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));padding:0;margin-top:18px}
 .mb-kpi{padding:14px 16px;min-width:0;border-left:1px solid var(--border);margin-left:-1px}
 .mb-kpi .v{font-size:22px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.25}
 .mb-kpi a{color:var(--text-3);text-decoration:none}.mb-kpi a:hover{color:var(--accent)}
 .mb-kpi .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mb-small{font-size:12px;color:var(--text-3)}
-.mb-lab{font-size:11px;font-weight:600;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em}
 .mb-qs{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr) auto;gap:10px;align-items:end;
   width:100%}
 @media (max-width:760px){.mb-qs{grid-template-columns:minmax(0,1fr)}}
 .mb-qs>*{min-width:0}
-.mb-home .q-field--outlined .q-field__control{border-radius:6px;background:var(--field)}
-.mb-home .q-field--outlined .q-field__control:before{border-color:var(--border-strong)}
-.mb-home .q-btn{font-weight:550;letter-spacing:0;border-radius:6px}
-.mb-home .q-btn .q-icon{font-size:1.2em}
-.mb-home .q-btn--outline:before{border-color:var(--border-strong)}
-.mb-pill{font-size:11.5px;padding:1px 8px;border-radius:99px;font-weight:550;white-space:nowrap}
-.mb-pill.positive{background:color-mix(in srgb,var(--good) 15%,transparent);color:var(--good)}
-.mb-pill.warning{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn)}
-.mb-pill.negative{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
-.mb-pill.grey,.mb-pill.grey-6{background:var(--sunken);color:var(--text-2)}
-.mb-pill.primary{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent)}
 .mb-url{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;background:var(--sunken);
   border:1px solid var(--border);border-radius:6px;padding:2px 2px 2px 9px}
 .mb-stats{display:grid;grid-template-columns:repeat(2,minmax(96px,auto));gap:1px;background:var(--border);
@@ -80,11 +58,6 @@ CSS = """
 .mb-stats>div{background:var(--surface);padding:9px 14px}
 .mb-stats .v{font-size:17px;font-weight:620;font-variant-numeric:tabular-nums}
 .mb-foreign{border-top:1px solid var(--border);padding-top:10px;color:var(--text-2);font-size:12.5px}
-.mb-cmd{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;background:var(--sunken);
-  border:1px solid var(--border);border-radius:6px;padding:8px;white-space:pre-wrap;word-break:break-all}
-.mb-empty{display:flex;align-items:center;gap:10px;color:var(--text-2);padding:6px 0}
-.mb-empty .q-icon{color:var(--text-3)}
-.mb-card:has(>.mb-empty:only-child){justify-content:center;align-items:center}
 .mb-meter{width:100%}
 .mb-meter .top{width:100%;display:flex;justify-content:space-between;align-items:baseline}
 .mb-meter .val{font-weight:650;font-variant-numeric:tabular-nums}
@@ -200,29 +173,16 @@ def _amount(key, reading):
 
 def _when(t, now=None):
     seconds = (time.time() if now is None else now) - (t or 0)
-    return "just now" if seconds < 60 else f"{views.duration(seconds)} ago"
+    if seconds < 60:
+        return "just now"
+    if seconds >= 2 * 24 * 3600:
+        return f"{seconds // (24 * 3600):.0f} days ago"
+    return f"{views.duration(seconds)} ago"
 
 
 def _greeting():
     hour = time.localtime().tm_hour
     return "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
-
-
-def _sec(title, more=None, href=None):
-    """A widget's heading: small capitals, optionally a quiet link on the right; returns the row for extras."""
-    row = ui.element("div").classes("mb-sec")
-    with row:
-        ui.label(title)
-        ui.element("div").classes("mb-sp")
-        if more:
-            ui.link(f"{more} →", href).classes("mb-more")
-    return row
-
-
-def _empty(icon, text):
-    with ui.element("div").classes("mb-empty"):
-        ui.icon(icon, size="18px")
-        ui.label(text)
 
 
 def home_page():
@@ -276,10 +236,10 @@ def home_page():
             servers = [x["name"] for x in s.servers() if x["kind"] in ADAPTERS and x["port"]]
             saved = {p["name"]: p for p in s.profiles()}
             best = {m: v for m, v, _ in best_decode(overview.build(s))}
-        _sec("Quick start", "Models", "/models")
+        style.section("Quick start", "Models", "/models")
         with ui.column().classes("mb-card gap-3"):
             if not models or not servers:
-                _empty("info", "Add a model and a server first.")
+                style.empty("info", "Add a model and a server first.")
                 ui.link("Models", "/models")
                 return
             first = next(iter(models))
@@ -355,10 +315,10 @@ def home_page():
     def running():
         sessions = dict(SESSIONS.by_server)
         others = _other_servers()
-        _sec("Running", "Servers", "/servers")
+        style.section("Running", "Servers", "/servers")
         with ui.column().classes("mb-card gap-3"):
             if not sessions:
-                _empty("power_settings_new", "No server of modelbench's runs. Quick start starts one.")
+                style.empty("power_settings_new", "No model loaded. Pick one in Quick start and press Start.")
             for name, session in sessions.items():
                 state_now = _server_state(session)
                 url = f"http://{session.launch.host}:{session.launch.port}/v1"
@@ -420,7 +380,7 @@ def home_page():
         with app.store() as s:
             view = s.setting("machine_view", "bars")
         view = view if view in MACHINE_VIEWS else "bars"
-        with _sec("Machine"):
+        with style.section("Machine"):
             ui.toggle(MACHINE_VIEWS, value=view, on_change=lambda e: pick_view(e.value)).props(
                 "dense no-caps flat unelevated toggle-color=primary").classes("mb-seg").mark("machine-view")
             ui.link("System →", "/system").classes("mb-more")
@@ -476,7 +436,7 @@ def home_page():
             running_runs = s.runs(limit=5, status=("running",))
             order = s.queued()
             queued = {r["id"]: r for r in s.runs(limit=500, status=("queued",))}
-        _sec("Queue", "Open", "/queue")
+        style.section("Queue", "Open", "/queue")
         bars = live["queue_bars"] = {}
         with ui.column().classes("mb-card gap-2"):
             for r in running_runs:
@@ -497,15 +457,15 @@ def home_page():
             if len(order) > 5:
                 ui.label(f"and {len(order) - 5} more").classes("mb-small")
             if not order and not running_runs:
-                _empty("inbox", "Nothing queued.")
+                style.empty("inbox", "Nothing queued. Queued benchmarks run here one at a time.")
 
     def speed():
         with app.store() as s:
             best = best_decode(overview.build(s))
-        _sec("Speed by model · best decode", "Overview", "/overview")
+        style.section("Speed by model · best decode", "Overview", "/overview")
         with ui.column().classes("mb-card"):
             if not best:
-                _empty("speed", "No speed run yet.")
+                style.empty("speed", "No speed run yet.")
                 return
             top = best[0][1] * 1.08
             with ui.element("div").classes("mb-hbars").mark("speed-chart"):
@@ -521,10 +481,10 @@ def home_page():
     def recent():
         with app.store() as s:
             runs = s.runs(limit=RECENT)
-        _sec("Recent runs", "Results", "/results")
+        style.section("Recent runs", "Results", "/results")
         with ui.column().classes("mb-card gap-0 p-2"):
             if not runs:
-                _empty("history", "No runs yet.")
+                style.empty("history", "No runs yet.")
             for r in runs:
                 row = views.result_row(r)
                 numbers = " · ".join(filter(None, (row["decode_first"] and f"{row['decode_first']:.1f} tok/s",
@@ -539,7 +499,7 @@ def home_page():
 
     def brain():
         others = _other_servers()
-        _sec("Brain")
+        style.section("Brain")
         with ui.row().classes("mb-card items-start gap-4 no-wrap"):
             with ui.element("div").classes("mb-logo brain"):
                 ui.icon("psychology", size="16px")
@@ -547,8 +507,9 @@ def home_page():
                 with ui.row().classes("items-center gap-2"):
                     ui.label("Brain").classes("font-semibold")
                     ui.label("planned").classes("mb-pill grey")
-                ui.label(f"{len(others)} model server{'s' if len(others) != 1 else ''} not modelbench's running; "
-                         "its panels can sit here later.").classes("text-sm mb-small")
+                ui.label("A companion app on this PC; its dashboard will live here. "
+                         f"{len(others)} model server{'s' if len(others) != 1 else ''} running outside modelbench now."
+                         ).classes("text-sm mb-small")
             ui.button("Open Brain", on_click=lambda: ui.navigate.to("/brain")).props("outline no-caps")
 
     BUILD = {"kpis": kpis, "quickstart": quickstart, "running": running, "machine": machine, "queue": queue,

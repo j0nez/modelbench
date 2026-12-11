@@ -9,6 +9,7 @@ from nicegui import ui
 
 from .. import app, config, gguf, profiles, views
 from ..runs import ADAPTERS
+from . import style
 from .shared import (
     SESSIONS,
     STATUS_BADGE,
@@ -28,16 +29,39 @@ VIEWS = {"table": "Table", "cards": "Cards"}
 RUN_COLUMNS = [("id", "#", "left"), ("started", "started", "left"), ("suite", "suite", "left"),
                ("status", "status", "left"), ("server", "server", "left"), ("decode_first", "decode tok/s", "right"),
                ("quality", "quality", "right"), ("took_s", "took", "right")]
-PAGE_CSS = """
+
+# the setup pages' lists (this page's profiles, the Models page's models): a plain table whose cells keep to one line
+TABLE_CSS = """
 .mb-ptable{width:100%;border-collapse:collapse;font-size:13px}
-.mb-ptable th{text-align:left;font-weight:600;font-size:12px;color:var(--text-3);padding:8px 10px;
-  border-bottom:1px solid var(--border)}
-.mb-ptable td{padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:middle}
-.mb-ptable tr:last-child td{border-bottom:0}
+.mb-ptable th{text-align:left;font-weight:650;font-size:12px;color:var(--text-3);
+  padding:9px 12px;border-bottom:1px solid var(--border);white-space:nowrap}
+.mb-ptable td{padding:8px 12px;border-bottom:1px solid var(--border);vertical-align:middle;white-space:nowrap}
+.mb-ptable tbody tr:hover>td{background:color-mix(in srgb,var(--text) 3%,transparent)}
+.mb-ptable tbody tr:last-child td{border-bottom:0}
 .mb-ptable td.r,.mb-ptable th.r{text-align:right}
+.mb-ptable td.grow{width:60%;max-width:0}
+.mb-ptable td.cap .mb-trunc{max-width:13rem}
+.mb-ptable .mb-pill{width:max-content}
+.mb-card.mb-flush{container-type:inline-size}
+@container (max-width:1000px){.mb-ptable .opt{display:none}}
+.mb-ptable td.act{width:1%}
+.mb-ptable .q-btn__content{flex-wrap:nowrap}
+.mb-ptable a{text-decoration:none}
+.mb-ptable a:hover{text-decoration:underline}
+.mb-about .q-item{min-height:40px;font-size:13px;color:var(--text-2)}
+.mb-about .mb-kv,.mb-about .mb-hint{padding:2px 16px 14px;max-width:110ch}
+.mb-about .mb-kv>.k{font-weight:600;color:var(--text-2)}
+.mb-about .mb-kv>.v{font-size:12.5px;color:var(--text-2);line-height:1.55}
+"""
+PAGE_CSS = TABLE_CSS + """
 .mb-pcards{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(20rem,1fr))}
-.mb-pcmd{font-family:Consolas,monospace;font-size:12px;background:var(--sunken);border:1px solid var(--border);
-  border-radius:6px;padding:8px 10px;word-break:break-all}
+.mb-pcards .mb-card{gap:8px;padding:14px}
+.mb-pcards a{text-decoration:none}
+.mb-pcards .q-btn__content{flex-wrap:nowrap}
+.mb-pkv .mb-kv>.v{font-family:"Cascadia Mono",Consolas,monospace;font-size:12.5px}
+.mb-pgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(22rem,1fr));column-gap:16px;width:100%}
+.mb-pgrid>*{min-width:0}
+.mb-dlg .mb-lab{margin-top:6px}
 """
 
 PROFILES_ABOUT = ("A profile is a server and a model with their start settings, sampler, thinking and system prompt, "
@@ -73,13 +97,15 @@ def _copy(name):
 def _form(after):
     """The page's profile dialog: `edit(name)` (None: a new profile) is today's form, `delete(name)` asks first.
     `after(name)` runs once a change is stored, with the profile's name now (None once deleted)."""
-    with ui.dialog() as dialog, ui.card().classes("w-[60rem] max-w-full") as box:  # the page's one, outside the cards
+    with ui.dialog() as dialog, ui.card().classes("w-[60rem] max-w-full gap-2 mb-dlg") as box:  # the page's one
         pass
 
     def delete(name):
         box.clear()
         with box:
-            ui.label(f"Delete the profile {name}?").classes("font-bold")
+            ui.label(f"Delete the profile {name}?").classes("text-lg font-semibold")
+            style.hint("Runs that used it keep their own copy of its values. A profile with a queued or running run "
+                       "stays.")
 
             def ok():
                 try:
@@ -91,9 +117,10 @@ def _form(after):
                 ui.notify(f"{name} deleted")
                 dialog.close()
                 after(None)
-            with ui.row():
-                ui.button("OK", on_click=ok).mark("profile-ok")
-                ui.button("Cancel", on_click=dialog.close).props("flat")
+            with ui.row().classes("w-full justify-end gap-2 mt-2"):
+                ui.button("Cancel", on_click=dialog.close, color=None).props("flat no-caps")
+                ui.button("Delete", icon="delete", on_click=ok, color="negative").props("unelevated no-caps").mark(
+                    "profile-ok")
         dialog.open()
 
     def edit(name=None):
@@ -105,8 +132,11 @@ def _form(after):
                   "flags": [], "sampler": {}, "thinking": "", "system_prompt": "", "notes": ""}
         box.clear()
         with box:
-            ui.label(f"Profile {name}" if name else "New profile").classes("font-bold")
-            with ui.row().classes("items-end gap-4 w-full"):
+            ui.label(f"Profile {name}" if name else "New profile").classes("text-lg font-semibold")
+            style.hint("Empty fields keep the server's or the suite's value. A run copies these values, so a later "
+                       "edit doesn't change the runs already made.")
+            ui.label("Server and model").classes("mb-lab")
+            with ui.row().classes("items-start gap-3 w-full"):
                 title = ui.input("name", value=p["name"]).classes("w-56").mark("profile-name")
                 server = ui.select(list(servers), label="server", value=p["server"]).classes("w-48").mark(
                     "profile-server")
@@ -114,7 +144,7 @@ def _form(after):
                     "w-64").mark("profile-model")
                 ctx = ui.select(_known_values(profiles.ctx_choices(), p["ctx"]), value=_text(p["ctx"]),
                                 label="ctx (empty: the model's)", new_value_mode="add-unique").classes("w-48").mark(
-                    "profile-ctx")
+                    "profile-ctx").tooltip("Context length in tokens: up to what the model was trained on")
 
             def trained_ctx():  # 4k up to the GGUF's trained length
                 trained = gguf.trained_ctx(models[model.value]) if model.value in models else None
@@ -124,15 +154,17 @@ def _form(after):
 
             start = {}
 
+            ui.label("Server start").classes("mb-lab")
+
             @ui.refreshable
             def start_settings():
                 start.clear()
                 known = profiles.START.get(servers.get(server.value), {})
                 if not known:
-                    ui.label("This server takes ctx and extra flags only.").classes("text-sm text-gray-600")
+                    ui.label("This server takes ctx and extra flags only.").classes("mb-small")
                     return
-                ui.label("server start (empty: the server's default)").classes("text-sm mt-2")
-                with ui.row().classes("items-end gap-4"):
+                ui.label("Empty: the server's default.").classes("mb-small")
+                with ui.row().classes("items-start gap-3"):
                     for key, setting in known.items():
                         value = p["start"].get(key)
                         if setting.kind == "switch":
@@ -146,12 +178,15 @@ def _form(after):
                         start[key] = field.classes("w-56").mark(f"profile-{key}")
             server.on_value_change(start_settings.refresh)
             start_settings()
-            flags = ui.input("extra flags", value=views.flags_text(p["flags"])).classes("w-full font-mono").mark(
-                "profile-flags")
+            flags = ui.input("extra flags", value=views.flags_text(p["flags"])).classes("w-full").props(
+                "input-class=font-mono").mark("profile-flags").props(
+                'hint="as on the command line; added after the server\'s own flags"')
+            ui.label("Sampling").classes("mb-lab")
             knobs = _sampler_inputs("profile", p["sampler"],
-                                    "sampler, set over the default sampler (a suite that pins one sends its own)")
+                                    "Set over the default sampler; a suite that pins one sends its own.")
             thinking = ui.select({"": "the suite's", **THINKING}, label="thinking", value=p["thinking"]).classes(
                 "w-56").mark("profile-thinking")
+            ui.label("Prompt and notes").classes("mb-lab")
             system = ui.textarea("system prompt: the first message of every request of a run", value=p["system_prompt"]
                                  ).props("autogrow").classes("w-full").mark("profile-system")
             notes = ui.textarea("notes", value=p["notes"]).props("autogrow").classes("w-full")
@@ -197,26 +232,34 @@ def _form(after):
                 dialog.close()
                 after(new_name)
 
-            with ui.row():
+            with ui.row().classes("w-full justify-end gap-2 mt-2"):
+                ui.button("Cancel", on_click=dialog.close, color=None).props("flat no-caps")
                 ui.button("Save", on_click=save).mark("profile-save")
-                ui.button("Close", on_click=dialog.close).props("flat")
         dialog.open()
 
     return edit, delete
 
 
-def _actions(name, edit, delete, copy):
-    """A profile's buttons: Start, Test (queue a benchmark), Edit, Duplicate, Delete."""
+def _actions(name, edit, delete, copy, big=False):
+    """A profile's buttons: Start, Test (queue a benchmark), Edit, Duplicate, Delete; `big` on its own page."""
     async def start():
         await start_server(None, None, name)
 
-    ui.button("Start", icon="play_arrow", on_click=start).props("dense unelevated no-caps").mark(f"{name}-start")
-    ui.button("Test", icon="science", on_click=lambda: ui.navigate.to(f"/queue?profile={quote(name)}")).props(
-        "dense flat no-caps").tooltip("Queue a benchmark with this profile").mark(f"{name}-test")
+    ui.button("Start", icon="play_arrow", on_click=start, color="primary").props(
+        "unelevated no-caps" if big else "outline dense no-caps").classes("" if big else "px-2").tooltip(
+        "Start its server with this profile").mark(f"{name}-start")
+    if big:
+        ui.button("Test", icon="science", on_click=lambda: ui.navigate.to(f"/queue?profile={quote(name)}"),
+                  color=None).props("outline no-caps").tooltip("Queue a benchmark with this profile").mark(
+            f"{name}-test")
+    else:
+        ui.button(icon="science", on_click=lambda: ui.navigate.to(f"/queue?profile={quote(name)}"), color=None).props(
+            "flat dense round size=sm").tooltip("Benchmark: queue a test with this profile").mark(f"{name}-test")
     for label, icon, act, mark in (("Edit", "edit", edit, "edit"), ("Duplicate", "content_copy", copy, "copy"),
                                    ("Delete", "delete", delete, "delete")):
-        ui.button(icon=icon, on_click=lambda act=act: act(name)).props("dense flat round").tooltip(label).mark(
-            f"{name}-{mark}")
+        ui.button(icon=icon, on_click=lambda act=act: act(name), color=None).props(
+            "flat dense round" + ("" if big else " size=sm") + (" text-color=negative" if mark == "delete" else "")
+        ).tooltip(label).mark(f"{name}-{mark}")
 
 
 def _used(use, name):
@@ -229,6 +272,10 @@ def _running(name):
     """The state of a server the app started from this profile, or None."""
     session = SESSIONS.of_profile(name)
     return session and _server_state(session)
+
+
+def _state_pill(state):
+    style.pill(state, {"ready": "positive", "loading": "warning"}.get(state, "negative"))
 
 
 def profiles_page():
@@ -267,105 +314,117 @@ def profiles_page():
                   else "every brain profile is here already")
         listing.refresh()
 
-    with ui.row().classes("w-full items-center gap-2"):
-        with ui.column().classes("gap-0"):
-            ui.label("Profiles").classes("text-xl")
-            ui.label("Saved ways to start a model: server, model, start settings, sampler and system prompt.").classes(
-                "text-sm text-gray-500")
-        ui.space()
-        ui.toggle(VIEWS, value=view["view"], on_change=switch).props("dense no-caps").mark("profile-view")
-        ui.button("Import from brain", on_click=import_brain).props("flat no-caps").tooltip(
-            "a profile per model of the brain's models.json, with its ctx; type the sampling values in")
-        ui.button("New profile", icon="add", on_click=lambda: edit()).props("unelevated no-caps").mark("profile-add")
-    with ui.expansion("What a profile is").classes("w-full text-sm"):
-        ui.label(PROFILES_ABOUT).classes("text-sm text-gray-600 max-w-[60rem]")
+    with ui.column().classes("mb-page"):
+        with style.header("Profiles", "Saved ways to start a model, to start or benchmark it in one click."):
+            ui.toggle(VIEWS, value=view["view"], on_change=switch).props("dense no-caps").mark("profile-view")
+            ui.button("Import from brain", icon="download", on_click=import_brain, color=None).props(
+                "flat no-caps").tooltip("A profile per model of the brain's models.json, with its ctx; type the "
+                                        "sampling values in")
+            ui.button("New profile", icon="add", on_click=lambda: edit()).props("unelevated no-caps").mark(
+                "profile-add")
+        with ui.expansion("What a profile is", icon="help_outline").classes("w-full mb-about mb-3"):
+            style.hint(PROFILES_ABOUT)
 
-    @ui.refreshable
-    def listing():
-        with app.store() as s:
-            rows, use = s.profiles(), s.profile_use()
-        if not rows:
-            ui.label("No profiles yet. A profile saves how to start a model, to start or benchmark it in one click."
-                     ).classes("text-gray-500")
-            return
-        if view["view"] == "cards":
-            with ui.element("div").classes("mb-pcards w-full").mark("profile-cards"):
-                for p in rows:
-                    _card(p, use, edit, delete, copy)
-            return
-        with ui.card().classes("w-full p-0").props("flat bordered"):
-            with ui.element("table").classes("mb-ptable").mark("profile-table"):
-                with ui.element("thead"), ui.element("tr"):
-                    for head, cls in (("Name", ""), ("Model", ""), ("Server", ""), ("ctx", "r"), ("Settings", ""),
-                                      ("Runs", "r"), ("Last used", ""), ("", "")):
-                        with ui.element("th").classes(cls):
-                            ui.label(head)
-                with ui.element("tbody"):
+        @ui.refreshable
+        def listing():
+            with app.store() as s:
+                rows, use = s.profiles(), s.profile_use()
+            if not rows:
+                with style.card():
+                    style.empty("tune", "No profiles yet. A profile saves how to start a model, to start or "
+                                        "benchmark it in one click.")
+                return
+            if view["view"] == "cards":
+                with ui.element("div").classes("mb-pcards w-full").mark("profile-cards"):
                     for p in rows:
-                        _row(p, use, edit, delete, copy)
+                        _card(p, use, edit, delete, copy)
+                return
+            with ui.column().classes("mb-card mb-flush gap-0"):
+                with ui.element("table").classes("mb-ptable").mark("profile-table"):
+                    with ui.element("thead"), ui.element("tr"):
+                        for head, cls, tip in (
+                                ("Name", "", None),
+                                ("Model · server", "", "The model it loads and the server that loads it"),
+                                ("ctx", "r", "Context length in tokens; the model's own when the profile sets none"),
+                                ("Settings", "opt", "Its start settings and extra flags, as on the command line"),
+                                ("Runs", "r", "Runs queued with this profile"),
+                                ("Last used", "", "The day its latest run started"),
+                                ("", "", None)):
+                            with ui.element("th").classes(cls):
+                                label = ui.label(head)
+                                if tip:
+                                    label.classes("mb-tip").tooltip(tip)
+                    with ui.element("tbody"):
+                        for p in rows:
+                            _row(p, use, edit, delete, copy)
 
-    listing()
-    _sweep_form()
+        listing()
+        _sweep_form()
 
 
 def _row(p, use, edit, delete, copy):
     name = p["name"]
     n, when = _used(use, name)
     with ui.element("tr"):
-        with ui.element("td"), ui.row().classes("items-center gap-2 no-wrap"):
-            ui.link(name, f"/profiles/{quote(name)}").classes("font-bold").mark(f"{name}-open")
+        with ui.element("td").classes("cap"), ui.row().classes("items-center gap-2 no-wrap"):
+            ui.link(name, f"/profiles/{quote(name)}").classes("font-semibold mb-trunc").mark(f"{name}-open")
             if state := _running(name):
-                ui.badge(state).props("outline")
-        with ui.element("td"):
-            ui.label(p["model"])
-        with ui.element("td"):
-            ui.label(p["server"])
+                _state_pill(state)
+        with ui.element("td").classes("cap"):
+            ui.label(p["model"]).classes("mb-trunc").tooltip(p["model"])
+            ui.label(p["server"]).classes("mb-small mb-trunc")
         with ui.element("td").classes("r"):
-            ui.label(f"{p['ctx']:,}" if p["ctx"] else "model's").classes("font-mono")
-        with ui.element("td"):
-            ui.label(views.flags_text(profiles.flags(p)) or "-").classes(
-                "text-xs font-mono text-gray-500 max-w-[22rem] truncate")
+            ui.label(f"{p['ctx']:,}" if p["ctx"] else "model's").classes("mb-mono")
+        with ui.element("td").classes("grow opt"):
+            settings = views.flags_text(profiles.flags(p))
+            label = ui.label(settings or "-").classes("mb-mono mb-trunc text-[var(--text-2)]")
+            if settings:
+                label.tooltip(settings)
         with ui.element("td").classes("r"):
-            ui.label(str(n)).classes("font-mono")
+            ui.label(str(n)).classes("mb-mono")
         with ui.element("td"):
-            ui.label(when).classes("text-gray-500")
-        with ui.element("td"), ui.row().classes("items-center gap-1 no-wrap justify-end"):
+            ui.label(when).classes("mb-small")
+        with ui.element("td").classes("act"), ui.row().classes("items-center gap-1 no-wrap justify-end"):
             _actions(name, edit, delete, copy)
 
 
 def _card(p, use, edit, delete, copy):
     name = p["name"]
     n, when = _used(use, name)
-    with ui.card().classes("w-full gap-2").props("flat bordered"):
+    with ui.column().classes("mb-card"):
         with ui.row().classes("w-full items-center gap-2 no-wrap"):
-            ui.link(name, f"/profiles/{quote(name)}").classes("font-bold text-base").mark(f"{name}-open")
+            ui.link(name, f"/profiles/{quote(name)}").classes("font-semibold text-base mb-trunc").mark(
+                f"{name}-open")
             ui.space()
             if state := _running(name):
-                ui.badge(state).props("outline")
-        ui.label(p["model"]).classes("text-sm text-gray-500")
-        with ui.row().classes("items-center gap-2 text-sm"):
-            ui.icon("dns", size="16px")
+                _state_pill(state)
+        ui.label(p["model"]).classes("text-[13px] mb-trunc w-full").tooltip(p["model"])
+        with ui.row().classes("items-center gap-2 mb-small"):
+            ui.icon("dns", size="15px")
             ui.label(p["server"])
-            ui.label(f"· ctx {p['ctx']:,}" if p["ctx"] else "· the model's ctx").classes("text-gray-500")
-        with ui.row().classes("gap-1"):
-            for group in views.flag_groups(profiles.flags(p)):
-                ui.badge(group).props("outline").classes("font-mono")
+            ui.label(f"· ctx {p['ctx']:,}" if p["ctx"] else "· the model's ctx")
+        groups = views.flag_groups(profiles.flags(p))
+        if groups:
+            with ui.row().classes("gap-1 w-full"):
+                for group in groups:
+                    chip = ui.label(group).classes("mb-chip")
+                    if len(group) > 40:
+                        chip.tooltip(group)
         if p["system_prompt"]:
-            ui.label(f"\u201c{p['system_prompt'][:140]}\u201d").classes("text-xs text-gray-500")
-        ui.label(f"{n} run{'' if n == 1 else 's'} · last used {when}").classes("text-xs text-gray-500")
-        with ui.row().classes("w-full items-center gap-1 mt-1"):
+            ui.label(f"“{p['system_prompt'][:140]}”").classes("mb-small")
+        ui.space()
+        ui.label(f"{n} run{'' if n == 1 else 's'} · last used {when}").classes("mb-small")
+        with ui.row().classes("w-full items-center gap-1 no-wrap"):
             _actions(name, edit, delete, copy)
 
 
-def _facts(pairs):
+def _facts(pairs, none="server defaults"):
     """Label and value pairs as a two-column list, or that nothing is set."""
     if not pairs:
-        ui.label("server defaults").classes("text-sm text-gray-500")
+        ui.label(none).classes("mb-small")
         return
-    with ui.grid(columns="auto 1fr").classes("gap-x-6 gap-y-1 text-sm"):
-        for label, value in pairs:
-            ui.label(label).classes("text-gray-500")
-            ui.label(value).classes("font-mono")
+    with ui.element("div").classes("mb-pkv"):
+        style.kv(pairs)
 
 
 def profile_page(name: str, edit: str = ""):
@@ -376,9 +435,12 @@ def profile_page(name: str, edit: str = ""):
         p = s.profile(name)
         runs = s.runs(limit=200, profile=name) if p else []
         use = s.profile_use()
+    page = ui.column().classes("mb-page")
     if p is None:
-        ui.label(f"No profile named {name}.").classes("text-lg")
-        ui.link("All profiles", "/profiles")
+        with page:
+            with style.header("Profile not found", f"No profile named {name}."):
+                ui.button("All profiles", icon="arrow_back", on_click=lambda: ui.navigate.to("/profiles"),
+                          color=None).props("outline no-caps")
         return
     edit_, delete = _form(lambda now: ui.navigate.to(f"/profiles/{quote(now)}" if now else "/profiles"))
 
@@ -387,43 +449,50 @@ def profile_page(name: str, edit: str = ""):
             ui.navigate.to(f"/profiles/{quote(new)}?edit=1")
 
     n, when = _used(use, name)
-    with ui.row().classes("w-full items-center gap-2"):
-        with ui.column().classes("gap-0"):
-            ui.label(name).classes("text-xl")
-            ui.label(f"{p['model']} · {p['server']} · {n} run{'' if n == 1 else 's'} · last used {when}").classes(
-                "text-sm text-gray-500")
-        ui.space()
-        if state := _running(name):
-            ui.badge(state).props("outline")
-        _actions(name, edit_, delete, copy)
-
     known = profiles.START.get(p["server_kind"], {})
-    with ui.grid(columns="repeat(auto-fit, minmax(22rem, 1fr))").classes("w-full gap-4"):
-        with ui.card().classes("gap-2").props("flat bordered"):
-            ui.label("Start settings").classes("font-bold")
-            _facts([("context", f"{p['ctx']:,}" if p["ctx"] else "the model's"),
-                    *((known[k].label if k in known else k, "on" if v is True else str(v))
-                      for k, v in p["start"].items()),
-                    *([("extra flags", views.flags_text(p["flags"]))] if p["flags"] else [])])
-        with ui.card().classes("gap-2").props("flat bordered"):
-            ui.label("Sampling").classes("font-bold")
-            _facts([("thinking", THINKING.get(p["thinking"], "the suite's")),
-                    *((k, str(v)) for k, v in p["sampler"].items())])
-    with ui.card().classes("w-full gap-2").props("flat bordered"):
-        ui.label("Command").classes("font-bold")
-        ui.label(command_line(p["server"], p["model"], name)).classes("mb-pcmd w-full").mark("profile-command")
-    with ui.card().classes("w-full gap-2").props("flat bordered"):
-        ui.label("System prompt").classes("font-bold")
-        ui.label(p["system_prompt"] or "none").classes(
-            "text-sm whitespace-pre-wrap" + ("" if p["system_prompt"] else " text-gray-500"))
-    if p["notes"]:
-        with ui.card().classes("w-full gap-2").props("flat bordered"):
-            ui.label("Notes").classes("font-bold")
-            ui.label(p["notes"]).classes("text-sm whitespace-pre-wrap")
-    with ui.card().classes("w-full gap-2").props("flat bordered"):
-        ui.label("Runs with this profile").classes("font-bold")
+    with page:
+        with style.header(name, f"A profile of {p['model']} · {n} run{'' if n == 1 else 's'} · last used {when}"):
+            if state := _running(name):
+                _state_pill(state)
+            _actions(name, edit_, delete, copy, big=True)
+
+        with ui.element("div").classes("mb-pgrid"):
+            with ui.column().classes("gap-0"):
+                style.section("Start settings")
+                with style.card().classes("flex-1"):
+                    _facts([("model", p["model"]), ("server", p["server"]),
+                            ("context", f"{p['ctx']:,}" if p["ctx"] else "the model's"),
+                            *((known[k].label if k in known else k, "on" if v is True else str(v))
+                              for k, v in p["start"].items()),
+                            *([("extra flags", views.flags_text(p["flags"]))] if p["flags"] else [])])
+            with ui.column().classes("gap-0"):
+                style.section("Sampling")
+                with style.card().classes("flex-1"):
+                    _facts([("thinking", THINKING.get(p["thinking"], "the suite's")),
+                            *((k, str(v)) for k, v in p["sampler"].items())])
+                    if not p["sampler"]:
+                        style.hint("No sampler values of its own: each run uses the suite's.")
+
+        style.section("Command")
+        with style.card().classes("gap-2"):
+            style.hint("What a start runs, with the server's flags, then this profile's.")
+            ui.label(command_line(p["server"], p["model"], name)).classes("mb-cmd w-full").mark("profile-command")
+
+        style.section("System prompt")
+        with style.card():
+            if p["system_prompt"]:
+                ui.label(p["system_prompt"]).classes("text-sm whitespace-pre-wrap")
+            else:
+                style.empty("chat_bubble_outline", "None set.")
+        if p["notes"]:
+            style.section("Notes")
+            with style.card():
+                ui.label(p["notes"]).classes("text-sm whitespace-pre-wrap")
+
+        style.section("Runs with this profile")
         if not runs:
-            ui.label("None yet: Test queues one.").classes("text-sm text-gray-500")
+            with style.card():
+                style.empty("science", "None yet: Test queues one.")
         else:
             table = ui.table(columns=_table_columns(RUN_COLUMNS), rows=[views.result_row(r) for r in runs],
                              row_key="id", pagination=20).props("flat dense").classes("w-full").mark("profile-runs")

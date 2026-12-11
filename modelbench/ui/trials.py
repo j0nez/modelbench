@@ -7,36 +7,89 @@ from nicegui import ui
 
 from .. import app, briefs, tools, trials, workflows
 from ..runs import RunError
+from . import style
+
+CSS = """
+.mb-terms{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;width:100%}
+@media (max-width:900px){.mb-terms{grid-template-columns:minmax(0,1fr)}}
+.mb-term{display:flex;gap:10px;align-items:flex-start}
+.mb-term .q-icon{color:var(--accent);margin-top:2px}
+.mb-term .t{font-weight:600}
+.mb-tools{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content;column-gap:14px;row-gap:2px;
+  align-items:center;width:100%}
+.mb-tools .q-checkbox__label{font-weight:600}
+.mb-tools .d{color:var(--text-2);font-size:13px;line-height:1.45}
+"""
+
+EXAMPLE = '{\n  "ctx": 32768,\n  "sampler": {"temperature": 0.6},\n  "omp": {"compaction": {"enabled": true}}\n}'
+
+
+def _terms():
+    """What a trial, a brief and a workflow are: one sentence each."""
+    with ui.element("div").classes("mb-card mb-terms"):
+        for icon, term, text, href in (
+                ("rocket_launch", "Trial", "One coding agent (omp) on a local model, building a brief by a workflow. "
+                 "It waits in the Queue, then runs in its own terminal.", None),
+                ("lightbulb", "Brief", "What to build: a prompt, its files, and the gate that checks the result.",
+                 "/briefs"),
+                ("account_tree", "Workflow", "How the agent works: one session, or a loop of sessions until the "
+                 "tasks are done.", "/workflows")):
+            with ui.element("div").classes("mb-term"):
+                ui.icon(icon, size="20px")
+                with ui.column().classes("gap-0 min-w-0"):
+                    with ui.row().classes("items-baseline gap-2"):
+                        ui.label(term).classes("t")
+                        if href:
+                            ui.link("Edit →", href).classes("mb-more")
+                    ui.label(text).classes("mb-hint")
 
 
 def trial_launch_page(clone_id: str | None = None):
+    ui.add_css(CSS)
+    page = ui.column().classes("mb-page")
     spec = None
     if clone_id is not None:  # a clone: the form starts as the stored trial was (ticket 24)
         with app.store() as s:
             source = s.run(int(clone_id)) if clone_id.isascii() and clone_id.isdigit() else None
         if source is None or source["kind"] != trials.KIND:
-            ui.label(f"No trial {clone_id} to clone.").classes("text-sm")
+            with page:
+                style.header("Clone a trial")
+                style.empty("search_off", f"No trial {clone_id} to clone.")
             return
         spec = trials.clone_spec(source)
-    ui.label(f"Clone of trial {clone_id}" if spec else "New trial").classes("text-h5")
-    if spec:
-        ui.label("Everything is filled in as that trial ran; change what you want to try, then queue.").classes(
-            "text-sm")
-    ui.label("A trial is a brief carried out by a workflow, with its settings: the profile, the model for each step, "
-             "changes, and the tools the agent gets. It waits in the Queue like a suite run and opens in its own "
-             "terminal when it starts; typing into that terminal marks it intervened.").classes("text-sm")
+    with page:
+        _form(spec, clone_id)
+
+
+def _form(spec, clone_id):
+    title = f"Clone of trial {clone_id}" if spec else "New trial"
+    subtitle = ("Everything is filled in as that trial ran; change what you want to try, then queue." if spec else
+                "Give a coding agent a brief to build, on a model of yours, and watch it work in its own terminal.")
+    with style.header(title, subtitle):
+        ui.button("All trials", icon="list", on_click=lambda: ui.navigate.to("/trials"), color=None).props("flat")
+    _terms()
     with app.store() as s:
         profile_rows = {p["name"]: p for p in s.profiles()}
         model_names = [m["name"] for m in s.models()]
     names = briefs.names()
-    brief = ui.select(names, label="brief", value=spec["brief"] if spec else names[0] if names else None).classes(
-        "w-64").mark("trial-brief")
-    flow = ui.select(workflows.names(), label="workflow", value=spec["workflow"] if spec else "one-session").classes(
-        "w-64").mark("trial-workflow")
-    profile = ui.select(list(profile_rows), label="profile",
-                        value=spec["profile"] if spec else next(iter(profile_rows), None)).classes(
-        "w-64").mark("trial-profile")
-    steps_box = ui.column().classes("gap-1")
+    with ui.element("div").classes("mb-cards2 mt-3"):
+        with style.card():
+            ui.label("What to build").classes("text-subtitle1 text-weight-medium")
+            style.hint("The brief is the task; the workflow decides how many sessions the agent gets for it.")
+            with ui.row().classes("w-full no-wrap gap-3"):
+                brief = ui.select(names, label="Brief",
+                                  value=spec["brief"] if spec else names[0] if names else None).classes(
+                    "flex-1 min-w-0").mark("trial-brief")
+                flow = ui.select(workflows.names(), label="Workflow",
+                                 value=spec["workflow"] if spec else "one-session").classes("flex-1 min-w-0").mark(
+                    "trial-workflow")
+        with style.card():
+            ui.label("Who builds it").classes("text-subtitle1 text-weight-medium")
+            style.hint("The profile is the server and its settings; each step of the workflow can use its own model.")
+            profile = ui.select(list(profile_rows), label="Profile",
+                                value=spec["profile"] if spec else next(iter(profile_rows), None)).classes(
+                "w-full").mark("trial-profile")
+            steps_box = ui.column().classes("w-full gap-3")
     step_models = {}
 
     def show_steps():
@@ -45,16 +98,24 @@ def trial_launch_page(clone_id: str | None = None):
         default = (profile_rows.get(profile.value) or {}).get("model")
         with steps_box:
             for step in workflows.load(flow.value)["steps"]:
-                step_models[step["name"]] = ui.select(model_names, label=f"model for step {step['name']}",
+                step_models[step["name"]] = ui.select(model_names, label=f"Model for step {step['name']}",
                                                       value=(spec["models"].get(step["name"]) if spec else None)
-                                                      or default).classes("w-64").mark(
+                                                      or default).classes("w-full").mark(
                     f"trial-model-{step['name']}")
 
-    ui.label("Tools: only the ticked ones go into the workspace (the brief's and the workflow's are ticked first)."
-             ).classes("text-sm")
+    style.section("Tools")
     ticks = {}
-    for name in tools.names():
-        ticks[name] = ui.checkbox(f"{name}: {tools.load(name)['description']}").mark(f"trial-tool-{name}")
+    with style.card():
+        style.hint("Only the ticked tools go into the workspace. The ones the brief and the workflow name are ticked "
+                   "to start with.")
+        with ui.element("div").classes("mb-tools"):
+            for name in tools.names():
+                tool = tools.load(name)
+                ticks[name] = ui.checkbox(name).props("dense").mark(f"trial-tool-{name}")
+                ui.label(tool["description"]).classes("d")
+                style.pill(tool["kind"], "primary" if tool["kind"] == "script" else "grey").tooltip(
+                    "A script the agent runs with bash" if tool["kind"] == "script" else
+                    "Built into the agent's harness")
 
     def default_ticks():
         if spec:  # a clone ticks what the stored trial had
@@ -70,15 +131,26 @@ def trial_launch_page(clone_id: str | None = None):
     profile.on_value_change(lambda _: show_steps())
     show_steps()
     default_ticks()
-    changes = ui.textarea("changes (JSON: start, flags, ctx, sampler, request, omp)",
-                          placeholder='{"omp": {"compaction": {"enabled": true}}}').classes("w-full").mark(
-        "trial-changes")
+    style.section("Notes")
+    with style.card():
+        notes = ui.textarea("Notes", value=spec["notes"] if spec else "",
+                            placeholder="What this trial tries, for when you compare it later").props(
+            'autogrow stack-label input-style="min-height: 3rem"').classes("w-full").mark("trial-notes")
+        tags = ui.input("Tags", value=", ".join(spec["tags"]) if spec else "", placeholder="comma-separated").classes(
+            "w-full").style("max-width: 28rem").mark("trial-tags")
+    with ui.expansion("Advanced: changes to the arm (JSON)", icon="data_object",
+                      value=bool(spec and spec["changes"])).classes("w-full mt-4"):
+        with ui.column().classes("w-full gap-2 px-4 pb-4"):
+            style.hint("Optional. Overrides for this trial only, as a JSON object with any of: start, flags, ctx, "
+                       "sampler, request, omp. Leave empty to run the profile as it is.")
+            changes = ui.textarea("Changes", placeholder=EXAMPLE).props(
+                'autogrow stack-label input-class=mb-mono input-style="min-height: 7rem"').classes(
+                "w-full").mark("trial-changes")
     if spec and spec["changes"]:
         changes.value = json.dumps(spec["changes"], ensure_ascii=False)
-    notes = ui.textarea("notes", value=spec["notes"] if spec else "").classes("w-full").mark("trial-notes")
-    tags = ui.input("tags (comma-separated)", value=", ".join(spec["tags"]) if spec else "").classes(
-        "w-64").mark("trial-tags")
-    said = ui.column()
+    with ui.row().classes("items-center gap-4 mt-4"):
+        ui.button("Queue trial", icon="playlist_add", on_click=lambda: queue()).mark("trial-queue")
+        said = ui.row().classes("items-center gap-3")
 
     def queue():
         said.clear()
@@ -98,8 +170,6 @@ def trial_launch_page(clone_id: str | None = None):
             ui.notify(str(exc), type="negative")
             return
         with said:
-            ui.label(f"queued trial run {run_id}").classes("text-sm")
+            ui.label(f"queued trial run {run_id}").classes("mb-pill positive")
             ui.link("its terminal, once it starts", f"/trials/{run_id}/terminal")
             ui.link("the Queue", "/queue")
-
-    ui.button("Queue trial", on_click=queue).mark("trial-queue")

@@ -224,4 +224,5 @@ def test_a_sessions_suite_says_the_context_a_session_may_fill_and_its_queued_run
                                                                         "sessions"
     assert views.queued_what({"project": "todo", "session_cap": 4}) == "project todo, at most 4 sessions"
     assert views.queued_what({"tests": ["a", "b"], "limit": 5}) == "2 tests, 5 samples each"
+    assert views.queued_what({"tests": ["a"], "per_cell": 3}) == "1 tests, 3 samples per cell"
     assert views.queued_what({"ladder": [512]}) == "ladder [512]"

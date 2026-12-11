@@ -414,7 +414,8 @@ def _int(value):
 
 
 def _sampler_inputs(name, sampler, title="sampler, the same on every server"):
-    ui.label(title).classes("text-sm mt-2")
+    if title:
+        ui.label(title).classes("text-sm mt-2")
     with ui.row().classes("gap-4"):
         return {key: ui.input(key, value=str(sampler.get(key, ""))).classes("w-36").mark(f"{name}-{key}")
                 for key in request.SAMPLER}
@@ -457,17 +458,18 @@ def _sweep_form():
     with app.store() as s:
         suites = [x["name"] for x in s.suites()]
         bases = {p["name"]: p for p in s.profiles()}
-    with ui.card().classes("w-full"):
-        ui.label("Sweep: one setting over several values").classes("font-bold")
-        ui.label(SWEEP_ABOUT).classes("text-sm text-gray-600 max-w-[60rem]")
-        with ui.row().classes("items-end gap-4 w-full"):
+    with ui.element("div").classes("mb-sec"):
+        ui.label("Sweep: one setting over several values")
+    with ui.column().classes("mb-card gap-3"):
+        ui.label(SWEEP_ABOUT).classes("mb-hint")
+        with ui.row().classes("items-start gap-3 w-full"):
             base = ui.select(list(bases), label="base profile", value=next(iter(bases), None)).classes(
                 "w-56").mark("sweep-profile")
-            setting = ui.select({}, label="setting").classes("w-64").mark("sweep-setting")
+            setting = ui.select({}, label="setting").classes("w-56").mark("sweep-setting")
             values = ui.input("values, in order (comma-separated)").classes("w-64").mark("sweep-values")
             picked = ui.select(suites, label="suites", multiple=True, value=[]).props("use-chips").classes(
-                "min-w-[16rem]").mark("sweep-suites")
-        bench = ui.label().classes("text-sm text-gray-600 font-mono")
+                "min-w-[16rem] flex-grow").mark("sweep-suites")
+        bench = ui.label().classes("mb-small mb-mono")
         done = ui.row()
 
         def known():
@@ -508,14 +510,23 @@ def _sweep_form():
                 ui.link(f"sweep #{sweep_id}: its result", f"/sweep/{sweep_id}").mark("sweep-link")
             sweep_list.refresh()
 
-        ui.button("Queue the sweep", on_click=add).mark("sweep-add")
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Queue the sweep", icon="playlist_add", on_click=add).props("unelevated no-caps").mark(
+                "sweep-add")
 
     @ui.refreshable
     def sweep_list():
         with app.store() as s:
             listed = s.sweeps()
-        if listed:
-            ui.label("Sweeps").classes("text-lg mt-4")
-        for sweep in listed:
-            ui.link(_sweep_title(sweep), f"/sweep/{sweep['id']}")
+        with ui.element("div").classes("mb-sec"):
+            ui.label("Sweeps so far")
+        with ui.column().classes("mb-card gap-2"):
+            if not listed:
+                with ui.element("div").classes("mb-empty"):
+                    ui.icon("linear_scale", size="18px")
+                    ui.label("No sweep yet: queue one above.")
+            for sweep in listed:
+                with ui.row().classes("items-center gap-2 no-wrap w-full"):
+                    ui.icon("linear_scale", size="16px").classes("text-[var(--text-3)]")
+                    ui.link(_sweep_title(sweep), f"/sweep/{sweep['id']}")
     sweep_list()

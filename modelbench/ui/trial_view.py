@@ -25,12 +25,32 @@ from nicegui import ui
 
 from .. import app, proxy, research_inbox, trial_loop, trial_stats, trial_terminal, trials
 from .. import trial_view as data
+from . import style
+from .shared import STATUS_COLOURS
 from .trial_terminal import terminal_panel, trial_settings
 
 RUNNING = trials.RUNNING
 
 LIVE_EVERY = 2.0  # seconds between two reads of a running trial's folder
 STATS_EVERY = 5  # ... of which the stats (they read every session log) are collected every this many reads
+
+CSS = """
+.mb-row .id{font-family:"Cascadia Mono",Consolas,monospace;font-size:12.5px;color:var(--text-3)}
+.mb-row .meta{overflow-wrap:anywhere}
+.mb-list{padding:0;gap:0}
+.mb-lines .q-item{min-height:0}
+.mb-line{font-size:13px;line-height:1.55}
+.mb-frames{display:flex;flex-wrap:wrap;gap:8px}
+.mb-frame{display:flex;flex-direction:column;gap:2px;width:8rem}
+.mb-frame img,.mb-frame .q-img{border-radius:4px;border:1px solid var(--border)}
+.mb-frame.repeat .q-img{outline:2px solid var(--warn)}
+.mb-diff{display:grid;grid-template-columns:max-content minmax(0,1fr) minmax(0,1fr);column-gap:18px;row-gap:4px;
+  font-size:13px}
+.mb-diff .h{color:var(--text-3);font-size:12px;font-weight:650}
+.mb-diff .v{font-family:"Cascadia Mono",Consolas,monospace;font-size:12px;overflow-wrap:anywhere}
+.mb-xp .q-expansion-item__content{padding:0 16px 14px}
+.mb-xp .nicegui-column:empty{display:none}
+"""
 
 
 @nice_app.get("/trial-files/{trial_id}/{where}/{name}")
@@ -55,6 +75,10 @@ def _show(field, value):
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
 
 
+def _status(status):
+    return style.pill(status, STATUS_COLOURS.get(status, "grey"))
+
+
 def _screens(run_id):
     trial = data.folder(run_id)
     shots = data.screens(trial)
@@ -62,31 +86,36 @@ def _screens(run_id):
     repeats = sum(1 for h in history if h["repeat"])
     if shots["latest"]:
         stamp = (trial / "workspace" / data.SCREENS / shots["latest"]).stat().st_mtime_ns
-        ui.image(f"/trial-files/{run_id}/screen/{shots['latest']}?v={stamp}").classes("w-full").style(
+        ui.image(f"/trial-files/{run_id}/screen/{shots['latest']}?v={stamp}").classes("w-full rounded").style(
             "max-width: 40rem")
-        ui.label(f"latest: {shots['latest']}").classes("text-sm")
+        ui.label(f"latest: {shots['latest']}").classes("mb-small")
     else:
-        ui.label("No screenshot yet.").classes("text-sm")
-    ui.label(f"{len(history)} frames, {repeats} repeated").classes("text-sm").mark("trial-frames")
-    with ui.row().classes("gap-2 flex-wrap"):
-        for h in history:
-            with ui.column().classes("gap-0" + (" border-2 border-warning" if h["repeat"] else "")):
-                ui.image(f"/trial-files/{run_id}/history/{h['name']}").classes("w-32")
-                ui.label(f"{h['name']} (repeat)" if h["repeat"] else h["name"]).classes("text-xs")
+        style.empty("image_not_supported", "No screenshot yet. The agent's shot tool saves them as it works.")
+    ui.label(f"{len(history)} frames, {repeats} repeated").classes("mb-small").mark("trial-frames").tooltip(
+        "A repeated frame looks the same as the one before it: the page did not change between two shots.")
+    if history:
+        with ui.element("div").classes("mb-frames"):
+            for h in history:
+                with ui.element("div").classes("mb-frame" + (" repeat" if h["repeat"] else "")):
+                    ui.image(f"/trial-files/{run_id}/history/{h['name']}").classes("w-32")
+                    ui.label(f"{h['name']} (repeat)" if h["repeat"] else h["name"]).classes(
+                        "mb-small" + (" text-warning" if h["repeat"] else ""))
 
 
 def _tree(run_id, show):
     workspace = data.folder(run_id) / "workspace"
     entries = data.tree(workspace)
     if not entries:
-        ui.label("The workspace is empty or not made yet.").classes("text-sm")
+        style.empty("folder_off", "The workspace is empty or not made yet.")
     for e in entries:
         pad = f"padding-left: {e['depth'] * 1.2}rem"
         if e["dir"]:
-            ui.label(e["name"] + "/").classes("text-sm font-bold").style(pad)
+            with ui.row().classes("items-center gap-1 no-wrap").style(pad):
+                ui.icon("folder", size="16px").classes("text-grey-6")
+                ui.label(e["name"] + "/").classes("text-sm font-medium")
         else:
-            ui.button(e["name"], on_click=lambda _, p=e["path"]: show(p)).props("flat dense no-caps").classes(
-                "text-sm").style(pad).mark(f"trial-file-{e['path']}")
+            ui.button(e["name"], icon="description", on_click=lambda _, p=e["path"]: show(p), color=None).props(
+                "flat dense no-caps align=left").classes("text-sm").style(pad).mark(f"trial-file-{e['path']}")
 
 
 def _viewer(run_id, box, rel):
@@ -97,14 +126,13 @@ def _viewer(run_id, box, rel):
         except ValueError as exc:
             ui.label(str(exc)).classes("text-sm text-negative")
             return
-        ui.label(f"{rel} ({got['size']} bytes)").classes("text-sm font-bold")
+        ui.label(f"{rel} ({got['size']} bytes)").classes("text-sm font-medium mb-mono")
         if got["binary"]:
-            ui.label(f"binary file ({got['size']} bytes), not shown").classes("text-sm")
+            ui.label(f"binary file ({got['size']} bytes), not shown").classes("mb-small")
             return
         if got["truncated"]:
             ui.label(f"only the first {data.MAX_FILE} bytes are shown").classes("text-sm text-warning")
-        ui.label(got["text"]).classes("text-xs font-mono whitespace-pre-wrap").style(
-            "max-height: 24rem; overflow: auto")
+        ui.label(got["text"]).classes("mb-cmd w-full").style("max-height: 24rem; overflow: auto; word-break: normal")
 
 
 def _stats(run_id):
@@ -115,44 +143,57 @@ def _stats(run_id):
         except Exception as exc:  # a half-written log must not blank the page
             lines = [f"stats not readable now: {type(exc).__name__}: {exc}"]
     for line in lines:
-        ui.label(line).classes("text-sm")
+        ui.label(line).classes("mb-line")
     verdict = data.gate(run)
+    ui.separator().classes("my-2")
     if verdict is None:
         ui.label("No gate verdict yet" if run["status"] in RUNNING else "The gate did not run for this trial"
-                 ).classes("text-sm").mark("trial-gate")
+                 ).classes("mb-line text-grey-6").mark("trial-gate")
         return
     if verdict.get("error"):
-        ui.label(f"Gate: no verdict ({verdict['error']})").classes("text-sm text-warning").mark("trial-gate")
+        ui.label(f"Gate: no verdict ({verdict['error']})").classes("mb-line text-warning").mark("trial-gate")
         return
-    ui.label("Gate: " + ("passes" if verdict["ok"] else "fails")).classes("text-sm font-bold").mark("trial-gate")
-    for c in verdict["checks"]:
-        ui.label(f"{c['id']}: {'ok' if c['ok'] else 'FAIL'} ({c['level']}) {c['detail']}").classes(
-            "text-sm" + ("" if c["ok"] else " text-negative"))
+    ui.label("Gate: " + ("passes" if verdict["ok"] else "fails")).classes(
+        "text-sm font-bold " + ("text-positive" if verdict["ok"] else "text-negative")).mark("trial-gate")
+    with ui.element("div").classes("mb-kv").style("grid-template-columns: max-content max-content minmax(0,1fr)"):
+        for c in verdict["checks"]:
+            ui.label(c["id"]).classes("mb-mono")
+            style.pill("ok" if c["ok"] else "FAIL", "positive" if c["ok"] else "negative").tooltip(
+                f"level {c['level']}: " + ("a failed check fails the gate" if c["level"] == "fail" else
+                                           "reported, does not decide the verdict"))
+            ui.label(f"({c['level']}) {c['detail']}").classes("mb-line" + ("" if c["ok"] else " text-negative"))
 
 
 def _settings(run):
     info = data.settings(run)
-    ui.label(f"network: {info['network']}").classes("text-sm").mark("trial-network")
-    for step, model in info["models"].items():
-        ui.label(f"model for step {step}: {model}").classes("text-sm")
-    ui.label("tools: " + (", ".join(f"{t['name']} ({t['kind']})" for t in info["tools"]) or "none")).classes("text-sm")
-    for key, value in info["changes"].items():
-        ui.label(f"change {key}: {json.dumps(value, ensure_ascii=False)}").classes("text-sm font-mono")
-    if info["time_limit_s"]:
-        ui.label(f"time limit {info['time_limit_s']} s").classes("text-sm")
+    with ui.element("div").classes("mb-kv"):
+        ui.label("network").classes("k")
+        ui.label(info["network"]).classes("v").mark("trial-network")
+        for step, model in info["models"].items():
+            ui.label(f"model, step {step}").classes("k")
+            ui.label(model).classes("v")
+        ui.label("tools").classes("k")
+        ui.label(", ".join(f"{t['name']} ({t['kind']})" if t["kind"] else t["name"] for t in info["tools"])
+                 or "none").classes("v")
+        for key, value in info["changes"].items():
+            ui.label(f"change {key}").classes("k")
+            ui.label(json.dumps(value, ensure_ascii=False)).classes("v mb-mono")
+        if info["time_limit_s"]:
+            ui.label("time limit").classes("k")
+            ui.label(f"{info['time_limit_s']} s").classes("v")
     trial_settings(data.folder(run["id"]))
 
 
 def _requests(run_id):
     log = data.request_log(data.folder(run_id))
     ui.label(f"{log['total']} requests" + (f", the last {len(log['rows'])} shown" if log["total"] > len(log["rows"])
-                                          else "")).classes("text-sm")
+                                          else "")).classes("mb-small")
     for r in reversed(log["rows"]):
         ui.label(f"{r['utc']} {r['method']} {r['path']} status {r['status']}, prompt {r['prompt_tokens']}, "
                  f"output {r['completion_tokens']}, tools {r['tool_bytes']} B, {r['ms']} ms").classes(
-            "text-xs font-mono")
+            "mb-mono text-xs")
         if r["changed"]:
-            ui.label("proxy changed: " + "; ".join(r["changed"])).classes("text-xs font-mono pl-4")
+            ui.label("proxy changed: " + "; ".join(r["changed"])).classes("mb-mono text-xs pl-4 text-warning")
 
 
 MAX_REPLAY = 600_000  # bytes of a session's terminal.log the replay writes (its end, when longer)
@@ -185,29 +226,35 @@ def _sessions(run_id, replay):
     if loop is None:
         return
     ctrl = trial_loop.control(run_id)
-    ui.label("Sessions").classes("text-h6")
-    ui.label(_loop_state(loop, ctrl)).classes("text-sm font-bold").mark("trial-loop-state")
-    if loop.get("paused_s"):
-        ui.label(f"paused for {loop['paused_s']} s in all (not counted in the time limit)").classes("text-sm")
-    if ctrl is not None and loop["state"] != "ended":
-        with ui.row().classes("gap-2"):
-            ui.button("Pause after this session", on_click=ctrl.pause_after).props("dense no-caps").mark(
-                "trial-pause")
-            ui.button("Resume", on_click=ctrl.resume).props("dense no-caps").mark("trial-resume")
-            ui.button("Stop after this session", on_click=lambda: ctrl.stop("after")).props("dense no-caps").mark(
-                "trial-stop-after")
-            ui.button("Stop now", on_click=lambda: ctrl.stop("now")).props("dense no-caps color=negative").mark(
-                "trial-stop-now")
-    with ui.column().classes("gap-0").mark("trial-sessions"):
-        for s in loop["sessions"]:
-            commit = _commit_text(s)
-            length = f"{s['seconds']} s" if s.get("seconds") is not None else "running"
-            with ui.row().classes("items-center gap-2"):
-                ui.label(f"#{s['n']} {s['label']}: started {_clock(s['started'])}, {length}, "
-                         f"{s['end'] or 'running'}, {commit}").classes("text-sm font-mono")
-                if s.get("end") and s.get("log"):
-                    ui.button("replay", on_click=lambda _, n=s["n"], log=s["log"]: replay(n, log)).props(
-                        "flat dense no-caps").mark(f"trial-replay-{s['n']}")
+    with style.card():
+        ui.label("Sessions").classes("text-subtitle1 text-weight-medium")
+        ui.label(_loop_state(loop, ctrl)).classes("text-sm font-bold").mark("trial-loop-state")
+        if loop.get("paused_s"):
+            ui.label(f"paused for {loop['paused_s']} s in all (not counted in the time limit)").classes("mb-small")
+        if ctrl is not None and loop["state"] != "ended":
+            with ui.row().classes("gap-2"):
+                ui.button("Pause after this session", icon="pause", on_click=ctrl.pause_after, color=None).props(
+                    "outline dense").mark("trial-pause")
+                ui.button("Resume", icon="play_arrow", on_click=ctrl.resume, color=None).props("outline dense").mark(
+                    "trial-resume")
+                ui.button("Stop after this session", on_click=lambda: ctrl.stop("after"), color=None).props(
+                    "outline dense").mark("trial-stop-after")
+                ui.button("Stop now", icon="stop", on_click=lambda: ctrl.stop("now")).props(
+                    "dense color=negative").mark("trial-stop-now")
+        with ui.column().classes("w-full gap-1").mark("trial-sessions"):
+            for s in loop["sessions"]:
+                commit = _commit_text(s)
+                length = f"{s['seconds']} s" if s.get("seconds") is not None else "running"
+                with ui.row().classes("items-center gap-2 no-wrap w-full"):
+                    ui.label(f"#{s['n']} {s['label']}").classes("text-sm font-medium mb-mono").style(
+                        "min-width: 7rem")
+                    ui.label(f"started {_clock(s['started'])}, {length}, {s['end'] or 'running'}, {commit}").classes(
+                        "mb-small min-w-0")
+                    ui.space()
+                    if s.get("end") and s.get("log"):
+                        ui.button("Replay", icon="replay", color=None,
+                                  on_click=lambda _, n=s["n"], log=s["log"]: replay(n, log)).props(
+                            "flat dense").mark(f"trial-replay-{s['n']}")
 
 
 def _replay_text(run_id, rel):
@@ -236,36 +283,64 @@ def _inbox_row(run_id):
             ui.notify(str(exc), type="negative")
         _inbox_row.refresh()
 
-    with ui.row().classes("items-center gap-2"):
+    with ui.row().classes("items-center gap-2 mb-2"):
         if info["status"] == "copied":
+            ui.icon("inbox", size="18px").classes("text-positive")
             ui.label(f"In the research inbox: {info['folder']}").classes("text-sm").mark("trial-inbox")
         else:
+            ui.icon("warning", size="18px").classes("text-warning")
             ui.label(f"Not in the research inbox: {info.get('error')}").classes("text-sm text-warning").mark(
                 "trial-inbox")
-            ui.button("Retry", icon="refresh", on_click=retry).props("flat dense").mark("inbox-retry")
+            ui.button("Retry", icon="refresh", on_click=retry, color=None).props("flat dense").mark("inbox-retry")
+
+
+def _panel(title, value=True):
+    return ui.expansion(title, value=value).classes("w-full mb-xp")
 
 
 def trial_view_page(trial_id: str):
+    ui.add_css(CSS)
+    page = ui.column().classes("mb-page")
     with app.store() as s:
         run = s.run(int(trial_id)) if trial_id.isascii() and trial_id.isdigit() else None
     if run is None or run["kind"] != trials.KIND:
-        ui.label(f"No trial {trial_id}.").classes("text-sm")
+        with page:
+            style.header("Trial")
+            style.empty("search_off", f"No trial {trial_id}.")
+            ui.link("All trials", "/trials")
         return
+    with page:
+        _trial(run)
+
+
+def _trial(run):
     run_id = run["id"]
     cfg = run["config"]
-    ui.label(f"Trial {run_id}").classes("text-h5")
-    ui.label(f"{cfg['brief']} by {cfg['workflow']}, profile {cfg['profile']}, {run['status']}"
-             + (f"; tags {', '.join(cfg['tags'])}" if cfg.get("tags") else "")
-             + ("; the owner typed into it" + (" (added to comparisons)" if (run.get("result") or {}).get(
-                 "intervened_added") else ", left out of comparisons") if (run.get("result") or {}).get("intervened")
-                else "")).classes("text-sm")
-    with ui.row():
-        ui.link("clone", f"/trials/clone/{run_id}")
-        ui.link("all trials", "/trials")
+    result = run.get("result") or {}
+    with style.header(f"Trial {run_id}", f"Brief {cfg['brief']}, built by the {cfg['workflow']} workflow on profile "
+                      f"{cfg['profile']}."):
+        ui.button("Clone", icon="content_copy", on_click=lambda: ui.navigate.to(f"/trials/clone/{run_id}"),
+                  color=None).props("outline").tooltip("A new trial with these settings filled in")
+        ui.button("All trials", icon="list", on_click=lambda: ui.navigate.to("/trials"), color=None).props("flat")
+    with ui.row().classes("items-center gap-2 mb-3"):
+        _status(run["status"])
+        for tag in cfg.get("tags") or []:
+            style.pill(tag, "primary")
+        if result.get("intervened"):
+            added = result.get("intervened_added")
+            style.pill("intervened", "warning").tooltip("The owner typed into its terminal")
+            ui.label("the owner typed into it" + (" (added to comparisons)" if added else
+                                                  ", left out of comparisons")).classes("mb-small")
     _inbox_row(run_id)
     shown = {"term": None, "replay": None, "made": False}
     with ui.row().classes("w-full no-wrap gap-4 items-start"):
-        box = ui.column().classes("w-1/2")
+        with ui.column().classes("gap-0 min-w-0").style("flex: 1 1 50%"):
+            style.section("Terminal").style("margin-top: 0")
+            box = ui.column().classes("mb-card gap-2")
+            shots = ui.refreshable(_screens)
+            style.section("Screenshots")
+            with style.card():
+                shots(run_id)
 
         def show_live():
             """The trial's live terminal; the next session's, once a loop has moved on to it."""
@@ -278,43 +353,45 @@ def trial_view_page(trial_id: str):
                 if term is not None:
                     terminal_panel(term, height="60vh")
                 else:
-                    ui.label("No live terminal; showing what the trial stored.").classes("text-sm")
+                    style.empty("terminal", "No live terminal; showing what the trial stored.")
 
         def replay(n, rel):
             text = _replay_text(run_id, rel)
             shown["replay"] = n
             box.clear()
             with box:
-                ui.label(f"Session {n}, replayed from its terminal.log").classes("text-sm font-bold")
+                with ui.row().classes("items-center w-full"):
+                    ui.label(f"Session {n}, replayed from its terminal.log").classes("text-sm font-bold")
+                    ui.space()
 
-                def back():
-                    shown["replay"] = None
-                    show_live()
-                ui.button("back to the live terminal", on_click=back).props("flat dense no-caps")
+                    def back():
+                        shown["replay"] = None
+                        show_live()
+                    ui.button("Back to the live terminal", icon="arrow_back", on_click=back, color=None).props(
+                        "flat dense")
                 if text is None:
-                    ui.label("Its terminal.log is not there.").classes("text-sm")
+                    style.empty("description", "Its terminal.log is not there.")
                     return
                 xterm = ui.xterm({"scrollback": 5000, "disableStdin": True}).classes("w-full").style("height: 60vh")
                 ui.timer(0.5, lambda: xterm.write(text), once=True)
 
         show_live()
-        with ui.column().classes("flex-1 min-w-0"):
+        with ui.column().classes("gap-3 min-w-0").style("flex: 1 1 50%"):
+            style.section("Details").style("margin-top: 0")
             sessions = ui.refreshable(_sessions)
             sessions(run_id, replay)
-            shots = ui.refreshable(_screens)
-            shots(run_id)
-            with ui.expansion("Stats and gate verdict", value=True).classes("w-full"):
+            with _panel("Stats and gate verdict"):
                 stats = ui.refreshable(_stats)
-                with ui.column().classes("gap-0"):
+                with ui.column().classes("gap-0 w-full"):
                     stats(run_id)
-            with ui.expansion("Workspace files", value=True).classes("w-full"):
-                viewer = ui.column().classes("w-full gap-0")
+            with _panel("Workspace files"):
+                viewer = ui.column().classes("w-full gap-1")
                 tree = ui.refreshable(_tree)
                 with ui.column().classes("gap-0"):
                     tree(run_id, lambda rel: _viewer(run_id, viewer, rel))
-            with ui.expansion("Settings", value=True).classes("w-full"):
+            with _panel("Settings"):
                 _settings(run)
-            with ui.expansion("Request log").classes("w-full"):
+            with _panel("Request log", value=False):
                 log = ui.refreshable(_requests)
                 log(run_id)
     if run["status"] not in RUNNING:
@@ -338,27 +415,41 @@ def trial_view_page(trial_id: str):
     timer = ui.timer(LIVE_EVERY, follow)
 
 
+def _gate_pill(gate):
+    if not gate or gate.get("ok") is None:
+        return style.pill("no gate verdict", "grey")
+    return style.pill("gate passes" if gate["ok"] else "gate fails", "positive" if gate["ok"] else "negative")
+
+
 def trials_page():
-    ui.label("Trials").classes("text-h5")
+    ui.add_css(CSS)
+    with ui.column().classes("mb-page"):
+        _trials_list()
+
+
+def _trials_list():
+    with style.header("Trials", "Each trial is a coding agent building a brief on a local model. Open one for its "
+                      "terminal, screenshots and gate verdict, or clone it to try a change."):
+        ui.button("New trial", icon="add", on_click=lambda: ui.navigate.to("/trials/new"))
     with app.store() as s:
         every = trials.filter_trials(s)
     values = lambda get: sorted({v for r in every for v in get(r["config"]) if v})  # noqa: E731
-    with ui.row().classes("items-end gap-2"):
+    with ui.row().classes("items-end gap-2 w-full"):
         pick = {
-            "brief": ui.select(values(lambda c: [c["brief"]]), label="brief", clearable=True).classes("w-44").mark(
+            "brief": ui.select(values(lambda c: [c["brief"]]), label="Brief", clearable=True).classes("w-44").mark(
                 "trials-brief"),
-            "workflow": ui.select(values(lambda c: [c["workflow"]]), label="workflow", clearable=True).classes(
-                "w-40").mark("trials-workflow"),
-            "model": ui.select(values(lambda c: c["arm"]["models"].values()), label="model", clearable=True).classes(
-                "w-40").mark("trials-model"),
-            "tag": ui.select(values(lambda c: c.get("tags") or []), label="tag", clearable=True).classes(
+            "workflow": ui.select(values(lambda c: [c["workflow"]]), label="Workflow", clearable=True).classes(
+                "w-44").mark("trials-workflow"),
+            "model": ui.select(values(lambda c: c["arm"]["models"].values()), label="Model", clearable=True).classes(
+                "w-56").mark("trials-model"),
+            "tag": ui.select(values(lambda c: c.get("tags") or []), label="Tag", clearable=True).classes(
                 "w-32").mark("trials-tag")}
-        intervened = ui.select(["any", "yes", "no"], label="intervened", value="any").classes("w-28").mark(
-            "trials-intervened")
-        network = ui.select(["any", "on", "soft-off"], label="network", value="any").classes("w-28").mark(
-            "trials-network")
-        ui.link("New trial", "/trials/new")
-    box = ui.column().classes("gap-1")
+        intervened = ui.select(["any", "yes", "no"], label="Intervened", value="any").classes("w-32").mark(
+            "trials-intervened").tooltip("Whether the owner typed into the trial's terminal while it ran")
+        network = ui.select(["any", "on", "soft-off"], label="Network", value="any").classes("w-32").mark(
+            "trials-network").tooltip("Whether the agent could reach the internet (soft-off: blocked by the proxy)")
+    count = style.section("")
+    box = ui.column().classes("mb-card mb-list")
 
     def show():
         box.clear()
@@ -367,46 +458,64 @@ def trials_page():
                 s, **{k: w.value or None for k, w in pick.items()},
                 intervened=None if intervened.value == "any" else intervened.value == "yes",
                 network=None if network.value == "any" else network.value == "on")
+        count.clear()
+        with count:
+            ui.label(f"{len(rows)} trial" + ("" if len(rows) == 1 else "s"))
         with box:
-            ui.label(f"{len(rows)} trial(s)").classes("text-sm")
+            if not rows:
+                with ui.element("div").classes("p-4"):
+                    style.empty("rocket_launch", "No trial matches these filters." if every else
+                                "No trial yet. Start one with New trial.")
             for r in rows:
                 cfg, result = r["config"], r.get("result") or {}
-                gate = result.get("gate")
-                verdict = "no gate verdict" if not gate or gate.get("ok") is None else \
-                    "gate passes" if gate["ok"] else "gate fails"
-                note = ""
-                if result.get("intervened"):
-                    note = ", intervened" + (" (added)" if result.get("intervened_added") else " (left out)")
-                with ui.row().classes("items-center gap-3"):
-                    ui.label(f"#{r['id']} {cfg['brief']} / {cfg['workflow']} / "
-                             f"{', '.join(cfg['arm']['models'].values())} / {r['status']} / network "
-                             f"{proxy.network_mark(bool(cfg.get('network')))} / {verdict}{note}"
-                             + (f" / tags {', '.join(cfg['tags'])}" if cfg.get("tags") else "")).classes("text-sm")
-                    ui.link("open", f"/trials/{r['id']}")
-                    ui.link("clone", f"/trials/clone/{r['id']}")
+                with ui.element("div").classes("mb-row"):
+                    ui.label(f"#{r['id']} ").classes("id")
+                    ui.link(cfg["brief"], f"/trials/{r['id']}").classes("name")
+                    ui.label(f"{cfg['workflow']} · {', '.join(cfg['arm']['models'].values())}").classes("meta")
+                    _status(r["status"])
+                    style.pill(f"network {proxy.network_mark(bool(cfg.get('network')))}", "grey")
+                    _gate_pill(result.get("gate"))
+                    if result.get("intervened"):
+                        style.pill("intervened" + (" (added)" if result.get("intervened_added") else " (left out)"),
+                                   "warning")
+                    for tag in cfg.get("tags") or []:
+                        style.pill(tag, "primary")
+                    with ui.element("div").classes("acts"):
+                        ui.button("Open", on_click=lambda _, i=r["id"]: ui.navigate.to(f"/trials/{i}"),
+                                  color=None).props("flat dense")
+                        ui.button("Clone", on_click=lambda _, i=r["id"]: ui.navigate.to(f"/trials/clone/{i}"),
+                                  color=None).props("flat dense")
 
     for w in (*pick.values(), intervened, network):
         w.on_value_change(lambda _: show())
     show()
-    ui.label("Diff two trials' settings").classes("text-h6 mt-4")
+    style.section("Diff two trials' settings")
     options = {r["id"]: f"trial {r['id']}" for r in every}
-    with ui.row().classes("items-end gap-2"):
-        a = ui.select(options, label="A").classes("w-32").mark("trials-a")
-        b = ui.select(options, label="B").classes("w-32").mark("trials-b")
-        out = ui.column().classes("gap-0")
+    with style.card():
+        style.hint("Pick two trials to list the settings that differ between them: brief, workflow, models, tools, "
+                   "network and changes.")
+        with ui.row().classes("items-center gap-2"):
+            a = ui.select(options, label="A").classes("w-36").mark("trials-a")
+            b = ui.select(options, label="B").classes("w-36").mark("trials-b")
+            ui.button("Diff", icon="difference", on_click=lambda: compare(), color=None).props("outline").mark(
+                "trials-diff")
+        out = ui.column().classes("w-full gap-0")
 
-        def compare():
-            out.clear()
-            if a.value is None or b.value is None:
-                ui.notify("choose two trials", type="warning")
+    def compare():
+        out.clear()
+        if a.value is None or b.value is None:
+            ui.notify("choose two trials", type="warning")
+            return
+        with app.store() as s:
+            rows = trials.diff(s.run(a.value), s.run(b.value))
+        with out:
+            if not rows:
+                style.empty("check", "The settings do not differ.")
                 return
-            with app.store() as s:
-                rows = trials.diff(s.run(a.value), s.run(b.value))
-            with out:
-                if not rows:
-                    ui.label("The settings do not differ.").classes("text-sm")
+            with ui.element("div").classes("mb-diff").mark("trials-diff-out"):
+                for text in ("setting", f"trial {a.value}", f"trial {b.value}"):
+                    ui.label(text).classes("h")
                 for r in rows:
-                    ui.label(f"{r['field']}: {_show(r['field'], r['a'])}, {_show(r['field'], r['b'])}").classes(
-                        "text-sm font-mono")
-
-        ui.button("Diff", on_click=compare).mark("trials-diff")
+                    ui.label(r["field"]).classes("text-grey-5")
+                    ui.label(_show(r["field"], r["a"])).classes("v")
+                    ui.label(_show(r["field"], r["b"])).classes("v")

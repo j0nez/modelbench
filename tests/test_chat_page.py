@@ -92,6 +92,11 @@ def test_a_chat_is_titled_from_its_first_message():
     assert chat.chat_title("x" * 100) == "x" * 59 + "…"
 
 
+def test_a_list_straight_under_its_paragraph_is_rendered_as_a_list_but_code_is_left_alone():
+    answer = "Steps:\n- one\n- two\n\n```\nx:\n- not a list\n```\n1. first"
+    assert chat.answer_markdown(answer) == "Steps:\n\n- one\n- two\n\n```\nx:\n- not a list\n```\n1. first"
+
+
 async def test_the_list_shows_the_running_models_chats_and_every_chat_on_the_switch(seeded, monkeypatch):
     mine = seeded.add_chat("qwen-moe", "About experts", [])
     other = seeded.add_chat("gemma", "About gemmas", [])

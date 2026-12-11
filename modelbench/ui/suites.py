@@ -6,12 +6,14 @@ from nicegui import ui
 
 from .. import app, request, speed, suite_settings, views
 from ..quality import datasets, sessions
+from . import style
 from .shared import QUALITY_ABOUT, _notify_error, _sampler_inputs, _sampler_values, _speed_about, _test_list
 
 VIEWS = {"list": "List", "cards": "Cards"}
 GROUPS = {"all": "All", "builtin": "Built-in", "yours": "Yours"}
 EMPTY = {"speed": "Speed: prompts of set sizes, timed", "quality": "Tests: scored answers",
          "sessions": "Sessions: a project over many sessions"}
+KIND_ICONS = {"speed": "speed", "quality": "fact_check", "sessions": "event_repeat"}
 SESSIONS_ABOUT = ("The model works through a small project (a fixed plan of tickets, or one it writes) over many "
                   "sessions, by default each a fresh conversation: all it knows of earlier work is what the "
                   "project's files and git say. It works only through the project's tools. After every session the "
@@ -24,6 +26,55 @@ SESSIONS_ABOUT = ("The model works through a small project (a fixed plan of tick
                   "the run ends when every test passes, when the model has marked every ticket as passing, at the "
                   f"session cap or the run's time cap, or after {sessions.STALL_SESSIONS} sessions in a row in which "
                   "no ticket newly passed and no passing ticket was newly marked.")
+HOW = ("A suite is what a run does: which tests, how many samples, at what settings. A run is one suite on one model "
+       "and server, queued from the Queue page (or a suite's Run…). The built-in suites stay as the app ships them "
+       "(an update may improve them). To change one, make your own from it, or start empty: yours can change any "
+       "setting, and the list shows what it changes from its template. A suite of your own that has runs can be "
+       "renamed (its runs follow) but not deleted.")
+SAMPLER_HOW = ("The sampler (temperature, top_p and so on) is not part of a suite unless the suite pins one: a run "
+               "takes its profile's sampler, else the default sampler from Settings, so each model can run at its "
+               "own. A pinned sampler is sent on every run of the suite. Two models compare only at the same "
+               "sampler.")
+
+CSS = """
+.mb-suites{container-type:inline-size;width:100%}
+.mb-slist{padding:0;gap:0;overflow:hidden}
+.mb-srow{display:grid;grid-template-columns:12.5rem 10rem minmax(0,1fr) 6.5rem 3.5rem 18.5rem;column-gap:16px;
+  align-items:center;padding:10px 14px;width:100%}
+.mb-srow+.mb-srow{border-top:1px solid var(--border)}
+.mb-srow>*{min-width:0}
+.mb-srow.head{padding-top:8px;padding-bottom:8px;background:var(--surface-2)}
+.mb-srow.head>*{font-size:12px;font-weight:650;color:var(--text-3);
+  white-space:nowrap}
+.mb-srow .num{text-align:right;font-variant-numeric:tabular-nums}
+.mb-srow .acts{display:flex;justify-content:flex-end;gap:2px;flex-wrap:nowrap}
+.mb-srow:not(.head):hover{background:color-mix(in srgb,var(--text) 3%,transparent)}
+@container (max-width:1150px){
+  .mb-srow{grid-template-columns:11rem 9rem minmax(0,1fr) 6rem 3rem 7rem}
+  .mb-srow .acts .q-btn .block{font-size:0;max-width:0;overflow:hidden}  /* Quasar's .block is a layered !important */
+  .mb-srow .acts .q-btn .q-icon{margin:0}
+}
+@container (max-width:760px){
+  .mb-srow{grid-template-columns:minmax(0,1fr) 7rem;row-gap:6px}
+  .mb-srow>:nth-child(2),.mb-srow>:nth-child(4),.mb-srow>:nth-child(5){display:none}
+  .mb-srow>:nth-child(3){grid-column:1/-1;grid-row:2}
+}
+.mb-sname{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mb-sdesc{color:var(--text-2);font-size:12.5px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;
+  -webkit-box-orient:vertical;overflow:hidden}
+.mb-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;width:100%;min-width:0}
+.mb-chips .mb-pill{line-height:18px;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.mb-scards{display:grid;grid-template-columns:repeat(auto-fill,minmax(19rem,1fr));gap:14px;width:100%}
+.mb-scard{display:flex;flex-direction:column;gap:8px;padding:14px 16px 8px}
+.mb-scard .mb-sdesc{-webkit-line-clamp:3}
+.mb-scard>*{max-width:100%}
+.mb-scard .foot{width:100%;margin-top:auto;border-top:1px solid var(--border);padding-top:6px;display:flex;
+  align-items:center;gap:2px;flex-wrap:wrap}
+.mb-sstats{display:flex;gap:16px;color:var(--text-3);font-size:12px;font-variant-numeric:tabular-nums}
+.mb-sstats span{display:inline-flex;align-items:center;gap:4px}
+.mb-skv{grid-template-columns:13rem minmax(0,1fr)}
+.mb-changed{color:var(--accent);font-weight:600}
+"""
 
 
 def _shown(f, v):
@@ -64,11 +115,11 @@ def _change_texts(kind, changed):
 
 def _about(kind, cfg):
     if kind == "speed":
-        ui.label(_speed_about({"config": cfg})).classes("text-sm max-w-[60rem]")
+        style.hint(_speed_about({"config": cfg}))
     elif kind == "sessions":
-        ui.label(SESSIONS_ABOUT).classes("text-sm max-w-[60rem]")
+        style.hint(SESSIONS_ABOUT)
     else:
-        ui.label(QUALITY_ABOUT).classes("text-sm max-w-[60rem]")
+        style.hint(QUALITY_ABOUT)
         _test_list(cfg.get("tests") or [])
 
 
@@ -101,18 +152,15 @@ def _setting_input(f, raw, redraw):
 
 
 def suites_page():
-    ui.label("Suites").classes("text-xl")
-    ui.label("A suite is what a run does: its tests and their settings. The built-in suites stay as the app ships "
-             "them (an update may improve them); make your own from one of them, or empty, and change any setting. "
-             "A suite of your own that has runs can be renamed (its runs follow) but not deleted.").classes(
-        "text-sm text-gray-600 max-w-[60rem]")
+    ui.add_css(CSS)
     with app.store() as s:
         chosen = s.setting("suites_view", "list")
     state = {"filter": "", "group": "all", "view": chosen if chosen in VIEWS else "list"}
+    page = ui.column().classes("mb-page")
     # the page's dialogs, outside the listing a change redraws
     with ui.dialog() as ask_dialog, ui.card().classes("w-96") as ask_box:
         pass
-    with ui.dialog() as view_dialog, ui.card().classes("w-[48rem] max-w-full") as view_box:
+    with ui.dialog() as view_dialog, ui.card().classes("w-[48rem] max-w-full gap-2") as view_box:
         pass
     with ui.dialog() as edit_dialog, ui.card().classes("w-[60rem] max-w-full") as edit_box:
         pass
@@ -122,15 +170,15 @@ def suites_page():
         view_dialog.close()
         ask_box.clear()
         with ask_box:
-            ui.label(title).classes("font-bold")
+            ui.label(title).classes("text-base font-semibold")
             field = name is not None and ui.input("name", value=name).classes("w-full").mark("suite-name")
 
             def ok():
                 if on_ok(field.value.strip() if field else None):
                     ask_dialog.close()
-            with ui.row():
-                ui.button("OK", on_click=ok).mark("suite-ok")
+            with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("Cancel", on_click=ask_dialog.close).props("flat")
+                ui.button("OK", on_click=ok).mark("suite-ok")
         ask_dialog.open()
 
     def change(action, done):
@@ -153,20 +201,22 @@ def suites_page():
 
     def actions(suite, prefix):
         name = suite["name"]
-        ui.button("Run…", icon="play_arrow", on_click=lambda: run(name)).props("flat dense").mark(f"{prefix}-run")
+
+        def button(text, icon, on_click, mark, tip):
+            ui.button(text, icon=icon, on_click=on_click, color=None).props("flat dense").tooltip(tip).mark(mark)
+
+        button("Run…", "play_arrow", lambda: run(name), f"{prefix}-run", "Queue a run of this suite")
         if prefix != "view":
-            ui.button("Settings", icon="tune", on_click=lambda: show(name)).props("flat dense").mark(
-                f"{prefix}-open")
+            button("Settings", "tune", lambda: show(name), f"{prefix}-open", "Every setting of this suite")
         if suite["builtin"]:
-            ui.button("Make my own", icon="content_copy", on_click=lambda: wizard(start=f"from:{name}")).props(
-                "flat dense").mark(f"{prefix}-make")
+            button("Make my own", "content_copy", lambda: wizard(start=f"from:{name}"), f"{prefix}-make",
+                   "A suite of your own, starting from this one")
             return
-        ui.button("Edit", icon="edit", on_click=lambda: wizard(editing=name)).props("flat dense").mark(
-            f"{prefix}-edit")
+        button("Edit", "edit", lambda: wizard(editing=name), f"{prefix}-edit", "Change this suite")
         if prefix == "view":
-            ui.button("Copy", icon="content_copy", on_click=lambda: wizard(start=f"from:{name}")).props(
-                "flat dense").mark("view-copy")
-            ui.button("Delete", icon="delete", on_click=lambda: delete(name)).props("flat dense").mark("view-delete")
+            button("Copy", "content_copy", lambda: wizard(start=f"from:{name}"), "view-copy",
+                   "A new suite of your own, starting from this one")
+            button("Delete", "delete", lambda: delete(name), "view-delete", "Delete this suite (only one without runs)")
 
     def keep_view(e):
         state["view"] = e.value
@@ -182,13 +232,21 @@ def suites_page():
         state["group"] = e.value
         listing.refresh()
 
-    with ui.row().classes("items-end gap-4 w-full"):
-        ui.input("filter: name, what it measures, description", on_change=keep_filter).props(
-            "clearable dense outlined").classes("w-80").mark("suites-filter")
-        ui.toggle(GROUPS, value="all", on_change=keep_group).mark("suites-group")
-        ui.space()
-        ui.toggle(VIEWS, value=state["view"], on_change=keep_view).mark("suites-view")
-        ui.button("New suite", icon="add", on_click=lambda: wizard()).props("unelevated").mark("suite-new")
+    with page:
+        with style.header("Suites", "The benchmarks a run can do: what each measures, how long it takes, and how "
+                                    "often it has run here."):
+            ui.button("New suite", icon="add", on_click=lambda: wizard()).mark("suite-new")
+        with ui.expansion("How suites work", icon="help_outline").classes("w-full"):
+            with ui.column().classes("gap-2 px-4 pb-3"):
+                style.hint(HOW)
+                style.hint(SAMPLER_HOW)
+        with ui.row().classes("items-center gap-3 w-full mt-4"):
+            ui.input(placeholder="Filter: name, what it measures, description", on_change=keep_filter).props(
+                "clearable").classes("w-80").mark("suites-filter").add_slot("prepend", '<q-icon name="search" />')
+            ui.toggle(GROUPS, value="all", on_change=keep_group).mark("suites-group")
+            ui.space()
+            ui.toggle(VIEWS, value=state["view"], on_change=keep_view).mark("suites-view")
+        body = ui.column().classes("mb-suites gap-0")
 
     @ui.refreshable
     def listing():
@@ -201,18 +259,27 @@ def suites_page():
             (x["name"], views.measures(x, suites), x["notes"])).lower())
             and group in ("all", "builtin" if x["builtin"] else "yours")), key=lambda x: (not x["builtin"], x["name"]))
         if not shown:
-            ui.label("No suite matches the filter.").classes("text-sm text-gray-600")
+            with ui.column().classes("mb-card mt-4"):
+                style.empty("search_off", "No suite matches the filter.")
             return
-        rows = [{"suite": x, "measures": views.measures(x, suites), "sampler": _pin_text(x["config"].get("sampler")),
-                 "changes": [] if x["builtin"] else _change_texts(x["kind"], suite_settings.changes(
-                     x["kind"], x["config"], _base(x, suites))),
-                 "runs": stats.get(x["name"], {}).get("runs", 0),
-                 "took": views.duration(stats.get(x["name"], {}).get("took_s"))} for x in shown]
-        for builtin, title in ((True, "Built-in: fixed as the app ships them"),
-                               (False, "Yours: made from a built-in, or empty")):
+        rows = []
+        for x in shown:
+            pin = x["config"].get("sampler")
+            changes = [] if x["builtin"] else _change_texts(x["kind"], suite_settings.changes(
+                x["kind"], x["config"], _base(x, suites)))
+            if pin and "sampler pinned" not in changes:
+                changes.append("sampler pinned")
+            rows.append({"suite": x, "measures": views.measures(x, suites), "sampler": _pin_text(pin),
+                         "changes": changes, "runs": stats.get(x["name"], {}).get("runs", 0),
+                         "took": views.duration(stats.get(x["name"], {}).get("took_s"))})
+        for builtin, title, hint in (
+                (True, "Built-in", "Fixed as the app ships them. Make your own from one to change anything."),
+                (False, "Yours", "Made from a built-in (the chips say what changed) or empty. Unless a suite pins a "
+                                 "sampler, a run takes its profile's, else the default sampler.")):
             group_rows = [r for r in rows if bool(r["suite"]["builtin"]) == builtin]
             if group_rows:
-                ui.label(title).classes("font-bold mt-2")
+                style.section(f"{title} · {len(group_rows)}")
+                style.hint(hint).classes("mb-2")
                 (_cards if state["view"] == "cards" else _list)(group_rows, actions)
 
     def show(name):
@@ -224,31 +291,38 @@ def suites_page():
         changed = {} if suite["builtin"] else suite_settings.changes(kind, cfg, _base(suite, suites))
         view_box.clear()
         with view_box:
-            with ui.row().classes("items-center gap-2 w-full"):
-                ui.label(name).classes("font-bold text-lg")
-                ui.badge(views.measures(suite, suites)).props("outline")
+            with ui.row().classes("items-center gap-2 w-full no-wrap"):
+                ui.icon(KIND_ICONS.get(kind, "science"), size="20px").classes("text-[var(--text-3)]")
+                ui.label(name).classes("text-lg font-semibold")
+                style.pill(views.measures(suite, suites), "primary")
+                style.pill("built-in" if suite["builtin"] else "yours", "grey")
                 ui.space()
-                ui.button(icon="close", on_click=view_dialog.close).props("flat dense round")
-            ui.label("built-in: it stays as the app ships it; make your own from it to change anything"
-                     if suite["builtin"] else f"yours, {_origin(suite)}").classes("text-sm text-gray-600")
+                ui.button(icon="close", on_click=view_dialog.close, color=None).props("flat dense round")
+            style.hint("built-in: it stays as the app ships it; make your own from it to change anything"
+                       if suite["builtin"] else f"yours, {_origin(suite)}; changed settings are marked")
             if suite["notes"]:
-                ui.label(suite["notes"]).classes("text-sm")
-            ui.label(views.ctx_need(suite)).classes("text-sm text-gray-600")
+                ui.label(suite["notes"]).classes("text-[13px] leading-relaxed")
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                ui.icon("straighten", size="16px").classes("text-[var(--text-3)]")
+                ui.label(views.ctx_need(suite)).classes("mb-small")
             for section, fields in suite_settings.sections(kind, cfg):
-                ui.label(section.title).classes("font-bold mt-2")
-                with ui.grid(columns="minmax(12rem, auto) 1fr").classes("gap-x-6 gap-y-1 w-full"):
+                style.section(section.title)
+                with ui.element("div").classes("mb-kv mb-skv w-full"):
                     for f in fields:
-                        ui.label(f.label).classes("text-sm text-gray-600")
+                        ui.label(f.label).classes("k")
                         value = _shown(f, suite_settings.value(kind, cfg, f.key))
                         if f.key in changed:
-                            ui.label(f"{value} (was {_shown(f, changed[f.key][0])})").classes("text-sm font-bold")
+                            ui.label(f"{value} (was {_shown(f, changed[f.key][0])})").classes("v mb-changed")
                         else:
-                            ui.label(value).classes("text-sm")
-            ui.label("Sampler").classes("font-bold mt-2")
-            ui.label(_pin_text(cfg.get("sampler"))).classes("text-sm" + (" font-bold" if "sampler" in changed else ""))
-            with ui.expansion("What this suite does", icon="help_outline").classes("w-full"):
-                _about(kind, cfg)
-            with ui.row():
+                            ui.label(value).classes("v")
+            style.section("Sampler")
+            with ui.element("div").classes("mb-kv mb-skv w-full"):
+                ui.label("sampler").classes("k")
+                ui.label(_pin_text(cfg.get("sampler"))).classes("v" + (" mb-changed" if "sampler" in changed else ""))
+            with ui.expansion("What this suite does", icon="help_outline").classes("w-full mt-3"):
+                with ui.column().classes("px-4 pb-3"):
+                    _about(kind, cfg)
+            with ui.row().classes("gap-1 w-full pt-2 border-t border-[var(--border)]"):
                 actions(suite, "view")
         view_dialog.open()
 
@@ -345,9 +419,9 @@ def suites_page():
         @ui.refreshable
         def form():
             for section, fields in suite_settings.sections(draft["kind"], draft["raw"]):
-                ui.label(section.title).classes("font-bold mt-2")
+                ui.label(section.title).classes("mb-lab mt-3")
                 if section.help:
-                    ui.label(section.help).classes("text-sm text-gray-600")
+                    style.hint(section.help)
                 with ui.row().classes("items-end gap-4 w-full"):
                     for f in fields:
                         _setting_input(f, draft["raw"], form)
@@ -363,16 +437,19 @@ def suites_page():
             changed = _change_texts(draft["kind"], suite_settings.changes(draft["kind"], cfg, base))
             what = f"the built-in {draft['template']}" if draft["template"] else "the runner's defaults"
             ui.label(f"Changes from {what}:" if changed else f"The same as {what}.").classes("text-sm")
-            for text in changed:
-                ui.label(text).classes("text-sm font-mono")
+            with ui.element("div").classes("mb-chips"):
+                for text in changed:
+                    style.pill(text, "primary")
 
         edit_box.clear()
         with edit_box:
             with ui.row().classes("items-center w-full"):
-                ui.label(f"Edit {editing}" if editing else "New suite").classes("font-bold text-lg")
+                ui.label(f"Edit {editing}" if editing else "New suite").classes("text-lg font-semibold")
                 ui.space()
-                ui.button(icon="close", on_click=edit_dialog.close).props("flat dense round")
-            with ui.stepper(on_value_change=lambda: review.refresh()).props("vertical").classes(
+                ui.button(icon="close", on_click=edit_dialog.close, color=None).props("flat dense round")
+            style.hint("Five steps: where to start, a name, what it runs, the sampler, and a review of what changes. "
+                       "Hover a setting for what it does.")
+            with ui.stepper(on_value_change=lambda: review.refresh()).props("vertical flat").classes(
                     "w-full") as stepper:
 
                 def nav(first=False, last=False):
@@ -386,15 +463,15 @@ def suites_page():
 
                 if not editing:
                     with ui.step("Start from"):
-                        ui.label("A built-in suite as a template, or empty: either way you can change any setting "
-                                 "after.").classes("text-sm text-gray-600")
+                        style.hint("A built-in suite as a template, or empty: either way you can change any setting "
+                                   "after.")
                         ui.select(starts, label="start from", value=start or next(iter(starts)),
                                   on_change=lambda e: restart(e.value)).classes("w-96").mark("wizard-start")
                         nav(first=True)
                 with ui.step("Name"):
                     name_in = ui.input("name", value=draft["name"]).classes("w-64").mark("wizard-name")
                     measures_in = ui.input("what it measures (empty: its template's)", value=draft["measures"]
-                                           ).classes("w-64").mark("wizard-measures")
+                                           ).classes("w-80").mark("wizard-measures")
                     notes_in = ui.textarea("description: what this suite checks and how long it takes",
                                            value=draft["notes"]).props("autogrow").classes("w-full").mark(
                         "wizard-notes")
@@ -403,10 +480,10 @@ def suites_page():
                     form()
                     nav()
                 with ui.step("Sampler"):
-                    ui.label("Not pinned (the usual): a run takes its profile's sampler, else the default sampler "
-                             "(Settings), so each model can run at its own. Pinned: every run of this suite sends "
-                             "these values, whatever the profile says. Two models compare only at the same sampler."
-                             ).classes("text-sm text-gray-600 max-w-[50rem]")
+                    style.hint("Not pinned (the usual): a run takes its profile's sampler, else the default sampler "
+                               "(Settings), so each model can run at its own. Pinned: every run of this suite sends "
+                               "these values, whatever the profile says. Two models compare only at the same "
+                               "sampler.")
                     pin = ui.switch("pin a sampler for this suite", value=bool(draft["config"].get("sampler"))
                                     ).mark("wizard-pin")
                     with ui.column().classes("w-full") as pinned:
@@ -427,60 +504,89 @@ def suites_page():
                 stepper.value = "Name"
         edit_dialog.open()
 
-    listing()
+    with body:
+        listing()
 
 
 def _origin(suite):
     return f"from {suite['template']}" if suite["template"] else "started empty"
 
 
+def _name_cell(suite):
+    with ui.column().classes("gap-0 min-w-0"):
+        with ui.row().classes("items-center gap-1 no-wrap min-w-0"):
+            if suite["builtin"]:
+                ui.icon("lock", size="14px").classes("text-[var(--text-3)]").tooltip(
+                    "built-in: fixed as the app ships it")
+            ui.label(suite["name"]).classes("mb-sname").tooltip(suite["name"])
+        if not suite["builtin"]:
+            ui.label(_origin(suite)).classes("mb-small")
+
+
+def _chips(row):
+    if not row["changes"]:
+        return
+    with ui.element("div").classes("mb-chips"):
+        for text in row["changes"]:
+            chip = style.pill(text, "primary")
+            chip.tooltip(row["sampler"] if text.startswith("sampler") else text)
+
+
+def _description(row):
+    notes = row["suite"]["notes"]
+    ui.label(notes or "No description.").classes("mb-sdesc").tooltip(notes or "")
+
+
 def _list(rows, actions):
-    with ui.column().classes("w-full gap-0"):
-        with ui.row().classes("w-full items-center gap-4 text-xs text-gray-500 px-2"):
-            for title, width in (("suite", "w-44"), ("measures", "w-40"), ("changes", "flex-1"),
-                                 ("sampler", "w-56"), ("time", "w-20"), ("runs", "w-12")):
-                ui.label(title).classes(width)
-            ui.label("").classes("w-80")
+    with ui.column().classes("mb-card mb-slist"):
+        with ui.element("div").classes("mb-srow head"):
+            for title, tip in (("suite", "Its name; a lock marks a built-in"),
+                               ("measures", "What the suite measures"),
+                               ("description", "What it checks and how; the chips: what a suite of yours changes "
+                                               "from its template"),
+                               ("typical run", "The median time of its finished runs on this PC"),
+                               ("runs", "How many runs of it are stored"),
+                               ("", None)):
+                label = ui.label(title).classes("num" if title in ("runs",) else "")
+                if tip:
+                    label.tooltip(tip)
         for row in rows:
             suite = row["suite"]
-            with ui.row().classes("w-full items-center gap-4 px-2 py-1 border-t border-gray-500/20 no-wrap"):
-                with ui.row().classes("w-44 items-center gap-1"):
-                    if suite["builtin"]:
-                        ui.icon("lock", size="xs").tooltip("built-in: fixed as the app ships it")
-                    ui.label(suite["name"]).classes("font-bold")
-                    if not suite["builtin"]:
-                        ui.label(_origin(suite)).classes("text-xs text-gray-500 w-full")
-                ui.label(row["measures"]).classes("w-40 text-sm")
-                with ui.row().classes("flex-1 gap-1"):
-                    for text in row["changes"]:
-                        ui.badge(text).props("outline")
-                ui.label(row["sampler"]).classes("w-56 text-sm")
-                ui.label(row["took"]).classes("w-20 text-sm")
-                ui.label(str(row["runs"])).classes("w-12 text-sm")
-                with ui.row().classes("w-80 gap-1 justify-end no-wrap"):
+            with ui.element("div").classes("mb-srow"):
+                _name_cell(suite)
+                ui.label(row["measures"]).classes("text-[13px]")
+                with ui.column().classes("gap-0 min-w-0"):
+                    _description(row)
+                    _chips(row)
+                ui.label(row["took"]).classes("text-[13px] tabular-nums")
+                ui.label(str(row["runs"])).classes("num text-[13px]")
+                with ui.element("div").classes("acts"):
                     actions(suite, suite["name"])
 
 
 def _cards(rows, actions):
-    with ui.element("div").classes("grid gap-4 w-full").style(
-            "grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr))"):
+    with ui.element("div").classes("mb-scards"):
         for row in rows:
             suite = row["suite"]
-            with ui.card().classes("gap-1"):
-                with ui.row().classes("items-center gap-2 w-full"):
-                    if suite["builtin"]:
-                        ui.icon("lock", size="xs").tooltip("built-in: fixed as the app ships it")
-                    ui.label(suite["name"]).classes("font-bold text-lg")
-                    if not suite["builtin"]:
-                        ui.label(_origin(suite)).classes("text-xs text-gray-500")
-                    ui.space()
-                    ui.badge(row["measures"]).props("outline")
-                if suite["notes"]:
-                    ui.label(suite["notes"]).classes("text-sm line-clamp-3")
-                with ui.row().classes("gap-1"):
-                    for text in row["changes"]:
-                        ui.badge(text).props("outline")
-                ui.label(f"sampler: {row['sampler']}").classes("text-sm text-gray-600")
-                ui.label(f"{row['runs']} runs · typical time {row['took']}").classes("text-sm text-gray-600")
-                with ui.row().classes("gap-1"):
+            with ui.column().classes("mb-card mb-scard"):
+                with ui.row().classes("items-start gap-2 w-full no-wrap"):
+                    with ui.column().classes("gap-0 min-w-0 flex-1"):
+                        with ui.row().classes("items-center gap-1 no-wrap min-w-0"):
+                            if suite["builtin"]:
+                                ui.icon("lock", size="14px").classes("text-[var(--text-3)]").tooltip(
+                                    "built-in: fixed as the app ships it")
+                            ui.label(suite["name"]).classes("mb-sname text-base")
+                        if not suite["builtin"]:
+                            ui.label(_origin(suite)).classes("mb-small")
+                    style.pill(row["measures"], "primary")
+                _description(row)
+                _chips(row)
+                with ui.element("div").classes("mb-sstats"):
+                    with ui.element("span").tooltip("The median time of its finished runs on this PC"):
+                        ui.icon("schedule", size="14px")
+                        ui.label(f"typical run {row['took']}")
+                    with ui.element("span").tooltip("How many runs of it are stored"):
+                        ui.icon("history", size="14px")
+                        ui.label(f"{row['runs']} runs")
+                with ui.element("div").classes("foot"):
                     actions(suite, suite["name"])

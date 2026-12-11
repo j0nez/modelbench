@@ -195,6 +195,11 @@ def collect(store, run_id):
     return out
 
 
+
+def _num(value, spec):
+    """A reading for the summary: formatted when it is a number, as stored otherwise."""
+    return format(value, spec) if isinstance(value, (int, float)) else str(value)
+
 def render(stats):
     """The stats as text lines, for the CLI and the page; 'no session' for an empty result."""
     if not stats:
@@ -215,8 +220,9 @@ def render(stats):
         if "draft_drafted" in s:
             lines.append(f"drafting: {s['draft_accepted']} accepted of {s['draft_drafted']} drafted tokens")
         if "ram_pct_at_start" in s:
-            lines.append(f"at start: RAM {s['ram_pct_at_start']} % ({s['ram_used_mib_at_start']} MiB), VRAM "
-                         f"{s['vram_used_mib_at_start']} of {s['vram_total_mib']} MiB")
+            lines.append(f"at start: RAM {_num(s['ram_pct_at_start'], '.1f')} % "
+                         f"({_num(s['ram_used_mib_at_start'], ',.0f')} MiB), VRAM "
+                         f"{_num(s['vram_used_mib_at_start'], ',.0f')} of {_num(s['vram_total_mib'], ',.0f')} MiB")
     if h := stats.get("hwinfo"):
         lines.append(f"HWiNFO {h['path']}: rows {h['first_row']} to {h['last_row']} "
                      f"({h['first_utc']} to {h['last_utc']})")

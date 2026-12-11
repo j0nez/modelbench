@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 from fastapi import APIRouter, HTTPException
 
-from . import config, views, worker
+from . import config, machine, views, worker
 from .procs import Busy, port_taken
 from .store import Store
 
@@ -163,7 +163,7 @@ def _open_or_say(url):
 
 def _serve(port, open_window=_open_or_say):
     """Run the API and the UI until stopped (Ctrl+C), the queue worker beside them; Edge opens once it listens."""
-    from nicegui import app, ui
+    from nicegui import app, background_tasks, run, ui
 
     from . import ui as pages
     from .quality import viewer
@@ -174,6 +174,8 @@ def _serve(port, open_window=_open_or_say):
     app.include_router(API)
     queue = QueueWorker(paused=pages.SESSIONS.any_running)
     app.on_startup(queue.start)
+    # the machine's label takes seconds to read the first time: read it now, so /overview opens at once
+    app.on_startup(lambda: background_tasks.create(run.io_bound(machine.facts)))
     app.on_startup(lambda: open_window(f"http://{HOST}:{port}/"))
     app.on_shutdown(queue.stop)
     app.on_shutdown(pages.SESSIONS.stop_all)

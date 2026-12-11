@@ -7,6 +7,7 @@ import json
 from nicegui import core, ui
 
 from .. import config, trial_isolation, trial_terminal
+from . import style
 
 
 def _value(value):
@@ -17,10 +18,14 @@ def trial_settings(folder):
     """Whether the trial ran on its own omp settings (ticket 19) and how they differ from the owner's live config."""
     state = trial_isolation.separation(folder)
     if not state["separated"]:
-        ui.label(state["note"]).classes("text-sm text-warning").mark("trial-settings")
+        with ui.row().classes("items-start gap-2 no-wrap mt-2"):
+            ui.icon("warning", size="18px").classes("text-warning")
+            ui.label(state["note"]).classes("text-sm text-warning").mark("trial-settings")
         return
     agent = state["record"]["agent_dir"]
-    ui.label(f"Ran on its own omp settings: {agent}").classes("text-sm").mark("trial-settings")
+    with ui.row().classes("items-start gap-2 no-wrap mt-2"):
+        ui.icon("verified_user", size="18px").classes("text-positive")
+        ui.label(f"Ran on its own omp settings: {agent}").classes("text-sm").mark("trial-settings")
     try:
         rows = trial_isolation.live_diff(agent)
     except (trial_isolation.Refused, OSError, ValueError) as exc:
@@ -32,28 +37,35 @@ def trial_settings(folder):
                  "No live omp config to compare with (the omp_live_config setting is empty).").classes("text-sm")
         return
     with ui.expansion(f"{len(rows)} setting(s) differ from your live config ({live})",
-                      value=True).classes("w-full"):
+                      value=True).classes("w-full mt-2"):
         for r in rows:
-            ui.label(f"{r['key']}: trial {_value(r['trial'])}, live {_value(r['live'])}").classes("text-sm font-mono")
+            ui.label(f"{r['key']}: trial {_value(r['trial'])}, live {_value(r['live'])}").classes("mb-mono")
 
 
 def trial_terminal_page(trial_id: str):
     term = trial_terminal.get(trial_id)
     folder = config.trial_dir(trial_id)
-    ui.label(f"Trial {trial_id}").classes("text-h5")
-    trial_settings(folder)
-    if term is None:
-        ui.label("No terminal for this trial in this app session (it ends with the app).").classes("text-sm")
-        if (folder / "terminal.log").exists():
-            ui.label(f"Its session log: {folder / 'terminal.log'}").classes("text-sm")
-        return
-    terminal_panel(term)
+    with ui.column().classes("mb-page"):
+        with style.header(f"Trial {trial_id}", "The agent's terminal, live. What you type goes to the agent and "
+                          "marks the trial as intervened."):
+            if trial_id.isascii() and trial_id.isdigit():
+                ui.button("Trial page", icon="open_in_new", on_click=lambda: ui.navigate.to(f"/trials/{trial_id}"),
+                          color=None).props("flat")
+        with style.card():
+            if term is None:
+                style.empty("terminal", "No terminal for this trial in this app session (it ends with the app).")
+                if (folder / "terminal.log").exists():
+                    ui.label("Its session log:").classes("mb-small")
+                    ui.label(str(folder / "terminal.log")).classes("mb-cmd w-full")
+            else:
+                terminal_panel(term)
+        trial_settings(folder)
 
 
 def terminal_panel(term, height="70vh"):
     """The terminal's state line and xterm for the live terminal `term` (the live view puts it beside the trial's
     other panels)."""
-    state = ui.label().classes("text-sm").mark("trial-state")
+    state = ui.label().classes("mb-small").mark("trial-state")
 
     def refresh():
         marks = trial_terminal.intervened(term.folder)

@@ -53,13 +53,13 @@ async def test_a_brief_made_in_the_form_round_trips(store):
     store.import_defaults(config.load_defaults())
     async with user_simulation(root=ui.root) as user:
         await user.open("/briefs")
-        await user.should_see("threejs-voxel: gate web-game v1")
+        await user.should_see("threejs-voxel")
         user.find(marker="brief-name").type("snake-tests")
         user.find(marker="brief-gate").elements.pop().value = "program-with-tests"
         user.find(marker="brief-prompt").type("Write snake logic with pytest tests.")
         user.find("Save brief").click()
         await user.should_see("saved brief snake-tests")
-        await user.should_see("snake-tests: gate program-with-tests v1")
+        await user.should_see("gate program-with-tests v1")
     data = tomllib.loads(((briefs.root() / "snake-tests") / "brief.toml").read_text(encoding="utf-8"))
     assert data == {"name": "snake-tests", "gate": "program-with-tests", "network": False, "links": [],
                     "prompt": "Write snake logic with pytest tests."}
