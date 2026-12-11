@@ -26,6 +26,9 @@ from .shared import (
 )
 
 VIEWS = {"table": "Table", "cards": "Cards"}
+# what the list sorts by: (label, whether its first click sorts descending)
+SORTS = {"name": ("Name", False), "model": ("Model", False), "server": ("Server", False), "ctx": ("ctx", True),
+         "runs": ("Runs", True), "used": ("Last used", True)}
 RUN_COLUMNS = [("id", "#", "left"), ("started", "started", "left"), ("suite", "suite", "left"),
                ("status", "status", "left"), ("server", "server", "left"), ("decode_first", "decode tok/s", "right"),
                ("quality", "quality", "right"), ("took_s", "took", "right")]
@@ -45,6 +48,8 @@ TABLE_CSS = """
 .mb-card.mb-flush{container-type:inline-size}
 @container (max-width:1000px){.mb-ptable .opt{display:none}}
 .mb-ptable td.act{width:1%}
+.mb-ptable th.sort{cursor:pointer;user-select:none}
+.mb-ptable th.sort:hover,.mb-ptable th.on{color:var(--text)}
 .mb-ptable .q-btn__content{flex-wrap:nowrap}
 .mb-ptable a{text-decoration:none}
 .mb-ptable a:hover{text-decoration:underline}
@@ -62,6 +67,9 @@ PAGE_CSS = TABLE_CSS + """
 .mb-pgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(22rem,1fr));column-gap:16px;width:100%}
 .mb-pgrid>*{min-width:0}
 .mb-dlg .mb-lab{margin-top:6px}
+.mb-pfilters{display:grid;grid-template-columns:minmax(14rem,1.2fr) repeat(2,minmax(12rem,1fr)) auto;gap:10px;
+  align-items:end;width:100%}
+@media (max-width:1100px){.mb-pfilters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 """
 
 PROFILES_ABOUT = ("A profile is a server and a model with their start settings, sampler, thinking and system prompt, "
@@ -240,6 +248,24 @@ def _form(after):
     return edit, delete
 
 
+def shown(rows, use, typed="", models=(), servers=(), by="name", desc=False):
+    """The profiles the filters keep, sorted by `by` (a SORTS key), ties by name. `typed` keeps the profiles whose
+    name, model, server or settings hold every word of it; `models` and `servers`, when given, keep only theirs."""
+    words = typed.lower().split()
+
+    def keep(p):
+        text = " ".join((p["name"], p["model"], p["server"], views.flags_text(profiles.flags(p)))).lower()
+        return (all(w in text for w in words) and (not models or p["model"] in models)
+                and (not servers or p["server"] in servers))
+
+    def key(p):
+        n, last = use.get(p["name"], (0, None))
+        return {"name": p["name"].lower(), "model": p["model"].lower(), "server": p["server"].lower(),
+                "ctx": p["ctx"] or 0, "runs": n, "used": last or 0}[by]
+    by_name = sorted(filter(keep, rows), key=lambda p: p["name"].lower())
+    return sorted(by_name, key=key, reverse=desc)  # a stable sort: equal keys stay in name order
+
+
 def _actions(name, edit, delete, copy, big=False):
     """A profile's buttons: Start, Test (queue a benchmark), Edit, Duplicate, Delete; `big` on its own page."""
     async def start():
@@ -282,8 +308,10 @@ def profiles_page():
     """Every profile, as a table or as cards, each with Start, Test, Edit, Duplicate and Delete; then the sweeps."""
     ui.add_css(PAGE_CSS)
     with app.store() as s:
-        chosen = s.setting("profile_view", "table")
+        chosen, order = s.setting("profile_view", "table"), s.setting("profile_sort") or {}
     view = {"view": chosen if chosen in VIEWS else "table"}
+    order = {"by": order.get("by") if order.get("by") in SORTS else "name", "desc": bool(order.get("desc"))}
+    syncing = {"on": False}  # while the listing prunes a filter's options, its change doesn't refresh again
     edit, delete = _form(lambda _name: listing.refresh())
 
     def copy(name):
@@ -296,6 +324,24 @@ def profiles_page():
         with app.store() as s:
             s.set_setting("profile_view", e.value)
         listing.refresh()
+
+    def sort(by, desc=None):
+        """Sort by `by`; `desc` None flips the direction when it already sorts by it, else takes its default."""
+        order["desc"] = (not order["desc"] if by == order["by"] else SORTS[by][1]) if desc is None else desc
+        order["by"] = by
+        with app.store() as s:
+            s.set_setting("profile_sort", order)
+        sort_in.set_value(by)  # sort_chosen then sees it unchanged
+        direction.props(f"icon={'arrow_downward' if order['desc'] else 'arrow_upward'}")
+        listing.refresh()
+
+    def sort_chosen(e):
+        if e.value != order["by"]:
+            sort(e.value, SORTS[e.value][1])
+
+    def refilter():
+        if not syncing["on"]:
+            listing.refresh()
 
     def import_brain():
         with app.store() as s:
@@ -324,15 +370,44 @@ def profiles_page():
                 "profile-add")
         with ui.expansion("What a profile is", icon="help_outline").classes("w-full mb-about mb-3"):
             style.hint(PROFILES_ABOUT)
+        with ui.element("div").classes("mb-pfilters mb-3") as bar:
+            search = ui.input("Search", placeholder="name, model, server or a setting").props(
+                "clearable").mark("profile-search")
+            with search.add_slot("prepend"):
+                ui.icon("search", size="18px")
+            model_in = ui.select([], label="model", multiple=True, with_input=True).props(
+                "use-chips clearable").mark("profile-model")
+            server_in = ui.select([], label="server", multiple=True).props("use-chips clearable").mark(
+                "profile-server")
+            with ui.row().classes("items-end gap-1 no-wrap"):
+                sort_in = ui.select({k: label for k, (label, _) in SORTS.items()}, label="sort by",
+                                    value=order["by"], on_change=sort_chosen).classes("w-36").mark("profile-sort")
+                direction = ui.button(icon="arrow_downward" if order["desc"] else "arrow_upward",
+                                      on_click=lambda: sort(order["by"]), color=None).props(
+                    "flat round dense").tooltip("Ascending or descending").mark("profile-sort-direction")
 
         @ui.refreshable
         def listing():
             with app.store() as s:
-                rows, use = s.profiles(), s.profile_use()
-            if not rows:
+                every, use = s.profiles(), s.profile_use()
+            bar.visible = bool(every)
+            syncing["on"] = True
+            for select, field in ((model_in, "model"), (server_in, "server")):  # a deleted profile's model goes
+                options = sorted({p[field] for p in every}, key=str.lower)
+                select.set_options(options, value=[v for v in select.value or () if v in options])
+            syncing["on"] = False
+            if not every:
                 with style.card():
                     style.empty("tune", "No profiles yet. A profile saves how to start a model, to start or "
                                         "benchmark it in one click.")
+                return
+            rows = shown(every, use, search.value or "", model_in.value or (), server_in.value or (), **order)
+            ui.label(f"{len(rows)} of {len(every)} profiles" if len(rows) < len(every)
+                     else f"{len(every)} profile{'' if len(every) == 1 else 's'}").classes("mb-small mb-1").mark(
+                "profile-count")
+            if not rows:
+                with style.card():
+                    style.empty("filter_alt_off", "No profile matches these filters.")
                 return
             if view["view"] == "cards":
                 with ui.element("div").classes("mb-pcards w-full").mark("profile-cards"):
@@ -342,16 +417,23 @@ def profiles_page():
             with ui.column().classes("mb-card mb-flush gap-0"):
                 with ui.element("table").classes("mb-ptable").mark("profile-table"):
                     with ui.element("thead"), ui.element("tr"):
-                        for head, cls, tip in (
-                                ("Name", "", None),
-                                ("Model · server", "", "The model it loads and the server that loads it"),
-                                ("ctx", "r", "Context length in tokens; the model's own when the profile sets none"),
-                                ("Settings", "opt", "Its start settings and extra flags, as on the command line"),
-                                ("Runs", "r", "Runs queued with this profile"),
-                                ("Last used", "", "The day its latest run started"),
-                                ("", "", None)):
-                            with ui.element("th").classes(cls):
-                                label = ui.label(head)
+                        for head, cls, tip, by in (
+                                ("Name", "", None, "name"),
+                                ("Model · server", "", "The model it loads and the server that loads it", "model"),
+                                ("ctx", "r", "Context length in tokens; the model's own when the profile sets none",
+                                 "ctx"),
+                                ("Settings", "opt", "Its start settings and extra flags, as on the command line",
+                                 None),
+                                ("Runs", "r", "Runs queued with this profile", "runs"),
+                                ("Last used", "", "The day its latest run started", "used"),
+                                ("", "", None, None)):
+                            th = ui.element("th").classes(cls)
+                            if by:  # a click sorts by it, a second click the other way
+                                th.classes("sort" + (" on" if by == order["by"] else "")).on(
+                                    "click", lambda by=by: sort(by)).mark(f"profile-th-{by}")
+                            with th:
+                                label = ui.label(head + (("  ↓" if order["desc"] else "  ↑")
+                                                         if by == order["by"] else ""))
                                 if tip:
                                     label.classes("mb-tip").tooltip(tip)
                     with ui.element("tbody"):
@@ -359,6 +441,8 @@ def profiles_page():
                             _row(p, use, edit, delete, copy)
 
         listing()
+        for control in (search, model_in, server_in):
+            control.on_value_change(refilter)
         _sweep_form()
 
 

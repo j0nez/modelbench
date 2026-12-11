@@ -102,6 +102,36 @@ async def test_the_profile_view_is_a_table_or_cards_and_remembered(profiled):
     assert profiled.setting("profile_view") == "cards"
 
 
+def test_the_profile_list_filters_and_sorts():
+    from modelbench.ui.profiles import shown
+    rows = [{"name": n, "model": m, "server": s, "server_kind": "llamacpp", "ctx": c, "start": {}, "flags": []}
+            for n, m, s, c in (("b-moe", "qwen-moe", "fake", 8192), ("a-dense", "gemma", "bmoe", None),
+                               ("c-moe", "qwen-moe", "bmoe", 4096))]
+    use = {"c-moe": (3, 200.0), "b-moe": (1, 100.0)}
+    names = lambda **kw: [p["name"] for p in shown(rows, use, **kw)]  # noqa: E731
+    assert names() == ["a-dense", "b-moe", "c-moe"]
+    assert names(models=["qwen-moe"]) == ["b-moe", "c-moe"]
+    assert names(servers=["bmoe"], models=["qwen-moe"]) == ["c-moe"]
+    assert names(typed="QWEN bmoe") == ["c-moe"]  # every word, in name, model or server
+    assert names(by="runs", desc=True) == ["c-moe", "b-moe", "a-dense"]
+    assert names(by="ctx") == ["a-dense", "c-moe", "b-moe"]  # the model's own ctx first
+    assert names(by="model", desc=True) == ["b-moe", "c-moe", "a-dense"]  # equal models stay in name order
+
+
+async def test_the_profile_list_filters_by_model_and_remembers_its_sort(profiled):
+    profiled.add_model("gemma", "D:/models/gemma.gguf", ctx=8192)
+    profiled.add_profile("gemma-plain", "fake", "gemma")
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/profiles")
+        await user.should_see("3 profiles")
+        user.find(marker="profile-model").elements.pop().value = ["gemma"]
+        await user.should_see("1 of 3 profiles")
+        await user.should_see(marker="gemma-plain-open")
+        await user.should_not_see(marker="moe-brain-open")
+        user.find(marker="profile-th-runs").trigger("click")
+    assert profiled.setting("profile_sort") == {"by": "runs", "desc": True}
+
+
 async def test_the_profile_page_shows_its_settings_command_and_runs(profiled):
     model, server = profiled.model("qwen-moe")["id"], profiled.server("fake")["id"]
     mine = [profiled.new_run("suite", status="done", suite=suite, model_id=model, server_id=server,
