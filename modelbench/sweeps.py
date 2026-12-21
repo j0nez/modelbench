@@ -15,7 +15,7 @@ import statistics
 from dataclasses import dataclass
 
 from . import compare, profiles, request
-from .quality.scoring import stopped
+from .quality.scoring import PER_SAMPLE, stopped
 from .runs import RunError
 
 
@@ -182,7 +182,7 @@ def _value_row(store, value, runs):
     done = [r for r in runs if r["status"] == "done"]
     kinds = {r["id"]: (store.suite(r["suite"]) or {}).get("kind") for r in runs}
     speed = [r for r in done if kinds[r["id"]] == "speed"]
-    scored = [p["value"] for r in done if kinds[r["id"]] == "quality" for p in store.predictions(r["id"])
+    scored = [p["value"] for r in done if kinds[r["id"]] in PER_SAMPLE for p in store.predictions(r["id"])
               if p["value"] is not None and not stopped(p)]
     scored += [r["result"]["score"] for r in done if kinds[r["id"]] == "sessions"  # a sessions run: one score each
                and (r.get("result") or {}).get("score") is not None]

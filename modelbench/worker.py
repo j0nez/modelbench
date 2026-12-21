@@ -14,19 +14,21 @@ import time
 import psutil
 
 from . import gguf, manifest, runs, speed
-from .quality import sessions
+from .quality import brain_evals, sessions
 from .quality import suite as quality
 from .runs import RunError
 
-EXECUTORS = {"speed": speed.execute, "quality": quality.execute, "sessions": sessions.execute}
+EXECUTORS = {"speed": speed.execute, "quality": quality.execute, "sessions": sessions.execute,
+             brain_evals.KIND: brain_evals.execute}
 REQUIRED = {"speed": ("ladder", "output_tokens", "repetitions"), "quality": ("tests",),  # config keys a run needs
-            "sessions": ("project",)}
+            "sessions": ("project",), brain_evals.KIND: ("brain_suites",)}
 # overrides a kind has no use for: refused rather than kept in a config they would only seem to change
-UNUSED = {"sessions": ("ladder", "repetitions", "output_tokens", "warmup", "limit", "tests", "per_cell")}
+_SPEED_AND_TESTS = ("ladder", "repetitions", "output_tokens", "warmup", "limit", "tests", "per_cell")
+UNUSED = {"sessions": _SPEED_AND_TESTS, brain_evals.KIND: _SPEED_AND_TESTS}
 CANCELLABLE = ("queued", "running")
 QUEUED_KINDS = ("suite", "trial")  # the runs the queue runs: suite runs and trials (ticket 22)
 NEEDS_CTX = {"speed": speed.needs_ctx, "quality": quality.needs_ctx,  # (tokens, longest prompt) or None
-             "sessions": sessions.needs_ctx}
+             "sessions": sessions.needs_ctx, brain_evals.KIND: brain_evals.needs_ctx}
 CTX_STEP = 256  # a raised ctx is rounded up to this
 
 
@@ -165,6 +167,11 @@ def enqueue(store, suite_name, server_name, model_name, ctx=None, port=None, fla
     if suite["kind"] == "sessions":
         try:
             config = sessions.check_config(config)
+        except ValueError as exc:
+            raise RunError(f"suite {suite_name!r}: {exc}") from exc
+    if suite["kind"] == brain_evals.KIND:  # ticket 43: the server, brain_dir and brain_python checked before it waits
+        try:
+            config = brain_evals.check_queue(config, server)
         except ValueError as exc:
             raise RunError(f"suite {suite_name!r}: {exc}") from exc
     ctx, config = _fit_ctx(suite_name, suite["kind"], config, model,

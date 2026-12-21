@@ -29,7 +29,7 @@ def test_without_local_toml_the_programs_come_from_path_and_the_paths_are_empty(
         "llama-bench": "llama-bench", "lmstudio": "lms"}
     assert [defaults["settings"][k] for k in ("brain_models_json", "hwinfo_pattern", "research_dir")] == ["", "", ""]
     assert config.load()["machine"] == {"private_dirs": [], "off_limits": [], "restricted_dirs": [],
-                                        "omp_live_config": "", "brain_dir": ""}
+                                        "omp_live_config": "", "brain_dir": "", "brain_python": ""}
 
 
 def test_local_toml_overrides_what_init_imports_and_keeps_the_rest(local_toml, store):

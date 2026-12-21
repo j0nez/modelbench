@@ -86,8 +86,11 @@ restricted_dirs = []
 # the owner's live omp config.yml, which the trial page compares a trial's settings with (read only): empty, none
 omp_live_config = ""
 # the brain's repo: the `brain` harness tool reads `<brain_dir>/brain-pi` in place and seeds its fake brain with
-# `python -m brain` run there: empty, the tool is refused
+# `python -m brain` run there, and the `brain` suite runs its `evals/run.py`: empty, both are refused
 brain_dir = ""
+# the Python the brain's eval runner runs on (3.13 with pypdf: the brain's own), a path or a program on PATH: empty,
+# the `brain` suite is refused
+brain_python = ""
 
 [suites.speed]
 kind = "speed"
@@ -254,4 +257,21 @@ session_time_limit_s = 1800
 time_cap_s = 14400
 # the context a session may fill; a request that would pass it ends the session as context-full
 context_tokens = 32768
+thinking = "off"
+
+[suites.brain]
+kind = "brain"
+measures = "The brain's tasks"
+notes = """How the model does on the brain's own tasks before the brain is switched to it: the brain's eval runner \
+(evals/run.py in brain_dir) scores it on the brain's fixture cases, never on real data. retrieval (the brain's search, \
+no model), tools (the first tool call is the expected one) and model-retrieval (the model's brain_search finds the \
+expected row); dump, duplicates, digest, summary, categorize and agent-loop can be added. Without an embedding server \
+the retrieval suites search by words only. Thinking off. Runs on llama.cpp and Pro-Strata."""
+# Benchmarking ticket 43 (quality/brain_evals.py). The brain's own default suites with an endpoint. Each case becomes a
+# scored sample, `brain.<suite>`. The run's sampler goes to the runner's --temperature, --top-p and --top-k, which
+# reach the pipeline suites (dump and the others); tools, model-retrieval and agent-loop ask for temperature 0
+# themselves. The brain's Gate repeats a small gap three times at temperature 0.6: an experiment with a sampled arm
+# and repeats 3.
+brain_suites = ["retrieval", "tools", "model-retrieval"]
+# off: the runner's default (the server's enable_thinking false); on: its --think
 thinking = "off"

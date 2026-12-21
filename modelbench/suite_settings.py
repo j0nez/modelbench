@@ -3,7 +3,7 @@ section shows, and the common values its dropdown offers. The Suites page draws 
 changed marks from this; saving goes through the runner's own `check_config`.
 
 The runner is the suite's `kind`: `speed`, `quality` (the tests runner: tool-use, instructions, recall, code and edit
-are all one runner with different tests) and `sessions`.
+are all one runner with different tests), `sessions` and `brain` (the brain's own eval runner, ticket 43).
 """
 
 import re
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 
 from . import speed
-from .quality import datasets, exercism, project, sessions, workflow
+from .quality import brain_evals, datasets, exercism, project, sessions, workflow
 from .quality import suite as quality
 
 TYPED = ("number", "numbers", "guard")  # typed as text (`parse`), with common values to pick
@@ -24,7 +24,8 @@ def _always(_config):
 @dataclass(frozen=True)
 class Field:
     """One setting. `type`: number (whole), numbers (a list, each an `item`), choice (`choices`: value -> label, or a
-    function giving them), switch, tests, guard (off, or a share of the context). `common`: (text, label) pairs the
+    function giving them), switch, tests (several picked: `choices`' keys, else the quality tests), guard (off, or a
+    share of the context). `common`: (text, label) pairs the
     dropdown offers beside the typed value."""
     key: str
     label: str
@@ -156,7 +157,15 @@ SETTINGS = {
         )),
     ),
 }
-CHECKS = {"speed": speed.check_config, "quality": quality.check_config, "sessions": sessions.check_config}
+SETTINGS[brain_evals.KIND] = (
+    Section("What it runs", (
+        Field("brain_suites", "The brain's suites", "tests", "retrieval needs no model; dump takes about 4 minutes, "
+              "summary a few.", choices=dict.fromkeys(brain_evals.BRAIN_SUITES)),
+        Field("thinking", "Thinking", "choice", choices=THINKING),
+    )),
+)
+CHECKS = {"speed": speed.check_config, "quality": quality.check_config, "sessions": sessions.check_config,
+          brain_evals.KIND: brain_evals.check_config}
 
 
 def empty(kind):
@@ -166,6 +175,8 @@ def empty(kind):
         return dict(speed.DEFAULTS)
     if kind == "quality":
         return {**quality.DEFAULTS, "tests": []}
+    if kind == brain_evals.KIND:
+        return {**brain_evals.DEFAULTS, "brain_suites": list(brain_evals.DEFAULTS["brain_suites"])}
     names = project.names()
     return {**sessions.DEFAULTS, "project": names[0] if names else "todo"}
 

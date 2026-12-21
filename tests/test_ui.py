@@ -262,6 +262,7 @@ async def test_a_tests_suite_started_empty_shows_the_settings_its_tests_need(see
         await user.open("/suites")
         user.find(marker="suite-new").click()
         user.find(marker="wizard-start").elements.pop().value = "empty:quality"
+        await user.should_see(marker="wizard-tests")  # the form redraws in the background
         user.find(marker="wizard-name").clear().type("my-tests")
         await user.should_not_see(marker="wizard-depths")
         user.find(marker="wizard-tests").elements.pop().value = ["ifeval.classic", "ruler.niah_single_2"]
@@ -278,6 +279,25 @@ async def test_a_tests_suite_started_empty_shows_the_settings_its_tests_need(see
     assert cfg["tests"] == ["ifeval.classic", "ruler.niah_single_2"] and cfg["depths"] == [0.0, 0.5]
     assert cfg["thinking"] == "off" and cfg["sampler"] == {"temperature": 0.7}
     assert mine["kind"] == "quality" and mine["template"] is None
+
+
+async def test_a_brain_suite_is_made_from_the_brains_own_suites(seeded):
+    """Ticket 43: the wizard's brain runner picks from the brain's suites, not the quality tests."""
+    store, _ = seeded
+    async with user_simulation(root=ui.root) as user:
+        await user.open("/suites")
+        user.find(marker="suite-new").click()
+        user.find(marker="wizard-start").elements.pop().value = "empty:brain"
+        await user.should_see(marker="wizard-brain_suites")
+        picker = user.find(marker="wizard-brain_suites").elements.pop()
+        assert "dump" in picker.options and "ifeval.classic" not in picker.options
+        picker.value = ["tools", "dump"]
+        user.find(marker="wizard-name").clear().type("brain-dump")
+        user.find(marker="wizard-save").click()
+        await user.should_see("brain-dump saved")
+    mine = store.suite("brain-dump")
+    assert mine["kind"] == "brain" and mine["config"]["brain_suites"] == ["tools", "dump"]
+    assert mine["config"]["thinking"] == "off"
 
 
 # the sessions suite

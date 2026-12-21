@@ -35,7 +35,8 @@ def machine_label(prov):
     return m.get("label") and m["label"] + (" (inferred)" if m.get("inferred") else "")
 
 
-RUNNERS = {"speed": "Speed", "quality": "Tests", "sessions": "Sessions"}  # a suite's kind, in words
+RUNNERS = {"speed": "Speed", "quality": "Tests", "sessions": "Sessions",  # a suite's kind, in words
+           "brain": "The brain's evals"}
 
 
 def measures(suite, suites):

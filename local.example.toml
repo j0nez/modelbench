@@ -42,6 +42,8 @@ off_limits = ["D:/private-data", "D:/brain"]
 restricted_dirs = ["D:/research", "D:/omp"]
 # The live omp config.yml the trial page compares a trial's settings with (read only). Empty: no comparison.
 omp_live_config = "D:/omp/agent-config/config.yml"
-# The brain's repo: the `brain` harness tool reads <brain_dir>/brain-pi in place and runs `python -m brain` there.
-# Empty: that tool is refused.
+# The brain's repo: the `brain` harness tool reads <brain_dir>/brain-pi in place and runs `python -m brain` there,
+# and the `brain` suite runs its evals/run.py. Empty: both are refused.
 brain_dir = "D:/brain"
+# The Python the brain's eval runner runs on (the brain's own: 3.13 with pypdf). Empty: the `brain` suite is refused.
+brain_python = "C:/Python313/python.exe"

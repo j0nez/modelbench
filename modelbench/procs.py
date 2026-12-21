@@ -16,6 +16,10 @@ MODEL_PROCESSES = {"llama-server.exe", "bmoe-server.exe", "bmoe-cli.exe", "llama
                    "llama-server", "bmoe-server", "bmoe-cli", "llama-bench", "lemond",
                    "unbiased-strata.exe", "strata.exe", "strata-poly.exe", "strata-dsv41.exe"}  # Pro-Strata, PolyStrata
 
+# ports that belong to others on this PC: never the UI's, never a server's of ours
+RESERVED_PORTS = {8080: "the brain's llama-server", 8081: "the brain's embeddings server",
+                  8765: "bmoe-server's default and the brain's dashboard", 9931: "this llama.cpp build's default"}
+
 
 class Busy(RuntimeError):
     """Another model server runs or the port is taken: the app won't start one."""

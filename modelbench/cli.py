@@ -25,7 +25,7 @@ from . import (
     worker,
 )
 from .procs import Busy
-from .quality import sessions
+from .quality import brain_evals, sessions
 from .quality import suite as quality
 from .store import Store
 
@@ -177,6 +177,10 @@ def _show_result(store, run):
     kind = (store.suite(run["suite"]) or {}).get("kind")
     if kind == "quality":
         _show_quality(run)
+        return
+    if kind == brain_evals.KIND:
+        _show_brain(run)
+        _show_memory(run["result"] or {})
         return
     if kind == "sessions":
         _show_sessions(store, run)
@@ -405,7 +409,8 @@ def cmd_run(store, args):
     overrides = {"ladder": ladder, "repetitions": args.reps, "output_tokens": args.output_tokens,
                  "warmup": False if args.no_warmup else None, "limit": args.limit,
                  "tests": args.tests.split(",") if args.tests else None, "thinking": args.thinking,
-                 "per_cell": args.per_cell, "port": args.port}
+                 "per_cell": args.per_cell, "port": args.port,
+                 "brain_suites": args.brain_suites.split(",") if args.brain_suites else None}
     if args.profile:
         if args.model or args.server or args.ctx or args.flags:
             sys.exit("modelbench: --profile brings its own model, server, ctx and flags")
@@ -567,8 +572,27 @@ def cmd_result(store, args):
         _show_result(store, run)
 
 
+def _show_brain(run):
+    """A brain-suite run's result (ticket 43): one line per brain suite, the total, the brain's commit."""
+    result, prov = run["result"] or {}, (run["provenance"] or {}).get("brain") or {}
+    print(f"  suite    {run['suite']}: the brain's {', '.join(prov.get('suites') or [])}; score "
+          f"{_fmt(result.get('score'), 3)} over {result.get('n', 0)} cases")
+    for t in result.get("tests", []):
+        print(f"  {t['test']:<28} {t['passed']:>3}/{t['n']:<3} {_fmt(t['score'], 3):>6}"
+              + (f"  ({t['errors']} errors)" if t.get("errors") else ""))
+    if prov.get("commit"):
+        print(f"  brain    commit {prov['commit'][:10]}{' (dirty)' if prov.get('dirty') else ''}, prompts "
+              f"{(prov.get('prompts_commit') or '-')[:10]}")
+    brain = result.get("brain") or {}
+    if brain.get("results_file"):
+        print(f"  file     {brain['results_file']} in the run's folder; embedder {brain.get('embedder')}")
+
+
 def cmd_rescore(store, args):
     run = store.run(args.run)
+    if run and run["suite"] and (store.suite(run["suite"]) or {}).get("kind") == brain_evals.KIND:
+        raise runs.RunError(f"run {args.run} is a brain-suite run: the brain's own runner scored its cases; queue it "
+                            "again to score them again")
     if run and run["suite"] and (store.suite(run["suite"]) or {}).get("kind") == "sessions":
         sessions.rescore(store, args.run)
         _show_sessions(store, store.run(args.run))
@@ -743,6 +767,8 @@ def parser():
                                              "the recall tests take --per-cell instead")
     c.add_argument("--per-cell", type=int, help="recall: samples per length and depth")
     c.add_argument("--thinking", choices=["on", "off"], help="quality: let the model think (default: the suite's)")
+    c.add_argument("--brain-suites", help="brain: the brain's suites, comma-separated (default: the suite's): "
+                                          + ", ".join(brain_evals.BRAIN_SUITES))
     c.add_argument("--queue-only", action="store_true", help="queue it and return; `resume` runs the queue")
     command("resume", cmd_resume, "run what is queued (after a restart, or runs queued with --queue-only)")
     c = command("continue", cmd_continue, "carry a sessions run that a hang, a stop, an error or the memory guard cut "

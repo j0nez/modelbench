@@ -5,15 +5,23 @@ makes or edits one of the owner's. The settings come from `suite_settings`, savi
 from nicegui import ui
 
 from .. import app, request, speed, suite_settings, views
-from ..quality import datasets, sessions
+from ..quality import brain_evals, datasets, sessions
 from . import style
 from .shared import QUALITY_ABOUT, _notify_error, _sampler_inputs, _sampler_values, _speed_about, _test_list
 
 VIEWS = {"list": "List", "cards": "Cards"}
 GROUPS = {"all": "All", "builtin": "Built-in", "yours": "Yours"}
 EMPTY = {"speed": "Speed: prompts of set sizes, timed", "quality": "Tests: scored answers",
-         "sessions": "Sessions: a project over many sessions"}
-KIND_ICONS = {"speed": "speed", "quality": "fact_check", "sessions": "event_repeat"}
+         "sessions": "Sessions: a project over many sessions",
+         brain_evals.KIND: "The brain's evals: its own tasks, scored by its runner"}
+KIND_ICONS = {"speed": "speed", "quality": "fact_check", "sessions": "event_repeat", brain_evals.KIND: "psychology"}
+BRAIN_ABOUT = ("The brain's own eval runner (evals/run.py in the brain_dir setting, on the brain_python interpreter) "
+               "scores the model on the brain's fixture cases, never on real data, against the server this run "
+               "starts on its own port. Each case is a scored sample (brain.<suite>), so runs compare like test "
+               "runs. The run's temperature, top_p and top_k reach the pipeline suites (dump, duplicates, digest, "
+               "summary, categorize); tools, model-retrieval and agent-loop ask for temperature 0 themselves. "
+               "Without an embedding server the retrieval suites search by words only. llama.cpp and Pro-Strata "
+               "servers only.")
 SESSIONS_ABOUT = ("The model works through a small project (a fixed plan of tickets, or one it writes) over many "
                   "sessions, by default each a fresh conversation: all it knows of earlier work is what the "
                   "project's files and git say. It works only through the project's tools. After every session the "
@@ -107,7 +115,7 @@ def _change_texts(kind, changed):
             continue
         f = suite_settings.field(kind, key)
         if f.type == "tests":
-            out.append(f"tests {len(was or [])} → {len(now or [])}")
+            out.append(f"{key} {len(was or [])} → {len(now or [])}")
         else:
             out.append(f"{key} {_shown(f, was)} → {_shown(f, now)}")
     return out
@@ -118,6 +126,8 @@ def _about(kind, cfg):
         style.hint(_speed_about({"config": cfg}))
     elif kind == "sessions":
         style.hint(SESSIONS_ABOUT)
+    elif kind == brain_evals.KIND:
+        style.hint(BRAIN_ABOUT)
     else:
         style.hint(QUALITY_ABOUT)
         _test_list(cfg.get("tests") or [])
@@ -133,7 +143,8 @@ def _setting_input(f, raw, redraw):
 
     mark = f"wizard-{f.key}"
     if f.type == "tests":
-        field = ui.select(datasets.tests(), label=f.label, multiple=True, value=list(raw[f.key] or []),
+        field = ui.select(list(f.options() or {}) or datasets.tests(), label=f.label, multiple=True,
+                          value=list(raw[f.key] or []),
                           on_change=keep).props("use-chips").classes("w-full").mark(mark)
     elif f.type == "choice":
         options = f.options()

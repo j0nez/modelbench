@@ -15,15 +15,12 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from . import config, machine, views, worker
-from .procs import Busy, port_taken
+from .procs import RESERVED_PORTS, Busy, port_taken
 from .store import Store
 
 HOST = "127.0.0.1"
 EDGE_PATHS = [Path(os.environ.get(var, "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
               for var in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
-# ports that belong to others on this PC: never the UI's, never a server's of ours
-RESERVED_PORTS = {8080: "the brain's llama-server", 8081: "the brain's embeddings server",
-                  8765: "bmoe-server's default and the brain's dashboard", 9931: "this llama.cpp build's default"}
 QUEUE_EVERY = 2.0  # seconds between two looks at the queue while it is idle
 STOP_WAIT = 30  # seconds the app's shutdown waits for a cancelled run to end
 

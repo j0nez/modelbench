@@ -1,8 +1,8 @@
 """The analysis bundle (benchmarking ticket 13): one folder under `<MODELBENCH_HOME>/bundles/` holding what an agent
 needs to analyse runs without the database or the HWiNFO CSV: a README of numbers, each run's manifest, server log,
-telemetry, idle reading, request proxy log and inspect logs, `predictions.csv` (one row per stored quality sample),
-and the rows of the HWiNFO log that cover the runs. A trial's run adds its folder's copies (brief, gate, workflow,
-tools, omp settings) and workspace; its session log only when asked.
+telemetry, idle reading, request proxy log, inspect logs and a brain-suite run's results file, `predictions.csv`
+(one row per stored quality sample or brain case), and the rows of the HWiNFO log that cover the runs. A trial's run
+adds its folder's copies (brief, gate, workflow, tools, omp settings) and workspace; its session log only when asked.
 
 `bundle_runs` is the one function the others call (the vault export, the trial export): any list of runs under a
 name. Built under a temporary name and renamed into place; the old bundle of that name is moved aside first and
@@ -91,6 +91,17 @@ def _copy_inspect_logs(run, target):
             shutil.copy2(source, target / "inspect" / source.name)
 
 
+def _copy_brain_results(run, target):
+    """A brain-suite run's results file (ticket 43), the brain's own record of every case, when it is inside the run's
+    folder (its name is data: it must not reach outside)."""
+    name = ((run["result"] or {}).get("brain") or {}).get("results_file")
+    base = config.run_dir(run["id"]).resolve()
+    source = (base / name).resolve() if name else None
+    if source and source.is_relative_to(base) and source.is_file():
+        (target / "brain-evals").mkdir(exist_ok=True)
+        shutil.copy2(source, target / "brain-evals" / source.name)
+
+
 def _bundle_one_run(store, run, folder, arm_label, sessions):
     """Write one run's files under `folder/runs/<id>/`: (its file names, its prediction rows, what it lacks)."""
     run_id, target, missing = run["id"], folder / "runs" / str(run["id"]), []
@@ -110,6 +121,7 @@ def _bundle_one_run(store, run, folder, arm_label, sessions):
     if proxy.log_path(run_id).is_file():
         shutil.copy2(proxy.log_path(run_id), target / proxy.FILE)
     _copy_inspect_logs(run, target)
+    _copy_brain_results(run, target)
     if run["kind"] == "trial":
         _copy_trial(run_id, target / "trial", sessions)
     names = sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file())

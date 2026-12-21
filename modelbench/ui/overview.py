@@ -35,9 +35,11 @@ BEST_WORDS = {"better": "a real lead", "no difference": "inside the noise: no re
 SUITE_CELL_FORMAT = {"speed": "v => v == null ? '-' : typeof v === 'string' ? v : v.toFixed(1) + ' tok/s'",
                      "quality": "v => v == null ? '-' : typeof v === 'string' ? v : v.toFixed(0) + ' %'"}
 SUITE_CELL_FORMAT["sessions"] = SUITE_CELL_FORMAT["quality"]  # the share of hidden tests passing
+SUITE_CELL_FORMAT["brain"] = SUITE_CELL_FORMAT["quality"]  # the share of the brain's cases passed
 SUITE_TIPS = {"speed": "writing speed (decode tok/s) at the 4k-token prompt",
               "quality": "the share of its samples passed",
-              "sessions": "the share of the hidden tests passing at the end"}
+              "sessions": "the share of the hidden tests passing at the end",
+              "brain": "the share of the brain's cases passed"}
 
 CSS = """
 .mb-board td,.mb-board th{white-space:nowrap}

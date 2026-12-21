@@ -245,6 +245,12 @@ def private_dirs():
     return tuple(config.machine_dirs("private_dirs"))
 
 
+def in_private_dirs(path):
+    """Whether `path` is a `private_dirs` folder or inside one (judged by its name first, so a private path is never
+    resolved): modelbench never reads there."""
+    return _under(path, private_dirs())
+
+
 CONTEXT_NAMES = ("AGENTS.md", "CLAUDE.md", ".agents/AGENTS.md", ".agent/AGENTS.md")
 
 
@@ -656,7 +662,7 @@ def live_diff(agent):
     path = live_config()
     if path is None:
         return None
-    if _under(path, private_dirs()):
+    if in_private_dirs(path):
         raise Refused(f"the live config {path} is under a private folder (private_dirs, the owner's brain-data): it "
                       "is never read from there")
     if not path.is_file():

@@ -16,6 +16,7 @@ import json
 import statistics
 
 from . import compare, machine, views
+from .quality.scoring import PER_SAMPLE
 
 SPEED_AT = 4096  # the prompt size the speed numbers are read at: the ladder's nearest
 DEFAULT_WEIGHTS = {"quality": 1.0, "speed": 1.0, "needs": 1.0}
@@ -225,7 +226,7 @@ def best_for(store, page):
     out = []
     for suite in page["suites"]:
         name, kind = suite["name"], suite["kind"]
-        for test in [None, *suite["tests"]] if kind == "quality" else [None]:
+        for test in [None, *suite["tests"]] if kind in PER_SAMPLE else [None]:
             ranked = []
             for row in page["rows"]:
                 cell = row["cells"].get(name)

@@ -32,12 +32,13 @@ from pathlib import Path
 import tomli_w
 
 from . import manifest, profiles, proxy, request, suite_settings, worker
+from .quality.scoring import PER_SAMPLE
 from .runs import RunError
 
 CHANGES = ("start", "flags", "sampler", "ctx", "system_prompt", "thinking", "suite", "request")
 LATER = {"tools": "11", "tool_mode": "11", "catalog": "11", "engine": "17", "workflow": "22",
          "tool_kind": "36", "network": "34"}
-REPEATS_DIFFER = ("quality", "sessions")  # a greedy arm's repeats of these give the same answers
+REPEATS_DIFFER = (*PER_SAMPLE, "sessions")  # a greedy arm's repeats of these give the same answers
 SEED_LIMIT = 2 ** 31
 DRAFTING = ("--mtp", "--ngram", "--poly-mtp")  # --poly-mtp: PolyStrata's draft model (adapters.PolyStrataServer)
 

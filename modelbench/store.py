@@ -454,6 +454,24 @@ MIGRATIONS = [
     DROP TABLE servers;
     ALTER TABLE servers_new RENAME TO servers;
     """,
+    """
+    -- benchmarking ticket 43: suites.kind gains `brain` (the brain's eval runner); a CHECK changes only by rebuilding
+    -- the table
+    CREATE TABLE suites_new (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('speed', 'quality', 'sessions', 'brain')),
+        config TEXT NOT NULL DEFAULT '{}',
+        notes TEXT NOT NULL DEFAULT '',
+        builtin INTEGER NOT NULL DEFAULT 0,
+        template TEXT,
+        measures TEXT NOT NULL DEFAULT ''
+    );
+    INSERT INTO suites_new (id, name, kind, config, notes, builtin, template, measures)
+        SELECT id, name, kind, config, notes, builtin, template, measures FROM suites;
+    DROP TABLE suites;
+    ALTER TABLE suites_new RENAME TO suites;
+    """,
 ]
 
 QUEUE_ORDER = "COALESCE(queue_pos, id), id"

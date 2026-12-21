@@ -22,6 +22,9 @@ SCORER = "modelbench-5"
 
 
 CUT = ("max_tokens", "model_length")  # finish reasons of a reply that hit its token limit
+# the suite kinds whose runs store a scored prediction per sample (a test per group): the quality tests, and the
+# brain's evals (brain_evals.py), whose cases the brain's own runner scored
+PER_SAMPLE = ("quality", "brain")
 
 
 def stopped(row):
