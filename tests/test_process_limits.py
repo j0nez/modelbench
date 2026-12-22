@@ -11,6 +11,8 @@ import pytest
 
 from modelbench import gates, process_limits
 
+READ_COMMIT = process_limits.commit  # the real reading: conftest gives every test a fixed one
+
 MIB = 1 << 20
 HOG = ("import time; keep = []\n"
        "for _ in range(40):\n"
@@ -157,3 +159,8 @@ def test_the_gate_reports_each_process_it_starts_to_whoever_adopts_them(tmp_path
     finally:
         gates.ADOPT.reset(token)
     assert code == 0 and out == "1" and len(seen) == 1
+
+
+def test_commit_reads_this_machine():
+    limit, committed = READ_COMMIT()
+    assert 0 < committed <= limit

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import tomli_w
 
-from modelbench import config, machine, procs, research
+from modelbench import config, machine, process_limits, procs, research
 from modelbench.store import Store
 
 TESTS = Path(__file__).parent
@@ -87,6 +87,14 @@ def no_browser(monkeypatch):
         return Path(out)
 
     monkeypatch.setattr(trials, "collect_evidence", collect)
+
+
+@pytest.fixture(autouse=True)
+def room_for_an_agent(monkeypatch):
+    """A trial's memory cap is computed for a half-used 32 GB PC, whatever else this one runs while the tests do."""
+    real, gb = process_limits.default_cap, 1 << 30
+    monkeypatch.setattr(process_limits, "commit", lambda: (48 * gb, 20 * gb))
+    monkeypatch.setattr(process_limits, "default_cap", lambda *measured: real(*(measured or (32 * gb, 16 * gb))))
 
 
 @pytest.fixture
