@@ -13,3 +13,5 @@ __pycache__/
 # the owner's planning tickets and experiments: their own private repositories
 /.scratch/
 /experiments/
+# a desktop shortcut with this PC's paths
+/tools/portwatch/Portwatch.lnk

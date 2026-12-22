@@ -32,11 +32,12 @@ Scorers and generators adapted from these projects; each folder holds the projec
 | `mrcr/` | [openai/mrcr](https://huggingface.co/datasets/openai/mrcr) |
 | `ruler/` | [NVIDIA/RULER](https://github.com/NVIDIA/RULER) |
 
-## Bundled browser code (`modelbench/library/briefs/deep-game/assets/`)
+## Bundled browser code (`modelbench/library/briefs/`)
 
 | Files | Project | Licence |
 |---|---|---|
-| `three.module.js`, `three.core.js` | [three.js](https://github.com/mrdoob/three.js) r187, copied into a deep-game workspace (`three.LICENSE` beside them) | MIT |
+| `threejs-voxel/assets/three.module.min.js` | [three.js](https://github.com/mrdoob/three.js) r169 (`three.LICENSE` beside it) | MIT |
+| `deep-game/assets/three.module.js`, `three.core.js` | [three.js](https://github.com/mrdoob/three.js) r187, copied into a deep-game workspace (`three.LICENSE` beside them) | MIT |
 
 ## Libraries
 

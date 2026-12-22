@@ -76,7 +76,7 @@ def test_a_one_session_trial_of_the_threejs_brief_runs_on_the_fake_server_with_a
     # the workspace: prompt, references, assets and the ticked tool, in a first commit without the session log
     committed = git(ws, "ls-files").split()
     assert "PROMPT.md" in committed and "shot.mjs" in committed and "assets/three.module.min.js" in committed
-    assert len([f for f in committed if f.startswith("references/")]) == 3
+    assert [f for f in committed if f.startswith("references/")] == ["references/look.md"]
     assert not [f for f in committed if "session" in f or f.endswith(".jsonl") or f.endswith(".log")]
     assert git(ws, "log", "--format=%s").strip() == trials.FIRST_COMMIT
     assert "hello.txt" in git(ws, "status", "--porcelain")  # what omp did comes after the first commit

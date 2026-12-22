@@ -24,5 +24,5 @@ Details that matter:
 - Debug view for screenshots: the page accepts `?x=&y=&z=&yaw=&pitch=` in the URL to place the camera, so a fixed
   viewpoint can be captured. Without them the player starts standing on the ground in the middle of the world.
 - three.js is in `assets/three.module.min.js` (r169): load it through an import map that points there; no CDN.
-- The `references/` folder holds three screenshots of the look to aim for: match their block palette, sky and water.
+- `references/look.md` describes the look to aim for: match its block palette, sky and water.
 """

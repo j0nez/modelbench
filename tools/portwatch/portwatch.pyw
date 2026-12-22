@@ -1,6 +1,6 @@
 """Portwatch: which programs listen on which ports, with stop / details / open folder.
 
-Run with the modelbench venv (it has psutil):  E:/modelbench/.venv/Scripts/pythonw.exe portwatch.pyw
+Run with the modelbench venv (it has psutil):  .venv/Scripts/pythonw.exe tools/portwatch/portwatch.pyw
 or double-click "Portwatch.lnk" next to this file.
 """
 import ctypes

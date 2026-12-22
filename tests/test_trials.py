@@ -29,7 +29,7 @@ async def test_the_first_briefs_ship_with_their_gates_references_and_assets(stor
     assert briefs.names() == ["deep-game", "pygame-snake", "threejs-voxel"]
     voxel = briefs.load("threejs-voxel")
     assert voxel["gate"] == "web-game" and voxel["network"] is False
-    assert len(voxel["references"]) == 3 and "three.module.min.js" in voxel["assets"]
+    assert voxel["references"] == ["look.md"] and "three.module.min.js" in voxel["assets"]
     assert "assets/three.module.min.js" in voxel["prompt"]
     assert briefs.gate(voxel)["name"] == "web-game"
     assert briefs.load("pygame-snake")["gate"] == "pygame"
