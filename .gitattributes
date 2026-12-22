@@ -1,0 +1,3 @@
+# bundled libraries, benchmark data and scorers adapted from other projects: not counted as this project's code
+modelbench/library/briefs/*/assets/** linguist-vendored
+modelbench/quality/vendor/** linguist-vendored
